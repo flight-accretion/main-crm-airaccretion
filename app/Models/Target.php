@@ -106,83 +106,16 @@ class Target extends Model
      */
   public function updateAchievedAmount()
 {
-    // 1. Resolve the selected target month.
-    $from = \Carbon\Carbon::create(
-        (int) $this->year,
-        (int) $this->month,
-        1
-    )->startOfMonth();
-
-    $to = $from->copy()->endOfMonth();
-
-    // 2. Find bookings whose FIRST approved payment
-    // falls within this target month.
-    // Only include bookings owned by this employee.
-    $paidLeadIds = app(SalesBookingCohortService::class)
-        ->leadIdsForPeriod(
-            $from,
-            $to,
-            [(string) $this->sales_executive_id]
+    // Authoritative sales-target achievement (first approved payment
+    // cohort, final amount after customer discounts, no internal fees,
+    // cancellation settlements applied). See SalesAchievementService.
+    $achievedAmount = app(\App\Services\Sales\SalesAchievementService::class)
+        ->amountForUsers(
+            [(string) $this->sales_executive_id],
+            (int) $this->year,
+            (int) $this->month
         );
 
-    // 3. Fetch all follow-ups for the qualifying bookings.
-    $allFollowups = \App\Models\LeadFollowup::whereIn(
-        'lead_id',
-        $paidLeadIds
-    )
-        ->whereHas('enquiry', function ($query) {
-            $query->where(
-                'representative_user_id',
-                $this->sales_executive_id
-            );
-        })
-        ->get();
-
-    // 4. Calculate achieved sales amount.
-    // Use only the latest qualifying follow-up per lead.
-    $achievedAmount = $allFollowups
-        ->groupBy('lead_id')
-        ->map(function ($group) {
-            $qualifying = $group->filter(function ($followup) {
-                return in_array(
-                    (int) $followup->status,
-                    \App\Models\LeadFollowup::salesAmountStatuses(),
-                    true
-                );
-            });
-
-            return $qualifying
-                ->sortBy([
-                    ['created_at', 'desc'],
-                    ['id', 'desc'],
-                ])
-                ->first();
-        })
-        ->filter()
-        ->sum(function ($followup) {
-
-            // Collect all follow-up IDs for this booking.
-            $allFollowupIdsForLead = \App\Models\LeadFollowup::where(
-                'lead_id',
-                $followup->lead_id
-            )->pluck('id');
-
-            // Deduct applicable processed/completed refunds.
-            $refund = \App\Models\LeadRefund::whereIn(
-                'lead_followup_id',
-                $allFollowupIdsForLead
-            )
-                ->whereIn('status', [1, 2])
-                ->sum('refund_amount');
-
-            // Reuse the existing CRM sales calculation.
-            return SalesAmountCalculator::salesAmountForFollowup(
-                $followup,
-                (float) $refund
-            );
-        });
-
-    // 5. Save the updated achieved amount.
     $this->update([
         'achieved_amount' => round((float) $achievedAmount, 2),
     ]);

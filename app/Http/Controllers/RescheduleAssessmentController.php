@@ -22,7 +22,7 @@ class RescheduleAssessmentController extends Controller
         $parents = OperationCase::whereIn('id', $cases->pluck('metadata')->map(fn($metadata) => $metadata['reschedule_case_id'] ?? null)->filter())->get()->keyBy('id');
         return view('admin.pages.operations.reschedules.assessments', [
             'cases' => $cases, 'parents' => $parents, 'filters' => $filters,
-            'canDecide' => in_array($request->user()->userType?->user_type, array_merge(UserType::ACCOUNTS_ROLES, UserType::ADMIN_ROLES), true),
+            'canDecide' => in_array($request->user()->authorizationRole(), array_merge(UserType::ACCOUNTS_ROLES, UserType::ADMIN_ROLES), true),
         ]);
     }
 

@@ -12,7 +12,7 @@ class BulkLeadCancelRequest extends FormRequest
         $user = $this->user();
 
         return $user !== null
-            && optional($user->userType)->user_type === UserType::SUPER_ADMIN;
+            && $user?->authorizationRole() === UserType::SUPER_ADMIN;
     }
 
     public function rules(): array

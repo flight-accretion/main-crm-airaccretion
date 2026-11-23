@@ -17,7 +17,7 @@ class LeadTransferController extends Controller
     public function search(Request $request)
     {
         $actor = $request->user();
-        $role = optional($actor->userType)->user_type;
+        $role = $actor?->authorizationRole();
         $isSuperAdmin = $role === UserType::SUPER_ADMIN;
         abort_unless((int) $actor->status === 1 && ($isSuperAdmin || in_array($role, UserType::SALES_ROLES, true)), 403);
         $input = $request->validate(['search' => 'required|string|min:3|max:100']);
@@ -93,7 +93,7 @@ class LeadTransferController extends Controller
         $user = auth()->user();
 
         $userType =
-            optional($user->userType)->user_type;
+            $user?->authorizationRole();
 
         $isSuperAdmin =
             $userType === UserType::SUPER_ADMIN;
@@ -169,7 +169,7 @@ class LeadTransferController extends Controller
         }
 
         $userType =
-            optional($user->userType)->user_type;
+            $user?->authorizationRole();
 
         $isSuperAdmin =
             $userType === UserType::SUPER_ADMIN;
@@ -576,7 +576,7 @@ public function directAssign(
      *
      * Do not rely only on hiding the Blade button.
      */
-    $actorRole = optional($actor?->userType)->user_type;
+    $actorRole = $actor?->authorizationRole();
 
     $isAdminOrOperations = $actor && (
         in_array($actorRole, UserType::ADMIN_ROLES, true)

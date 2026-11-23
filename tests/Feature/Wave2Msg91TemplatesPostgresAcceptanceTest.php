@@ -254,7 +254,7 @@ class Wave2Msg91TemplatesPostgresAcceptanceTest extends IsolatedWave2PostgresTes
     public function test_all_roles_delete_authorization_and_super_admin_rendered_controls(): void
     {
         $template = $this->template(); $sender = $this->sender(); $this->bind($sender, $template);
-        foreach (array_merge([UserType::ADMIN, UserType::OWNER, UserType::HR], UserType::ACCOUNTS_ROLES, UserType::OPERATIONS_ROLES, UserType::SALES_ROLES) as $role) {
+        foreach (array_merge([UserType::ADMIN, UserType::HR], UserType::ACCOUNTS_ROLES, UserType::OPERATIONS_ROLES, UserType::SALES_ROLES) as $role) {
             $this->actingAs($this->actor($role))->deleteJson(route('admin.msg91.templates.destroy', $template))->assertForbidden();
             if (!in_array($role, array_merge(UserType::ADMIN_ROLES, UserType::SALES_ROLES), true)) {
                 $this->postJson(route('admin.msg91.templates.create'), [])->assertForbidden();
@@ -266,6 +266,8 @@ class Wave2Msg91TemplatesPostgresAcceptanceTest extends IsolatedWave2PostgresTes
         $page->assertSee('data-msg91-open-delete-modal', false)->assertSee('data-sender-count="1"', false)
             ->assertSee('data-msg91-delete-sender-count', false)->assertSee('data-msg91-create-template-form', false);
         $this->assertMatchesRegularExpression('/<button\b[^>]*\bdata-msg91-open-delete-modal\b/', $page->getContent());
+        $ownerPage = $this->actingAs($this->actor(UserType::OWNER))->get(route('admin.msg91.templates.index'))->assertOk();
+        $this->assertMatchesRegularExpression('/<button\b[^>]*\bdata-msg91-open-delete-modal\b/', $ownerPage->getContent());
         file_put_contents(getenv('CRM_WAVE1_QA_ROOT').'/msg91-templates-super-admin.html', $page->getContent());
         $salesPage = $this->actingAs($sender->user)->get(route('admin.msg91.templates.index'))->assertOk();
         $this->assertDoesNotMatchRegularExpression('/<button\b[^>]*\bdata-msg91-open-delete-modal\b/', $salesPage->getContent());
@@ -275,15 +277,15 @@ class Wave2Msg91TemplatesPostgresAcceptanceTest extends IsolatedWave2PostgresTes
 
     public function test_central_and_personal_creation_keep_pending_approval_and_safe_400_feedback_and_visibility(): void
     {
-        foreach ([UserType::SUPER_ADMIN, UserType::SALES_EXECUTIVE] as $role) {
+        foreach ([UserType::SUPER_ADMIN, UserType::OWNER, UserType::SALES_EXECUTIVE] as $role) {
             $actor = $this->actor($role); $sender = $this->sender($actor);
             $name = 'qa_create_'.str_replace('-', '_', (string) Str::uuid());
             $payload = ['sender_ids' => [$sender->id], 'name' => $name, 'language' => 'en', 'category' => 'UTILITY',
                 'body' => 'Hello {{1}}', 'body_1' => 'customer_name'];
             $this->actingAs($actor)->postJson(route('admin.msg91.templates.create'), $payload)->assertCreated();
             $template = Template::where('name', $name)->sole();
-            $this->assertSame($role === UserType::SUPER_ADMIN ? 'central' : 'personal', $template->scope);
-            $this->assertSame($role === UserType::SUPER_ADMIN ? null : $actor->id, $template->owner_user_id);
+            $this->assertSame($role === UserType::SALES_EXECUTIVE ? 'personal' : 'central', $template->scope);
+            $this->assertSame($role === UserType::SALES_EXECUTIVE ? $actor->id : null, $template->owner_user_id);
             $this->assertSame('pending', $template->status);
             $this->assertSame('pending', $template->bindings()->sole()->provider_status);
             $this->assertSame(0, app(Msg91CampaignTemplateResolver::class)->approvedFor($actor, $sender)->count());

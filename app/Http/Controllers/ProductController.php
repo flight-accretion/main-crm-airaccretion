@@ -43,7 +43,7 @@ public function index(Request $request)
     $productCategories = $allProducts->mapWithKeys(fn ($p) => [(string) $p->id => self::productCategories($p)])->all();
     $hasSyncColumn = \Illuminate\Support\Facades\Schema::hasColumn('products', 'sync_at');
     $canSyncProducts = auth()->user()
-        && in_array(optional(auth()->user()->userType)->user_type, array_merge(UserType::ADMIN_ROLES, [UserType::SENIOR_OPERATIONS_MANAGER, UserType::OPERATIONS_MANAGER]), true);
+        && in_array(auth()->user()?->authorizationRole(), array_merge(UserType::ADMIN_ROLES, [UserType::SENIOR_OPERATIONS_MANAGER, UserType::OPERATIONS_MANAGER]), true);
 
     return view('admin.pages.products.index-product', compact(
         'products',
@@ -476,7 +476,7 @@ public function index(Request $request)
     public function destroy($product)
     {
         $user = auth()->user();
-        $userRole = optional($user?->userType)->user_type;
+        $userRole = $user?->authorizationRole();
 
         if (
             !$user ||

@@ -235,9 +235,7 @@ class AiAgentController extends Controller
     private function ensureSuperAdmin(): void
     {
         $role =
-            optional(
-                Auth::user()->userType
-            )->user_type;
+            Auth::user()?->authorizationRole();
 
         abort_unless(
             $role ===

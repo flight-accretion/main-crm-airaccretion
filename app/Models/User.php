@@ -116,10 +116,15 @@ class User extends Authenticatable
         return $user ? $user->getUsersInHierarchy() : collect();
     }
     
+    /** Resolve acting permissions while retaining the real role for identity and audits. */
+    public function authorizationRole(): ?string
+    {
+        return UserType::authorizationRole($this->userType?->user_type);
+    }
+
     public function isSuperAdmin()
     {
-        return $this->userType &&
-            strtolower($this->userType->user_type) === strtolower(UserType::SUPER_ADMIN);
+        return strcasecmp($this->authorizationRole() ?? '', UserType::SUPER_ADMIN) === 0;
     }
 
     /**
@@ -196,7 +201,7 @@ class User extends Authenticatable
      */
     public function getVisibleLeads()
     {
-        $userType = $this->userType->user_type ?? '';
+        $userType = $this->authorizationRole();
         
         // Admin and Super Admin can see all leads
         if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {

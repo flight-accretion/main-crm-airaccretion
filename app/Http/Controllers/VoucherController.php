@@ -88,7 +88,7 @@ class VoucherController extends Controller
 
     private function abortUnlessCanManageVoucher(): void
     {
-        $role = optional(auth()->user()?->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
 
         if (
             !$role ||
@@ -414,7 +414,7 @@ class VoucherController extends Controller
             return collect([]);
         }
 
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
 
         // Super admin sees all
         if ($userType === UserType::SUPER_ADMIN) {
@@ -529,13 +529,21 @@ class VoucherController extends Controller
                     });
                 }
 
+                $service->voucher_original_amount =
+                is_array($detail) &&
+                is_numeric($detail['original_amount'] ?? null)
+                    ? (float) $detail['original_amount']
+                    : null;
+
                 if ($detail) {
                     $original = floatval($detail['original_amount'] ?? $service->service_amount ?? 0);
                     $discount = floatval($detail['discount_amount'] ?? 0);
                     $service->amount = max(0, $original - $discount);
                 } else {
                     // Fallback to the service's configured amount
-                    $service->amount = floatval($service->service_amount ?? 0);
+                   $service->amount = $service->service_amount === null
+                    ? null
+                    : (float) $service->service_amount;
                 }
             }
 
@@ -549,12 +557,30 @@ class VoucherController extends Controller
                     });
                 }
 
+                $extraService->voucher_original_amount =
+                is_array($detail) &&
+                is_numeric($detail['original_amount'] ?? null)
+                    ? (float) $detail['original_amount']
+                    : null;
+
                 if ($detail) {
-                    $original = floatval($detail['original_amount'] ?? $extraService->extra_service_amount ?? 0);
-                    $discount = floatval($detail['discount_amount'] ?? 0);
-                    $extraService->amount = max(0, $original - $discount);
+                    $original = (float) (
+                        $detail['original_amount']
+                        ?? $extraService->extra_service_amount
+                        ?? 0
+                    );
+
+                    $discount = (float) ($detail['discount_amount'] ?? 0);
+
+                    $extraService->amount = isset($detail['final_amount'])
+                        ? (float) $detail['final_amount']
+                        : max(0, $original - $discount);
                 } else {
-                    $extraService->amount = floatval($extraService->extra_service_amount ?? 0);
+                    // Preserve NULL; explicit numeric zero stays zero.
+                    $extraService->amount =
+                        $extraService->extra_service_amount === null
+                            ? null
+                            : (float) $extraService->extra_service_amount;
                 }
             }
 
@@ -938,6 +964,7 @@ class VoucherController extends Controller
             $voucherServiceIds = collect();
             $voucherExtraServiceIds = collect();
             $voucherServiceData = []; // Store vendor/amount info from voucher
+            $voucherServiceRows = []; // Every saved vendor row per item (multi-vendor)
 
             $selectedVendorExtraGroups = [];
             foreach ($voucher->vendorPayments as $vendorPayment) {
@@ -1027,6 +1054,9 @@ class VoucherController extends Controller
                         $detail
                             ->vendor_service_amount
                 ];
+                // Every row is kept so a multi-vendor item shows each vendor.
+                $voucherServiceRows['extra_' . $detail->service_id][] =
+                    $voucherServiceData['extra_' . $detail->service_id];
 
             } else {
                         $voucherServiceIds->push($detail->service_id);
@@ -1035,6 +1065,8 @@ class VoucherController extends Controller
                             'amount' => $detail->service_amount,
                             'vendor_amount' => $detail->vendor_service_amount
                         ];
+                        $voucherServiceRows['service_' . $detail->service_id][] =
+                            $voucherServiceData['service_' . $detail->service_id];
                     }
                 }
             }
@@ -1106,14 +1138,20 @@ class VoucherController extends Controller
                     // Use voucher data if available (service was in original voucher)
                     $key = 'service_' . $serviceId;
                     if (isset($voucherServiceData[$key])) {
-                        $service->vendor_id = $voucherServiceData[$key]['vendor_id'];
-                        $service->amount = $voucherServiceData[$key]['amount'];
-                        $service->vendor_amount = $voucherServiceData[$key]['vendor_amount'];
-                    } else {
-                        // New service added after voucher creation - use defaults
-                        $service->amount = $service->service_amount;
-                        // vendor_id will be null - user needs to assign vendor in UI
+                        // One row per saved vendor allocation (was last-row-wins,
+                        // which hid and then dropped other vendors on save).
+                        foreach ($voucherServiceRows[$key] ?? [$voucherServiceData[$key]] as $row) {
+                            $rowService = clone $service;
+                            $rowService->vendor_id = $row['vendor_id'];
+                            $rowService->amount = $row['amount'];
+                            $rowService->vendor_amount = $row['vendor_amount'];
+                            $selectedServices->push($rowService);
+                        }
+                        continue;
                     }
+                    // New service added after voucher creation - use defaults
+                    $service->amount = $service->service_amount;
+                    // vendor_id will be null - user needs to assign vendor in UI
                     $selectedServices->push($service);
                 }
             }
@@ -1125,14 +1163,18 @@ class VoucherController extends Controller
                     // Use voucher data if available (service was in original voucher)
                     $key = 'extra_' . $extraServiceId;
                     if (isset($voucherServiceData[$key])) {
-                        $extraService->vendor_id = $voucherServiceData[$key]['vendor_id'];
-                        $extraService->amount = $voucherServiceData[$key]['amount'];
-                        $extraService->vendor_amount = $voucherServiceData[$key]['vendor_amount'];
-                    } else {
-                        // New extra service added after voucher creation - use defaults
-                        $extraService->amount = $extraService->extra_service_amount;
-                        // vendor_id will be null - user needs to assign vendor in UI
+                        foreach ($voucherServiceRows[$key] ?? [$voucherServiceData[$key]] as $row) {
+                            $rowExtra = clone $extraService;
+                            $rowExtra->vendor_id = $row['vendor_id'];
+                            $rowExtra->amount = $row['amount'];
+                            $rowExtra->vendor_amount = $row['vendor_amount'];
+                            $selectedExtraServices->push($rowExtra);
+                        }
+                        continue;
                     }
+                    // New extra service added after voucher creation - use defaults
+                    $extraService->amount = $extraService->extra_service_amount;
+                    // vendor_id will be null - user needs to assign vendor in UI
                     $selectedExtraServices->push($extraService);
                 }
             }
@@ -1160,6 +1202,29 @@ class VoucherController extends Controller
                 }
 
                 $leadServiceDetails = array_values($mergedServiceDetails);
+
+                // Restore saved Original Amount separately from customer/vendor amounts.
+                foreach ($selectedServices as $service) {
+                    $detail = $mergedServiceDetails['service_' . $service->id] ?? null;
+
+                    $service->voucher_original_amount =
+                        is_array($detail) &&
+                        is_numeric($detail['original_amount'] ?? null)
+                            ? (float) $detail['original_amount']
+                            : null;
+                }
+
+                foreach ($selectedExtraServices as $extraService) {
+                    $detail = $mergedServiceDetails[
+                        'extra_service_' . $extraService->id
+                    ] ?? null;
+
+                    $extraService->voucher_original_amount =
+                        is_array($detail) &&
+                        is_numeric($detail['original_amount'] ?? null)
+                            ? (float) $detail['original_amount']
+                            : null;
+                }
 
                 if (!empty($leadServiceDetails)) {
                     // Apply discounts to regular services
@@ -1436,10 +1501,12 @@ $allVendors =
                 'services.*.service_id' => 'required|string|exists:services,id',
                 'services.*.vendor_id' => 'required|exists:vendors,id',
                 'services.*.amount' => 'required|numeric|min:0',
+                'services.*.vendor_amount' => 'nullable|numeric|min:0',
                 'extra_services' => 'nullable|array',
                 'extra_services.*.extra_service_id' => 'required_with:extra_services|string|exists:extra_services,id',
                 'extra_services.*.vendor_id' => 'required_with:extra_services|exists:vendors,id',
                 'extra_services.*.amount' => 'required_with:extra_services|numeric|min:0',
+                'extra_services.*.vendor_amount' => 'nullable|numeric|min:0',
                 // Vendor-only Extra Services
                 'vendor_extra_services' => 'nullable|array',
 
@@ -1624,6 +1691,127 @@ $allVendors =
 
             $validator = Validator::make($request->all(), $rules, $messages);
 
+            // The same service/extra service may legitimately be split across
+            // several vendors (one billable item, separate vendor liabilities).
+            // The same item repeated for the SAME vendor is an accidental
+            // duplicate: it would bill the customer twice (seen in legacy data
+            // created by concurrent saves). Report it on the repeated row.
+            $validator->after(function ($validator) use ($request) {
+                foreach ([
+                    ['services', 'service_id', Service::class, 'service', 'Service'],
+                    ['extra_services', 'extra_service_id', ExtraService::class, 'extra_service', 'Extra service'],
+                ] as [$field, $idKey, $model, $nameColumn, $label]) {
+                    $seen = [];
+                    foreach ((array) $request->input($field, []) as $index => $row) {
+                        $itemId = (string) ($row[$idKey] ?? '');
+                        $vendorId = (string) ($row['vendor_id'] ?? '');
+                        if ($itemId === '' || $vendorId === '') {
+                            continue;
+                        }
+
+                        $pair = $itemId . '|' . $vendorId;
+                        if (!isset($seen[$pair])) {
+                            $seen[$pair] = $index;
+                            continue;
+                        }
+
+                        $itemName = $model::whereKey($itemId)->value($nameColumn) ?? $itemId;
+                        $vendorName = \App\Models\Vendor::whereKey($vendorId)->value('name') ?? $vendorId;
+                        $validator->errors()->add(
+                            "{$field}.{$index}.{$idKey}",
+                            "{$label} \"{$itemName}\" is already listed for vendor \"{$vendorName}\" in row "
+                            . ((int) $seen[$pair] + 1) . '. Remove this duplicate row; use a different vendor '
+                            . 'only for a genuine multi-vendor allocation.'
+                        );
+                    }
+                }
+            });
+
+$validator->after(function ($validator) use ($request) {
+    $groups = [
+        [
+            'key' => 'services',
+            'id' => 'service_id',
+            'model' => Service::class,
+            'price_column' => 'service_amount',
+        ],
+        [
+            'key' => 'extra_services',
+            'id' => 'extra_service_id',
+            'model' => ExtraService::class,
+            'price_column' => 'extra_service_amount',
+        ],
+    ];
+
+    foreach ($groups as $group) {
+        $rows = $request->input($group['key'], []);
+
+        if (!is_array($rows)) {
+            continue;
+        }
+
+        $ids = collect($rows)
+            ->filter(static fn ($row) => is_array($row))
+            ->pluck($group['id'])
+            ->filter()
+            ->unique()
+            ->all();
+
+        $masterPrices = $group['model']::query()
+            ->whereIn('id', $ids)
+            ->pluck($group['price_column'], 'id');
+
+        foreach ($rows as $index => $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $id = (string) ($row[$group['id']] ?? '');
+
+            if (
+                $id === '' ||
+                !$masterPrices->has($id)
+            ) {
+                continue;
+            }
+
+            // Existing ordinary amount validation still applies.
+            $final = $row['amount'] ?? null;
+
+            if (
+                !is_numeric($final) ||
+                !is_finite((float) $final) ||
+                (float) $final < 0
+            ) {
+                $validator->errors()->add(
+                    "{$group['key']}.{$index}.amount",
+                    'Enter a valid Final Amount.'
+                );
+                continue;
+            }
+
+            // A genuine master price of 0 is NOT NULL.
+            if ($masterPrices->get($id) !== null) {
+                continue;
+            }
+
+            $original = $row['original_amount'] ?? null;
+
+            if (
+                !is_numeric($original) ||
+                !is_finite((float) $original) ||
+                (float) $original < 0 ||
+                (float) $final > (float) $original
+            ) {
+                $validator->errors()->add(
+                    "{$group['key']}.{$index}.original_amount",
+                    'Original Amount is required and must be at least the Final Amount.'
+                );
+            }
+        }
+    }
+});
+
             if ($validator->fails()) {
                 // Log validation errors for debugging
                 // dd($validator->errors()->toArray());
@@ -1668,6 +1856,37 @@ $allVendors =
 
             DB::beginTransaction();
 
+            // Serialize voucher saves per lead (same Lead-first lock order as
+            // payment decisions/reversals) so concurrent saves cannot create
+            // duplicate vouchers or duplicate vendor payment sets.
+            Lead::whereKey($request->lead_id)->lockForUpdate()->first();
+
+            // Legacy safety: a voucher holding two or more vendor-payment parents
+            // for the SAME vendor (left by historical concurrent saves) cannot be
+            // re-saved. The rebuild below keys old payment/refund history by
+            // vendor, so one parent's history would overwrite the other's and be
+            // orphaned or merged. Reject before any write until reconciled.
+            $legacyVoucherId = Voucher::where('lead_id', $request->lead_id)->value('id');
+            if ($legacyVoucherId) {
+                $ambiguousVendorIds = LeadVendorPayment::duplicateParentVendorIds($legacyVoucherId);
+
+                if ($ambiguousVendorIds->isNotEmpty()) {
+                    $vendorNames = Vendor::whereIn('id', $ambiguousVendorIds->filter())->pluck('name')
+                        ->when($ambiguousVendorIds->contains(null), fn ($names) => $names->push('No vendor'))
+                        ->implode(', ');
+                    DB::rollBack();
+                    Log::warning('Voucher save blocked: duplicate vendor-payment parents', [
+                        'voucher_id' => $legacyVoucherId,
+                        'vendor_ids' => $ambiguousVendorIds->all(),
+                    ]);
+
+                    return redirect()->back()
+                        ->withInput()
+                        ->with('error', 'This voucher has duplicate vendor-payment records for: ' . $vendorNames
+                            . '. Saving is blocked to protect vendor payment and refund history; the duplicate '
+                            . 'vendor-payment records require financial review and authorized reconciliation first.');
+                }
+            }
 
             // Update client information if it has changed
             $lead = Lead::with('client')->findOrFail($request->lead_id);
@@ -2090,6 +2309,42 @@ foreach ($existingPayments as $payment) {
                 }
             }
 
+            // Vendor-only extra services (validated and rendered by the form, and
+            // reloaded from these detail rows) were never persisted, so every
+            // voucher re-save deleted them. They are vendor liabilities only:
+            // customer amount 0, excluded from customer invoices by scope.
+            $vendorScopeExtraIds = ExtraService::query()
+                ->where('usage_scope', ExtraService::SCOPE_VENDOR)
+                ->pluck('id')
+                ->map(fn ($id) => (string) $id)
+                ->flip();
+
+            foreach ((array) $request->input('vendor_extra_services', []) as $group) {
+                $vendorId = $group['vendor_id'] ?? null;
+                if (empty($vendorId)) {
+                    continue;
+                }
+
+                foreach ((array) ($group['items'] ?? []) as $item) {
+                    $extraId = (string) ($item['extra_service_id'] ?? '');
+                    if (
+                        ($item['selected'] ?? null) != 1
+                        || $extraId === ''
+                        || !isset($vendorScopeExtraIds[$extraId])
+                    ) {
+                        continue;
+                    }
+
+                    $items[] = [
+                        'vendor_id' => $vendorId,
+                        'service_id' => $extraId,
+                        'service_amount' => 0,
+                        'vendor_service_amount' => (float) ($item['amount'] ?? 0),
+                        'is_extra_service' => true,
+                    ];
+                }
+            }
+
             // Group by vendor_id (null vendors grouped together)
             $grouped = [];
             foreach ($items as $it) {
@@ -2230,6 +2485,34 @@ if (!empty($oldVendorRefundsMap)) {
         }
     }
 }
+
+                // A vendor with recorded payments/refunds cannot be dropped from the
+                // voucher: its old LeadVendorPayment would be deleted and that
+                // history orphaned. Roll back instead (use vendor refund/cancellation).
+                foreach (array_keys($oldVendorPaymentsMap + $oldVendorRefundsMap) as $vendorKey) {
+                    $hasHistory = ($oldVendorPaymentsMap[$vendorKey] ?? collect())->isNotEmpty()
+                        || ($oldVendorRefundsMap[$vendorKey] ?? collect())->isNotEmpty();
+
+                    if ($hasHistory && !isset($createdVendorPaymentIds[$vendorKey])) {
+                        throw new \RuntimeException(
+                            'A vendor with recorded vendor payments or refunds cannot be removed from this voucher. '
+                            . 'Record a vendor refund or cancellation instead.'
+                        );
+                    }
+                }
+
+                // Recreated rows start as pending; restore the stored status derived
+                // from the carried-over payment/refund history (same rule as
+                // VendorPaymentController) so a correction does not reset a paid vendor.
+                foreach ($createdVendorPaymentIds as $vendorKey => $newLeadVendorPaymentId) {
+                    $carried = ($oldVendorPaymentsMap[$vendorKey] ?? collect())->isNotEmpty()
+                        || ($oldVendorRefundsMap[$vendorKey] ?? collect())->isNotEmpty();
+
+                    if ($carried) {
+                        $recreated = LeadVendorPayment::find($newLeadVendorPaymentId);
+                        $recreated?->update(['payment_status' => $recreated->derived_payment_status]);
+                    }
+                }
 
                 // After reassigning historical VendorPayment rows, delete old details and old LeadVendorPayment rows
                 if (!empty($oldPaymentIds)) {
@@ -2996,6 +3279,12 @@ if (!empty($oldVendorRefundsMap)) {
      */
     private function updateTravelInformation(Request $request, $lead)
     {
+        // Lightweight test schemas may omit lead_followups (no completed ride then).
+        $rideDetailsLocked = \Illuminate\Support\Facades\Schema::hasTable('lead_followups')
+            && $lead->leadFollowups()
+                ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
+                ->exists();
+
         try {
             $updated = false;
 
@@ -3068,6 +3357,22 @@ if (!empty($oldVendorRefundsMap)) {
                         $rideSegment->total_time = $rideData['total_time'];
                     }
 
+                    // Completed rides are immutable (Wave 2 rule; no status or
+                    // role may reopen them). Amount corrections stay allowed, but
+                    // ride details posted with the voucher must be unchanged.
+                    if ($rideDetailsLocked) {
+                        $changed = collect(array_keys($rideSegment->getDirty()))
+                            ->reject(fn ($key) => $key === 'updated_at')
+                            ->reject(fn ($key) => $key === 'total_time'
+                                && (float) $rideSegment->getOriginal('total_time') === (float) $rideSegment->total_time);
+
+                        if (!$rideSegment->exists || $changed->isNotEmpty()) {
+                            throw new \DomainException(
+                                'Ride details of a completed ride cannot be changed.'
+                            );
+                        }
+                    }
+
                     $rideSegment->save();
 
                     // Update service address contact information if provided
@@ -3118,6 +3423,9 @@ if (!empty($oldVendorRefundsMap)) {
             }
 
             return $updated;
+        } catch (\DomainException $e) {
+            // Completed-ride lock: abort the whole voucher save (rolled back by caller).
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Error updating travel information: ' . $e->getMessage());
             Log::error('Stack trace: ' . $e->getTraceAsString());
@@ -3278,43 +3586,76 @@ private function createFollowUpForAddedServices(
         $currentServiceAmounts = [];
         $currentExtraServiceAmounts = [];
 
-        if ($request->has('services') && is_array($request->services)) {
-            foreach ($request->services as $serviceData) {
-                if (empty($serviceData['service_id'])) {
-                    continue;
-                }
+        $currentServiceOriginals = [];
+       $currentExtraServiceOriginals = [];
 
-                $serviceId = (string) $serviceData['service_id'];
-
-                $currentServiceIds[] = $serviceId;
-
-                $currentServiceAmounts[$serviceId] =
-                    isset($serviceData['amount'])
-                        ? (float) $serviceData['amount']
-                        : 0.0;
-            }
+       
+if ($request->has('services') && is_array($request->services)) {
+    foreach ($request->services as $serviceData) {
+        if (empty($serviceData['service_id'])) {
+            continue;
         }
 
+        $serviceId = (string) $serviceData['service_id'];
+
+        $currentServiceIds[] = $serviceId;
+
+        // One billable item may be split across vendors: its customer amount
+        // is the sum of its rows (same as the invoice), never the last row.
+        $currentServiceAmounts[$serviceId] =
+            ($currentServiceAmounts[$serviceId] ?? 0.0)
+            + (isset($serviceData['amount'])
+                ? (float) $serviceData['amount']
+                : 0.0);
+
+        // Must be inside foreach: capture each service separately.
         if (
-            $request->has('extra_services')
-            && is_array($request->extra_services)
+            array_key_exists('original_amount', $serviceData)
+            && $serviceData['original_amount'] !== null
+            && $serviceData['original_amount'] !== ''
         ) {
-            foreach ($request->extra_services as $extraServiceData) {
-                if (empty($extraServiceData['extra_service_id'])) {
-                    continue;
-                }
-
-                $extraServiceId =
-                    (string) $extraServiceData['extra_service_id'];
-
-                $currentExtraServiceIds[] = $extraServiceId;
-
-                $currentExtraServiceAmounts[$extraServiceId] =
-                    isset($extraServiceData['amount'])
-                        ? (float) $extraServiceData['amount']
-                        : 0.0;
-            }
+            // Original is an item-level value repeated on each vendor row.
+            $currentServiceOriginals[$serviceId] = max(
+                $currentServiceOriginals[$serviceId] ?? 0.0,
+                (float) $serviceData['original_amount']
+            );
         }
+    }
+}
+
+if (
+    $request->has('extra_services')
+    && is_array($request->extra_services)
+) {
+    foreach ($request->extra_services as $extraServiceData) {
+        if (empty($extraServiceData['extra_service_id'])) {
+            continue;
+        }
+
+        $extraServiceId =
+            (string) $extraServiceData['extra_service_id'];
+
+        $currentExtraServiceIds[] = $extraServiceId;
+
+        $currentExtraServiceAmounts[$extraServiceId] =
+            ($currentExtraServiceAmounts[$extraServiceId] ?? 0.0)
+            + (isset($extraServiceData['amount'])
+                ? (float) $extraServiceData['amount']
+                : 0.0);
+
+        // Capture every extra service, not only the last row.
+        if (
+            array_key_exists('original_amount', $extraServiceData)
+            && $extraServiceData['original_amount'] !== null
+            && $extraServiceData['original_amount'] !== ''
+        ) {
+            $currentExtraServiceOriginals[$extraServiceId] = max(
+                $currentExtraServiceOriginals[$extraServiceId] ?? 0.0,
+                (float) $extraServiceData['original_amount']
+            );
+        }
+    }
+}
 
         $currentServiceIds = array_values(
             array_unique($currentServiceIds)
@@ -3498,6 +3839,28 @@ private function createFollowUpForAddedServices(
             }
         }
 
+        if (!$hasAmountChanges) {
+    foreach ([
+        ['service_', $currentServiceOriginals],
+        ['extra_service_', $currentExtraServiceOriginals],
+    ] as [$prefix, $originals]) {
+        foreach ($originals as $id => $submittedOriginal) {
+            $key = $prefix . $id;
+
+            if (
+                isset($existingServiceDetails[$key]) &&
+                abs(
+                    (float) ($existingServiceDetails[$key]['original_amount'] ?? 0)
+                    - $submittedOriginal
+                ) > 0.009
+            ) {
+                $hasAmountChanges = true;
+                break 2;
+            }
+        }
+    }
+}
+
         $hasChanges =
             !empty($newServiceIds)
             || !empty($newExtraServiceIds)
@@ -3670,11 +4033,19 @@ private function createFollowUpForAddedServices(
                     ? (float) ($existingServiceDetails[$key]['original_amount'] ?? 0)
                     : 0.0;
 
-                $originalAmount = max(
-                    $masterAmount,
-                    $previousOriginalAmount,
-                    $submittedAmount
-                );
+             $originalAmount = array_key_exists(
+            $serviceId,
+            $currentServiceOriginals
+        )
+            ? max(
+                $submittedAmount,
+                (float) $currentServiceOriginals[$serviceId]
+            )
+            : max(
+                $masterAmount,
+                $previousOriginalAmount,
+                $submittedAmount
+            );
 
                 $discountAmount = max(
                     0,
@@ -3733,11 +4104,19 @@ private function createFollowUpForAddedServices(
                     ? (float) ($existingServiceDetails[$key]['original_amount'] ?? 0)
                     : 0.0;
 
-                $originalAmount = max(
-                    $masterAmount,
-                    $previousOriginalAmount,
-                    $submittedAmount
-                );
+            $originalAmount = array_key_exists(
+            $extraServiceId,
+            $currentExtraServiceOriginals
+            )
+            ? max(
+                $submittedAmount,
+                (float) $currentExtraServiceOriginals[$extraServiceId]
+            )
+            : max(
+                $masterAmount,
+                $previousOriginalAmount,
+                $submittedAmount
+            );
 
                 $discountAmount = max(
                     0,
@@ -3819,10 +4198,17 @@ private function createFollowUpForAddedServices(
                         now()->subHours(48)
                     );
 
+            // An explicit Sales pricing revision is booking-price history;
+            // record the Operations correction as a new follow-up instead of
+            // overwriting it in place.
+            $isSalesPricingRevision =
+                $latestFollowup->pricing_revision === true;
+
             $shouldUpdateLatest =
                 $isUpdateableStatus
                 && !$hasAuditLock
-                && $isRecent;
+                && $isRecent
+                && !$isSalesPricingRevision;
         }
 
         /*

@@ -42,7 +42,7 @@ class AttendanceCorrectionService
 
     public function closePeriod(string $month, string $reason, User $actor): void
     {
-        abort_unless($actor->userType?->user_type === UserType::SUPER_ADMIN, 403);
+        abort_unless($actor->authorizationRole() === UserType::SUPER_ADMIN, 403);
         DB::transaction(function () use ($month, $reason, $actor) {
             $period = $this->lockPeriod($month);
             if ($period->closed) return;
@@ -56,7 +56,7 @@ class AttendanceCorrectionService
     public function correct(string $recordId, array $changes, string $reason, string $version, User $actor,
         string $source = 'individual', ?string $importId = null, ?string $reversesId = null)
     {
-        abort_unless(in_array($actor->userType?->user_type, UserType::ATTENDANCE_IMPORT_ROLES, true), 403);
+        abort_unless(in_array($actor->authorizationRole(), UserType::ATTENDANCE_IMPORT_ROLES, true), 403);
         if (trim($reason) === '') throw ValidationException::withMessages([$source === 'import' ? 'correction_reason' : 'reason' => 'A correction reason is required.']);
         return DB::transaction(function () use ($recordId, $changes, $reason, $version, $actor, $source, $importId, $reversesId) {
             $initial = AttendanceRecord::withoutGlobalScope('effective-attendance')->findOrFail($recordId);
@@ -96,7 +96,7 @@ class AttendanceCorrectionService
 
     public function importRow(string $userId, string $date, array $values, string $reason, string $version, User $actor, string $importId): string
     {
-        abort_unless(in_array($actor->userType?->user_type, UserType::ATTENDANCE_IMPORT_ROLES, true), 403);
+        abort_unless(in_array($actor->authorizationRole(), UserType::ATTENDANCE_IMPORT_ROLES, true), 403);
         return DB::transaction(function () use ($userId, $date, $values, $reason, $version, $actor, $importId) {
             $period = $this->lockPeriod($date);
             $record = AttendanceRecord::withoutGlobalScope('effective-attendance')->where('user_id', $userId)->whereDate('attendance_date', $date)->lockForUpdate()->first();
@@ -127,7 +127,7 @@ class AttendanceCorrectionService
     }
     public function decide(string $id, bool $approve, string $reason, User $actor)
     {
-        abort_unless($actor->userType?->user_type === UserType::SUPER_ADMIN, 403);
+        abort_unless($actor->authorizationRole() === UserType::SUPER_ADMIN, 403);
         return DB::transaction(function () use ($id, $approve, $reason, $actor) {
             $initial = DB::table('attendance_corrections')->where('id', $id)->first();
             abort_unless($initial, 404);

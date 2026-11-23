@@ -1,0 +1,118 @@
+<?php
+namespace Tests\Feature;
+
+use App\Models\{LeadVendorPayment, User, Voucher};
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\{DB, Storage};
+use Illuminate\Support\Str;
+use Tests\Support\IsolatedWave2PostgresTestCase;
+
+/**
+ * PROPOSED regression test for the vendor-payment duplicate-parent guard
+ * (Phase 2B closure). A vendor that has more than one parent row on the same
+ * voucher is an ambiguous liability: payments against it must be refused
+ * until Accounts reconciles it. Isolated QA PostgreSQL; rolled back.
+ */
+class VendorPaymentDuplicateParentGuardPostgresTest extends IsolatedWave2PostgresTestCase
+{
+    private string $lead;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('public');
+        $this->actingAs(User::where('email', 'super-admin@wave1.invalid')->firstOrFail());
+        $this->lead = (string) DB::table('leads')->value('id');
+    }
+
+    private function voucher(): Voucher
+    {
+        return Voucher::create(['id' => (string) Str::uuid(), 'lead_id' => $this->lead, 'operation_team_user_id' => auth()->id(), 'status' => 1]);
+    }
+
+    private function parent(Voucher $voucher, string $vendorId, float $vendorAmount = 434000): LeadVendorPayment
+    {
+        return LeadVendorPayment::forceCreate(['id' => (string) Str::uuid(), 'voucher_id' => $voucher->id, 'lead_id' => $this->lead,
+            'vendor_id' => $vendorId, 'total_service_amount' => $vendorAmount + 42000, 'total_vendor_service_amount' => $vendorAmount, 'payment_status' => '1']);
+    }
+
+    private function pay(LeadVendorPayment $parent, float $amount)
+    {
+        return $this->postJson(route('admin.account.vendor-payments.store'), [
+            'lead_vendor_payment_id' => $parent->id, 'payment_method' => 'Bank Transfer', 'paid_amount' => $amount,
+            'paid_date' => now()->toDateString(), 'receipt' => UploadedFile::fake()->create('receipt.pdf', 10, 'application/pdf'),
+        ]);
+    }
+
+    private function vendors(int $n): array
+    {
+        $ids = DB::table('vendors')->limit($n)->pluck('id')->map(fn ($id) => (string) $id)->all();
+        if (count($ids) < $n) $this->markTestSkipped('QA seed needs at least '.$n.' vendors.');
+        return $ids;
+    }
+
+    public function test_payment_against_a_duplicated_vendor_liability_is_refused_and_writes_nothing(): void
+    {
+        [$vendor] = $this->vendors(1);
+        $voucher = $this->voucher();
+        $first = $this->parent($voucher, $vendor);
+        $second = $this->parent($voucher, $vendor);
+        $historyBefore = DB::table('vendor_payments')->count();
+
+        foreach ([$first, $second] as $parent) {
+            $this->pay($parent, 434000)->assertStatus(423)->assertJsonPath('success', false);
+        }
+
+        $this->assertSame($historyBefore, DB::table('vendor_payments')->count());
+        $this->assertSame(2, LeadVendorPayment::where('voucher_id', $voucher->id)->count(), 'Historical rows are never deleted or merged.');
+    }
+
+    public function test_existing_payment_history_on_a_duplicated_liability_is_preserved(): void
+    {
+        [$vendor] = $this->vendors(1);
+        $voucher = $this->voucher();
+        $paid = $this->parent($voucher, $vendor);
+        DB::table('vendor_payments')->insert(['id' => (string) Str::uuid(), 'lead_vendor_payment_id' => $paid->id, 'payment_method' => 'Bank Transfer',
+            'paid_amount' => 5000, 'paid_date' => now()->toDateString(), 'status' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        $this->parent($voucher, $vendor);
+
+        $this->pay($paid, 1000)->assertStatus(423);
+
+        $this->assertSame(1, DB::table('vendor_payments')->where('lead_vendor_payment_id', $paid->id)->count());
+        $this->assertEquals(5000, DB::table('vendor_payments')->where('lead_vendor_payment_id', $paid->id)->value('paid_amount'));
+    }
+
+    public function test_normal_and_partial_payments_on_a_single_parent_still_work(): void
+    {
+        [$vendor] = $this->vendors(1);
+        $parent = $this->parent($this->voucher(), $vendor, 10000);
+
+        $this->pay($parent, 4000)->assertOk();
+        $this->pay($parent, 6000)->assertOk();
+
+        $this->assertEquals(10000, DB::table('vendor_payments')->where('lead_vendor_payment_id', $parent->id)->sum('paid_amount'));
+    }
+
+    public function test_legitimate_multi_vendor_voucher_is_not_blocked(): void
+    {
+        [$vendorA, $vendorB] = $this->vendors(2);
+        $voucher = $this->voucher();
+        $a = $this->parent($voucher, $vendorA, 20000);
+        $b = $this->parent($voucher, $vendorB, 6000);
+
+        $this->pay($a, 20000)->assertOk();
+        $this->pay($b, 6000)->assertOk();
+    }
+
+    public function test_duplicate_on_one_vendor_does_not_block_another_vendor_on_the_same_voucher(): void
+    {
+        [$vendorA, $vendorB] = $this->vendors(2);
+        $voucher = $this->voucher();
+        $this->parent($voucher, $vendorA);
+        $dupA = $this->parent($voucher, $vendorA);
+        $b = $this->parent($voucher, $vendorB, 6000);
+
+        $this->pay($dupA, 434000)->assertStatus(423);
+        $this->pay($b, 6000)->assertOk();
+    }
+}

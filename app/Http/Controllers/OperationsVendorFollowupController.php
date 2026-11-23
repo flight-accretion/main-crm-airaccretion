@@ -518,7 +518,7 @@ class OperationsVendorFollowupController extends Controller
 
     private function canManage(?User $user): bool
     {
-        $role = optional($user?->userType)->user_type;
+        $role = $user?->authorizationRole();
 
         return $role === UserType::SUPER_ADMIN
             || in_array($role, UserType::OPERATIONS_ROLES, true);

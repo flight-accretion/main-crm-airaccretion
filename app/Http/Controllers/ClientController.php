@@ -102,7 +102,7 @@ class ClientController extends Controller
             //     Log::warning('Error evaluating Sales Manager special case: ' . $e->getMessage());
             // }
 
-            $userType = $currentUser->userType->user_type;
+            $userType = $currentUser->authorizationRole();
 
             // Admin and Super Admin can see all users
             if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
@@ -370,11 +370,10 @@ class ClientController extends Controller
 
         $latestFollowup = $followups->first();
 
-        $lastFollowupWithAmount = $lead->leadFollowups()
-            ->whereNotNull('total_amount')
-            ->latest('created_at')
-             ->orderByDesc('id')
-            ->first();
+        // Prefill from the authoritative booking-pricing snapshot. A later
+        // informational/rejected follow-up with a zero total must not erase
+        // the last valid booking price shown in the form.
+        $lastFollowupWithAmount = LeadFollowup::latestPricingSnapshot((string) $lead->id);
 
         $selectedServices = [];
         $selectedExtraServices = [];
@@ -602,7 +601,7 @@ class ClientController extends Controller
 
         $currentUser = auth()->user();
 
-        $filterRole = $currentUser?->userType?->user_type;
+        $filterRole = $currentUser?->authorizationRole();
 
         $allowedStatusIds = in_array(
             $filterRole,
@@ -3328,7 +3327,11 @@ $leadFollowUp = LeadFollowUp::create([
         abort_unless($request->user()?->userType?->user_type === UserType::OWNER, 403);
         $unexpected = array_diff(array_keys($request->all()), ['_token', '_method', 'status', 'notes', 'next_followup_date']);
         if ($unexpected) throw \Illuminate\Validation\ValidationException::withMessages(['status' => 'Only status, notes and next follow-up date may be changed here.']);
-        $data = $request->validate(['status' => ['required', Rule::in(app(LeadStatusTransitionService::class)->allowedManualStatuses($lead, $request->user()))],
+        $statuses = array_diff(app(LeadStatusTransitionService::class)->allowedManualStatuses($lead, $request->user()), [
+            LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+            LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+        ]);
+        $data = $request->validate(['status' => ['required', Rule::in($statuses)],
             'notes' => 'required|string|max:1000', 'next_followup_date' => 'nullable|date']);
         if (!empty($data['next_followup_date'])) {
             $data['next_followup_date'] = Carbon::parse($data['next_followup_date'])->format($request->expectsJson() ? 'Y-m-d H:i' : 'Y-m-d\TH:i');
@@ -3340,8 +3343,28 @@ $leadFollowUp = LeadFollowUp::create([
     public function storeLeadFollowUp(Request $request, Lead $lead)
     {
             $this->abortUnlessCanAccessLead($lead);
-
+            
             $pricingAction = $request->input('pricing_action');
+
+            // Legacy note-only/status-only requests may not send pricing_action.
+            // Preserve existing booking pricing only when the request contains
+            // no new pricing data.
+            if ($pricingAction === null) {
+                $hasPricingPayload =
+                    $request->filled('service_amount') ||
+                    $request->filled('total_amount') ||
+                    $request->filled('discount_amount') ||
+                    $request->filled('service_details') ||
+                    $request->filled('services') ||
+                    $request->filled('extra_services');
+
+                if (!$hasPricingPayload) {
+                    $pricingAction = 'preserve';
+                    $request->merge([
+                        'pricing_action' => 'preserve',
+                    ]);
+                }
+            }
 
             if (
                 $pricingAction !== null &&
@@ -3352,11 +3375,10 @@ $leadFollowUp = LeadFollowUp::create([
                 ]);
             }
 
-            $role = $request->user()?->userType?->user_type;
+            $role = $request->user()?->authorizationRole();
             $canRevisePricing = in_array($role, array_merge(
                 UserType::ADMIN_ROLES,
                 UserType::SALES_ROLES,
-                UserType::OWNER_ROLES
             ), true);
             abort_if($pricingAction === 'revise' && !$canRevisePricing, 403);
             $preservePricing = $pricingAction === 'preserve' || !$canRevisePricing;
@@ -3525,6 +3547,181 @@ if ($preservePricing) {
             }
 
             $validator = Validator::make($request->all(), $validationRules, $messages);
+
+
+
+$validator->after(function ($validator) use ($request, $preservePricing) {
+    if ($preservePricing) {
+        return;
+    }
+
+    $details = json_decode(
+        (string) $request->input('service_details', ''),
+        true
+    );
+
+    if (!is_array($details) || !array_is_list($details) || empty($details)) {
+        $validator->errors()->add(
+            'service_details',
+            'Valid service pricing rows are required.'
+        );
+        return;
+    }
+
+    $selectedServices = array_map(
+        'strval',
+        (array) $request->input('services', [])
+    );
+
+    $selectedExtras = array_map(
+        'strval',
+        (array) $request->input('extra_services', [])
+    );
+
+    $expected = [];
+
+    foreach ($selectedServices as $id) {
+        if ($id !== '') {
+            $key = 'service:' . $id;
+            $expected[$key] = ($expected[$key] ?? 0) + 1;
+        }
+    }
+
+    foreach ($selectedExtras as $id) {
+        if ($id !== '') {
+            $key = 'extra_service:' . $id;
+            $expected[$key] = ($expected[$key] ?? 0) + 1;
+        }
+    }
+
+    $actual = [];
+    $originalTotal = 0.0;
+
+    foreach ($details as $index => $detail) {
+        $row = $index + 1;
+
+        if (!is_array($detail)) {
+            $validator->errors()->add(
+                'service_details',
+                "Row {$row}: Invalid pricing row."
+            );
+            continue;
+        }
+
+        $type = (string) ($detail['type'] ?? '');
+        $id = (string) ($detail['id'] ?? '');
+
+        if (!in_array($type, ['service', 'extra_service'], true)
+            || $id === '') {
+            $validator->errors()->add(
+                'service_details',
+                "Row {$row}: Invalid service or extra service."
+            );
+            continue;
+        }
+
+        $key = $type . ':' . $id;
+        $actual[$key] = ($actual[$key] ?? 0) + 1;
+
+        $original = $detail['original_amount'] ?? null;
+        $final = $detail['final_amount'] ?? null;
+
+        if (!is_numeric($original) || !is_numeric($final)) {
+            $validator->errors()->add(
+                'service_details',
+                "Row {$row}: Original and Final Amount are required."
+            );
+            continue;
+        }
+
+        $original = (float) $original;
+        $final = (float) $final;
+
+        if (
+            !is_finite($original) ||
+            !is_finite($final) ||
+            $original < 0 ||
+            $final < 0 ||
+            $final > $original
+        ) {
+            $validator->errors()->add(
+                'service_details',
+                "Row {$row}: Invalid Original or Final Amount."
+            );
+            continue;
+        }
+
+        $originalTotal += $original;
+    }
+
+    ksort($expected);
+    ksort($actual);
+
+    if ($expected !== $actual) {
+        $validator->errors()->add(
+            'service_details',
+            'Every selected Service/Extra Service must have exactly one pricing row.'
+        );
+    }
+
+    if (!$request->filled('service_amount')
+        || !$request->filled('total_amount')) {
+        $validator->errors()->add(
+            'total_amount',
+            'Original Total and Final Total are required.'
+        );
+        return;
+    }
+
+    if (
+        !is_finite($originalTotal) ||
+        abs(
+            $originalTotal -
+            (float) $request->input('service_amount')
+        ) > 0.01
+    ) {
+        $validator->errors()->add(
+            'service_amount',
+            'Original Total does not match selected service rows.'
+        );
+    }
+
+    $finalTotal = 0.0;
+
+foreach ($details as $detail) {
+    if (
+        !is_array($detail) ||
+        !is_numeric($detail['final_amount'] ?? null)
+    ) {
+        return;
+    }
+
+    $final = (float) $detail['final_amount'];
+
+    if (!is_finite($final)) {
+        return;
+    }
+
+    $finalTotal += $final;
+}
+
+if (
+    $validator->errors()->isEmpty() &&
+    $request->filled('total_amount') &&
+    abs(
+        round($finalTotal, 2) -
+        round((float) $request->input('total_amount'), 2)
+    ) > 0.001
+) {
+    $validator->errors()->add(
+        'total_amount',
+        'Final Total must match the sum of service Final Amounts.'
+    );
+}
+});
+
+
+
 
             if ($validator->fails()) {
                 // dd($validator->errors()->toArray());
@@ -3761,9 +3958,12 @@ if ($preservePricing) {
                         }
                     }
 
-                    $finalAmountForFees = max(
-                        0,
-                        (float) ($detail['original_amount'] ?? 0) - (float) ($detail['discount_amount'] ?? 0)
+                   $originalAmountForFees = (float) $detail['original_amount'];
+                    $finalAmountForFees = (float) $detail['final_amount'];
+
+                    $detail['discount_amount'] = round(
+                        $originalAmountForFees - $finalAmountForFees,
+                        2
                     );
                     unset($detail['gst_percent'], $detail['gst_amount'], $detail['amount_after_gst']);
                     $detail['fees_percent'] = $feePercent;
@@ -4195,7 +4395,7 @@ if ($preservePricing) {
 
         $leadFollowupData = $this->buildLeadFollowupViewData($lead);
         $statusTransitionService = app(LeadStatusTransitionService::class);
-        $currentRole = optional(auth()->user()?->userType)->user_type;
+        $currentRole = auth()->user()?->authorizationRole();
         $isSalesUser = in_array($currentRole, UserType::SALES_ROLES, true);
         $allowedStatusOptions = $statusTransitionService->allowedManualStatuses($lead, auth()->user());
 
@@ -5971,34 +6171,6 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
 $actor = $request->user();
 $actor->loadMissing('userType');
 
-if ($actor->userType?->user_type === UserType::OWNER) {
-    abort_unless($request->input('workspace_section') === 'services-details-editor', 403);
-    $data = $request->validate([
-        'product_ids' => 'required|array|min:1',
-        'product_ids.*' => 'required|uuid|distinct|exists:products,id',
-        'service_ids' => 'nullable|array',
-        'service_ids.*' => 'required|uuid|distinct|exists:services,id',
-    ]);
-    DB::transaction(function () use ($lead, $data) {
-        $locked = Lead::whereKey($lead->id)->lockForUpdate()->firstOrFail();
-        $before = $locked->only(['product_ids', 'service_ids']);
-        $locked->fill([
-            'product_ids' => array_values($data['product_ids']),
-            'service_ids' => array_values($data['service_ids'] ?? []),
-        ]);
-        if ($locked->isDirty(['product_ids', 'service_ids'])) {
-            $locked->save();
-            app(\App\Services\ActivityAuditService::class)->record(
-                'lead', 'product_services_updated', $locked, $before,
-                $locked->only(['product_ids', 'service_ids'])
-            );
-        }
-    });
-    return redirect()->route('admin.leads.follow-up.create', $lead)
-        ->with('success', 'Product and Service details updated.')
-        ->with('workspace_section', 'services-details-editor');
-}
-
 $isSales = in_array(
     $actor->userType?->user_type,
     \App\Models\UserType::SALES_ROLES,
@@ -6701,7 +6873,11 @@ public function destroyLead(Lead $lead)
     }
 
     try {
-        $lead->delete();
+        \Illuminate\Support\Facades\DB::transaction(function () use ($lead) {
+            \Illuminate\Support\Facades\DB::table('leads')->where('id', $lead->id)->lockForUpdate()->first();
+            app(\App\Services\FinancialDeletionProtection::class)->assertLeadMayBeDeleted((string) $lead->id);
+            $lead->delete();
+        });
 
         session()->flash('success', 'Lead deleted successfully');
 
@@ -6709,6 +6885,8 @@ public function destroyLead(Lead $lead)
             'success' => true,
             'message' => 'Lead deleted successfully'
         ]);
+    } catch (\Symfony\Component\HttpKernel\Exception\ConflictHttpException $e) {
+        return response()->json(['success' => false, 'message' => $e->getMessage()], 409);
     } catch (\Exception $e) {
         return response()->json([
             'success' => false,
@@ -6750,29 +6928,68 @@ public function destroyLead(Lead $lead)
 
         try {
             // Prevent image update if there's any approved payment audit (1 = Approved)
-            $hasApprovedAudit = \App\Models\PaymentAuditTrail::where('lead_followup_id', $followup->id)
-                ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-                ->exists();
+          // Protect all finalized payment receipts, including reversed approvals.
+// A status-8/9 child may share the original receipt path.
+$hasFinalAudit = PaymentAuditTrail::withReversed()
+    ->where('lead_followup_id', $followup->id)
+    ->whereIn(
+        'payment_status',
+        PaymentAuditTrail::FINAL_REVIEW_STATUSES
+    )
+    ->exists();
 
-            if ($hasApprovedAudit) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Cannot update image after payment approval.'
-                ], 403);
-            }
+$sharedWithFinalizedPayment = false;
+
+if (!empty($followup->file)) {
+    $sharedWithFinalizedPayment = LeadFollowup::query()
+        ->where('file', $followup->file)
+        ->whereHas('paymentAuditTrail', function ($query) {
+            $query->withReversed()
+                ->whereIn(
+                    'payment_status',
+                    PaymentAuditTrail::FINAL_REVIEW_STATUSES
+                );
+        })
+        ->exists();
+}
+
+if ($hasFinalAudit || $sharedWithFinalizedPayment) {
+    return response()->json([
+        'success' => false,
+        'message' => 'This receipt belongs to a finalized payment and cannot be replaced.',
+    ], 403);
+}
             // Delete old image if it exists
-            if ($followup->file) {
-                Storage::disk('public')->delete($followup->file);
-            }
+           $oldImagePath = $followup->file;
 
-            // Store new image
-            $imagePath = $request->file('image')->store('followups', 'public');
+// Store new image first.
+$imagePath = $request->file('image')
+    ->store('followups', 'public');
 
-            // Update followup record
-            $followup->update([
-                'file' => $imagePath,
-                'updated_at' => now()
-            ]);
+if (!$imagePath) {
+    throw new \RuntimeException('Failed to store receipt image.');
+}
+
+try {
+    $followup->update([
+        'file' => $imagePath,
+        'updated_at' => now(),
+    ]);
+} catch (\Throwable $e) {
+    Storage::disk('public')->delete($imagePath);
+    throw $e;
+}
+
+// Never delete an image still referenced by another follow-up.
+if (
+    $oldImagePath
+    && $oldImagePath !== $imagePath
+    && !LeadFollowup::query()
+        ->where('file', $oldImagePath)
+        ->exists()
+) {
+    Storage::disk('public')->delete($oldImagePath);
+}
 
             return response()->json([
                 'success' => true,
@@ -6793,8 +7010,21 @@ public function destroyLead(Lead $lead)
     {
         $user = auth()->user();
         if (! $user || ! $user->isSuperAdmin()) {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+           // T-061: Legacy payment-follow-up deletion disabled.
+            // Use the dedicated audited reversal workflow instead.
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment follow-up deletion is disabled. Use the approved payment reversal workflow.',
+            ], 409);
         }
+
+        // T-061: Legacy payment follow-up deletion is disabled
+            // for every role, including Super Admin and Owner.
+            // Payment correction must use an audited payment-specific reversal.
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment follow-up deletion is disabled. Use the payment reversal workflow.',
+            ], 409);
 
         if (! in_array((int) $followup->status, [
             LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,

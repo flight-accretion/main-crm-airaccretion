@@ -20,10 +20,14 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Carbon\Carbon;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use App\Services\ActivityAuditService;
 use App\Models\InvoiceRegenerationLog;
 use App\Models\UserType;
 use App\Services\Operations\InvoiceVendorBillService;
+use App\Models\InvoiceVersion;
+use Illuminate\Support\Facades\Storage;
+use App\Services\EffectiveCustomerPayments;
 
 class InvoiceController extends Controller
 {
@@ -58,6 +62,20 @@ class InvoiceController extends Controller
     private function invoiceIsFinalized(?Invoice $invoice): bool
     {
         return $invoice && (int) $invoice->status === 2;
+    }
+
+    private function ensureVoucherCanRenderInvoice(Voucher $voucher): void
+    {
+        if (LeadVendorPayment::duplicateParentVendorIds($voucher->id)->isEmpty()) {
+            return;
+        }
+
+        $message = 'Financial Review Required. This voucher has duplicate vendor-payment records. '
+            .'Ask Accounts to reconcile the voucher before generating a current invoice.';
+
+        throw new HttpResponseException(request()->expectsJson()
+            ? response()->json(['success' => false, 'message' => $message], 422)
+            : redirect()->route('admin.account.invoices')->with('error', $message));
     }
 
     /**
@@ -106,16 +124,12 @@ class InvoiceController extends Controller
             // Keep pagination aligned with rendered invoice rows by applying
             // invoice eligibility before paginate(), not inside the display loop.
             $query->whereHas('lead.client')
-                ->whereHas('lead.leadFollowups', function ($q) {
-                    $q->where('status', LeadFollowup::STATUS_CONFIRMED)
-                        ->whereRaw(
-                            'lead_followups.created_at = (
-                                select max(latest_invoice_followups.created_at)
-                                from lead_followups as latest_invoice_followups
-                                where latest_invoice_followups.lead_id = lead_followups.lead_id
-                            )'
-                        );
-                });
+    ->whereHas('lead.leadFollowups', function ($q) {
+        $q->where(
+            'status',
+            LeadFollowup::STATUS_CONFIRMED
+        );
+    });
 
             // Date filters
             // Service Date should filter vouchers by the ride's from_date (service date), not the voucher created_at
@@ -249,7 +263,25 @@ class InvoiceController extends Controller
             $vouchers = $query->orderBy('created_at', 'desc')
                 ->paginate($perPage)
                 ->appends($request->query());
+$latestInvoiceVersions = collect();
 
+if (Schema::hasTable('invoice_versions')) {
+    $invoiceIds = $vouchers->getCollection()
+        ->pluck('invoice.id')
+        ->filter()
+        ->unique()
+        ->values()
+        ->all();
+
+    if (!empty($invoiceIds)) {
+        $latestInvoiceVersions = InvoiceVersion::query()
+            ->whereIn('invoice_id', $invoiceIds)
+            ->orderByDesc('version_number')
+            ->get()
+            ->unique('invoice_id')
+            ->keyBy('invoice_id');
+    }
+}
             $invoicesData = collect();
             foreach ($vouchers as $voucher) {
                 $lead = $voucher->lead;
@@ -265,25 +297,36 @@ class InvoiceController extends Controller
                 if (!$latestPayment) continue;
 
 
-                $voucherInvoiceData = $this->getVoucherCustomerInvoiceData($voucher);
-                $totalAmount = !empty($voucherInvoiceData['items'])
-                    ? (float) $voucherInvoiceData['total_amount']
-                    : (float) $latestPayment->total_amount;
-                $totalReceived = PaymentAuditTrail::whereHas('leadFollowup', function($q) use ($lead) {
-                    $q->where('lead_id', $lead->id);
-                })->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)->sum('paid_amount');
+                $requiresReview = $voucher->vendorPayments->toBase()->duplicatesStrict('vendor_id')->isNotEmpty();
+                $totalAmount = null;
+                if (!$requiresReview) {
+                    $voucherInvoiceData = $this->getVoucherCustomerInvoiceData($voucher);
+                    $voucherTotal = !empty($voucherInvoiceData['items'])
+                        ? (float) $voucherInvoiceData['total_amount']
+                        : $this->fallbackInvoiceBookingTotal($lead, $latestPayment);
+                    $discountInfo = $this->reconciledInvoiceDiscount($lead, $voucherTotal);
+                    $totalAmount = round((float) ($discountInfo['net'] ?? $voucherTotal), 2);
+                }
+                $totalReceived = (float) app(EffectiveCustomerPayments::class)
+                    ->approvedForLead((string) $lead->id);
 
                 $paymentStatus = 'Unpaid';
-                if ($totalReceived >= $totalAmount && $totalAmount > 0) {
+                if ($requiresReview) {
+                    $paymentStatus = 'Financial Review Required';
+                } elseif ($totalReceived >= $totalAmount && $totalAmount > 0) {
                     $paymentStatus = 'Full Paid';
                 } elseif ($totalReceived > 0) {
                     $paymentStatus = 'Partial Paid';
                 }
 
                 $serviceInfo = $this->getServiceInformation($lead, $voucher);
-                $vendorInfo = $this->getVendorInformation($voucher);
-                $financial = app(ProfitLossSummaryService::class)->forFollowup($latestPayment);
-                $profitLoss = $financial['booking_profit'];
+                $vendorInfo = $requiresReview ? [] : $this->getVendorInformation($voucher);
+                $currentPricing = LeadFollowup::latestPricingSnapshot(
+                (string) $lead->id
+               );
+
+                $profitLoss = $requiresReview ? null : app(ProfitLossSummaryService::class)
+                    ->forFollowup($currentPricing ?? $latestPayment)['booking_profit'];
                 $rideInfo = $this->getRideInformation($lead);
                 $allRides = $this->getAllRideSegments($lead);
                 $existingInvoiceModel = Invoice::where('voucher_id', $voucher->id)->first();
@@ -313,7 +356,7 @@ class InvoiceController extends Controller
                     'payment' => [
                         'total_amount' => $totalAmount,
                         'received_amount' => $totalReceived,
-                        'balance' => $totalAmount - $totalReceived,
+                        'balance' => $requiresReview ? null : $totalAmount - $totalReceived,
                         'status' => $paymentStatus,
                         'latest_payment_date' => $latestPayment->created_at ?? null
                     ],
@@ -328,7 +371,36 @@ class InvoiceController extends Controller
                 $invoiceData['invoice_status'] = $existingInvoiceModel ? (int) $existingInvoiceModel->status : null;
                 $invoiceData['invoice_created_at'] = $existingInvoiceModel?->created_at;
                 $invoiceData['finalized_date'] = $existingInvoiceModel?->finalized_date;
+$invoiceSyncStatus = 'not_generated';
+$savedInvoiceAmount = null;
+$latestInvoiceVersion = null;
 
+if ($existingInvoiceModel) {
+    $invoiceSyncStatus = 'legacy_unverified';
+
+    $latestVersion = $latestInvoiceVersions->get(
+        $existingInvoiceModel->id
+    );
+
+    if ($latestVersion) {
+        $savedInvoiceAmount = round(
+            (float) $latestVersion->customer_amount,
+            2
+        );
+
+        $latestInvoiceVersion = (int) $latestVersion->version_number;
+
+        $invoiceSyncStatus = abs(
+            $totalAmount - $savedInvoiceAmount
+        ) > 0.01
+            ? 'regeneration_required'
+            : 'amount_matched';
+    }
+}
+
+$invoiceData['invoice_sync_status'] = $requiresReview ? 'financial_review_required' : $invoiceSyncStatus;
+$invoiceData['saved_invoice_amount'] = $savedInvoiceAmount;
+$invoiceData['latest_invoice_version'] = $latestInvoiceVersion;
                 $invoicesData->push($invoiceData);
             }
 
@@ -373,10 +445,79 @@ class InvoiceController extends Controller
             $paymentHistory = $this->getPaymentHistory($lead->id);
             
             // Get comprehensive invoice data
-            $invoiceData = $this->getComprehensiveInvoiceData($voucher);
+            $requiresReview = $voucher->vendorPayments->toBase()->duplicatesStrict('vendor_id')->isNotEmpty();
+            $invoiceData = $requiresReview
+                ? [
+                    'payment' => ['total_amount' => null, 'balance' => null],
+                    'profit_loss' => null,
+                ]
+                : $this->getComprehensiveInvoiceData($voucher);
 
             // Check if invoice already exists
             $existingInvoice = Invoice::where('voucher_id', $voucher->id)->first();
+            $invoiceVersions = ($existingInvoice && Schema::hasTable('invoice_versions'))
+    ? $existingInvoice->versions()->get()->map(function ($version) {
+        return [
+            'id' => $version->id,
+            'version_number' => $version->version_number,
+            'customer_amount' => $version->customer_amount,
+            'generated_at' => $version->generated_at,
+            'download_url' => route(
+                'admin.account.invoices.versions.download',
+                $version->id
+            ),
+        ];
+    })
+    : collect();
+
+$invoiceSync = [
+    'status' => 'not_generated',
+    'regeneration_required' => false,
+    'current_amount' => round(
+        (float) ($invoiceData['payment']['total_amount'] ?? 0),
+        2
+    ),
+    'saved_amount' => null,
+    'latest_version' => null,
+];
+if ($existingInvoice) {
+    $invoiceSync['status'] = 'legacy_unverified';
+}
+
+if ($existingInvoice && Schema::hasTable('invoice_versions')) {
+    $latestVersion = $existingInvoice->versions()
+        ->orderByDesc('version_number')
+        ->first();
+
+    if (!$latestVersion) {
+        // Legacy invoices have no saved version to compare.
+        $invoiceSync['status'] = 'legacy_unverified';
+    } else {
+        $savedAmount = round(
+            (float) $latestVersion->customer_amount,
+            2
+        );
+
+        $invoiceSync['saved_amount'] = $savedAmount;
+        $invoiceSync['latest_version'] =
+            (int) $latestVersion->version_number;
+
+        $changed = abs(
+            $invoiceSync['current_amount'] - $savedAmount
+        ) > 0.01;
+
+        $invoiceSync['regeneration_required'] = $changed;
+        $invoiceSync['status'] = $changed
+            ? 'regeneration_required'
+            : 'amount_matched';
+    }
+}
+            if ($requiresReview) {
+                $invoiceSync['status'] = 'financial_review_required';
+                $invoiceSync['current_amount'] = null;
+                $invoiceSync['regeneration_required'] = false;
+                $voucher->unsetRelation('vendorPayments');
+            }
             $regenerationHistory = $existingInvoice
                 ? InvoiceRegenerationLog::with('regeneratedBy')
                     ->where('invoice_id', $existingInvoice->id)
@@ -395,7 +536,9 @@ class InvoiceController extends Controller
                         'existingInvoice' => $existingInvoice,
                         'regenerationHistory' => $regenerationHistory,
                         'lead' => $lead,
-                        'client' => $client
+                        'client' => $client,
+                        'invoiceVersions' => $invoiceVersions,
+                        'invoiceSync' => $invoiceSync,
                     ]
                 ]);
             }
@@ -423,10 +566,15 @@ class InvoiceController extends Controller
      */
     public function generateInvoice(Request $request, $voucherId)
     {
+         $filesWritten = [];
         try {
             DB::beginTransaction();
 
-            $voucher = Voucher::with('lead.client')->findOrFail($voucherId);
+            $voucher = Voucher::with('lead.client')
+            ->lockForUpdate()
+            ->findOrFail($voucherId);
+
+            $this->ensureVoucherCanRenderInvoice($voucher);
 
             if (!$this->voucherIsInvoiceReady($voucher)) {
                 DB::rollBack();
@@ -486,6 +634,12 @@ class InvoiceController extends Controller
             $invoice->billing_address = $invoiceData['billing_address'] ?? ($client?->address);
             $invoice->status = 1;
             $invoice->save();
+            // Preserve the first rendered invoice as Version 1.
+          $this->captureInvoiceVersion(
+            $invoice,
+            $voucher,
+            $filesWritten
+        );
 
             app(ActivityAuditService::class)->record(
                 'invoice',
@@ -512,8 +666,13 @@ class InvoiceController extends Controller
                 'invoice_id' => $invoice->invoice_id
             ]);
 
-        } catch (\Exception $e) {
+        } catch (HttpResponseException $e) {
             DB::rollBack();
+            return $e->getResponse();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+
+            $this->cleanupInvoiceVersionFiles($filesWritten);
             Log::error('Error in InvoiceController@generateInvoice: ' . $e->getMessage());
             
             return response()->json([
@@ -523,9 +682,91 @@ class InvoiceController extends Controller
         }
     }
 
+   
+private function captureInvoiceVersion(
+    Invoice $invoice,
+    Voucher $voucher,
+    array &$filesWritten
+): InvoiceVersion {
+    $lastVersion = InvoiceVersion::where('invoice_id', $invoice->id)
+        ->max('version_number');
+
+    $nextVersion = ((int) $lastVersion) + 1;
+
+    $invoiceData = $this->getComprehensiveInvoiceData($voucher);
+
+    $logo = public_path('assets/admin/images/logo.png');
+
+    $pdfBytes = \Barryvdh\DomPDF\Facade\Pdf::loadView(
+        'admin.account.invoices.invoices-preview',
+        [
+            'voucher' => $voucher,
+            'invoiceData' => $invoiceData,
+            'logo' => $logo,
+            'existingInvoice' => $invoice,
+        ]
+    )
+        ->setPaper('a4', 'portrait')
+        ->output();
+
+    if (empty($pdfBytes)) {
+        throw new \RuntimeException('Generated invoice PDF is empty.');
+    }
+
+    $path = 'invoice-versions/'
+        . $invoice->id
+        . '/v'
+        . $nextVersion
+        . '-'
+        . Str::uuid()
+        . '.pdf';
+
+    $disk = Storage::disk('local');
+
+    if (!$disk->put($path, $pdfBytes)) {
+        throw new \RuntimeException(
+            'Could not store invoice version PDF.'
+        );
+    }
+
+    // Register the file immediately so the caller can clean it up
+    // if any later DB action or commit fails.
+    $filesWritten[] = $path;
+
+    return InvoiceVersion::create([
+        'id' => (string) Str::uuid(),
+        'invoice_id' => $invoice->id,
+        'version_number' => $nextVersion,
+        'invoice_number' => $invoice->invoice_id,
+        'customer_amount' => round(
+            (float) ($invoiceData['payment']['total_amount'] ?? 0),
+            2
+        ),
+        'pdf_path' => $path,
+        'pdf_sha256' => hash('sha256', $pdfBytes),
+        'generated_by' => auth()->id(),
+        'generated_at' => now(),
+    ]);
+}
+
+private function cleanupInvoiceVersionFiles(array $files): void
+{
+    foreach (array_unique($files) as $path) {
+        try {
+            Storage::disk('local')->delete($path);
+        } catch (\Throwable $cleanupError) {
+            Log::error('Invoice version file cleanup failed', [
+                'path' => $path,
+                'error' => $cleanupError->getMessage(),
+            ]);
+        }
+    }
+}
+
 
     public function regenerateInvoice(Request $request, $id)
     {
+        $filesWritten = [];
     try {
         $currentUser = auth()->user();
 
@@ -581,48 +822,51 @@ class InvoiceController extends Controller
             ], 404);
         }
 
-        $voucher = Voucher::with([
-            'lead.client',
-            'vendorPayments.paymentDetails.service',
-            'vendorPayments.paymentDetails.extraService',
-        ])->find($invoice->voucher_id);
-
-        if (!$voucher) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Voucher not found for invoice.',
-            ], 404);
-        }
-
-        $invoiceData =
-            $this->getVoucherCustomerInvoiceData(
-                $voucher
-            );
-
-        if (empty($invoiceData['items'])) {
-            return response()->json([
-                'success' => false,
-                'message' =>
-                    'Cannot regenerate invoice because no voucher service details were found.',
-            ], 422);
-        }
-
         $regeneratedAt = now();
         $statusBefore = $invoice->status;
         $invoiceNumberBefore = $invoice->invoice_id;
 
-        DB::transaction(function () use (
+        $invoiceData = DB::transaction(function () use (
             $invoice,
-            $voucher,
             $currentUser,
-            $invoiceData,
             $regeneratedAt,
             $statusBefore,
-            $invoiceNumberBefore
+            $invoiceNumberBefore,
+            &$filesWritten,
         ) {
+            $voucher = Voucher::with('lead.client')->lockForUpdate()->find($invoice->voucher_id);
+            if (!$voucher) {
+                throw new HttpResponseException(response()->json([
+                    'success' => false,
+                    'message' => 'Voucher not found for invoice.',
+                ], 404));
+            }
+
+            $this->ensureVoucherCanRenderInvoice($voucher);
+            $invoiceData = $this->getVoucherCustomerInvoiceData($voucher);
+
+            if (empty($invoiceData['items'])) {
+                throw new HttpResponseException(response()->json([
+                    'success' => false,
+                    'message' => 'Cannot regenerate invoice because no voucher service details were found.',
+                ], 422));
+            }
+
             // Regeneration deliberately refreshes the rendered source only. The
             // invoice identity, status and finalized date must remain untouched.
-            $invoice->touch();
+            // Keep invoice identity, status and finalized date unchanged.
+$lockedInvoice = Invoice::whereKey($invoice->id)
+    ->lockForUpdate()
+    ->firstOrFail();
+
+// Preserve the PDF generated from the current corrected voucher.
+$version = $this->captureInvoiceVersion(
+    $lockedInvoice,
+    $voucher,
+    $filesWritten
+);
+
+$lockedInvoice->touch();
 
             $userName = $currentUser->name
                 ?? $currentUser->email
@@ -632,7 +876,9 @@ class InvoiceController extends Controller
                 . $userName
                 . ' on '
                 . $regeneratedAt->format('d M Y h:i A')
-                . '. Invoice data refreshed from current voucher.';
+                . '. Version '
+                . $version->version_number
+                . ' saved from current voucher.';
 
             InvoiceRegenerationLog::create([
                 'id' => (string) Str::uuid(),
@@ -640,6 +886,7 @@ class InvoiceController extends Controller
                 'regenerated_by' => $currentUser->id,
                 'regenerated_at' => $regeneratedAt,
                 'note' => $note,
+                
             ]);
 
             app(ActivityAuditService::class)->record(
@@ -662,6 +909,8 @@ class InvoiceController extends Controller
                     'voucher_id' => $voucher->id,
                 ]
             );
+
+            return $invoiceData;
         });
 
         Log::info(
@@ -674,7 +923,7 @@ class InvoiceController extends Controller
                     $invoice->id,
 
                 'voucher_id' =>
-                    $voucher->id,
+                    $invoice->voucher_id,
 
                 'regenerated_by' =>
                     $currentUser->id,
@@ -711,17 +960,20 @@ class InvoiceController extends Controller
             'preview_url' =>
                 route(
                     'admin.account.invoices.preview',
-                    $voucher->id
+                    $invoice->voucher_id
                 ),
 
             'pdf_url' =>
                 route(
                     'admin.account.invoices.pdf',
-                    $voucher->id
+                    $invoice->voucher_id
                 ),
         ]);
 
+    } catch (HttpResponseException $e) {
+        return $e->getResponse();
     } catch (\Throwable $e) {
+        $this->cleanupInvoiceVersionFiles($filesWritten);
 
         Log::error(
             'Invoice regeneration failed',
@@ -748,46 +1000,67 @@ class InvoiceController extends Controller
     /**
      * Update invoice GST information.
      */
-    public function updateGstInfo(Request $request, $voucherId)
-    {
-        try {
-            $voucher = Voucher::findOrFail($voucherId);
-            // Validate input and return structured JSON errors for AJAX callers
-            $rules = [
-                'company_name' => 'nullable|string|max:255',
-                'gst_number' => 'nullable|string|max:50',
-                'billing_address' => 'nullable|string'
-            ];
+   
+public function updateGstInfo(Request $request, $voucherId)
+{
+    $validator = \Illuminate\Support\Facades\Validator::make(
+        $request->all(),
+        [
+            'company_name' => 'nullable|string|max:255',
+            'gst_number' => 'nullable|string|max:50',
+            'billing_address' => 'nullable|string',
+        ]
+    );
 
-            $validator = \Illuminate\Support\Facades\Validator::make($request->all(), $rules);
-            if ($validator->fails()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Validation failed',
-                    'errors' => $validator->errors()
-                ], 422);
-            }
+    if ($validator->fails()) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Validation failed',
+            'errors' => $validator->errors(),
+        ], 422);
+    }
 
-            $validatedData = $validator->validated();
+    $validatedData = $validator->validated();
+    $filesWritten = [];
 
-            // If invoice for this voucher doesn't exist yet, create one so GST info can be saved
-            $invoice = Invoice::where('voucher_id', $voucher->id)->first();
-            if (!$invoice) {
+    try {
+        return DB::transaction(function () use (
+            $voucherId,
+            $validatedData,
+            &$filesWritten
+        ) {
+            $voucher = Voucher::with('lead.client')
+            ->lockForUpdate()
+            ->findOrFail($voucherId);   
+
+            $this->ensureVoucherCanRenderInvoice($voucher);
+
+            $invoice = Invoice::where('voucher_id', $voucher->id)
+                ->lockForUpdate()
+                ->first();
+
+            $isNewInvoice = !$invoice;
+
+            if ($isNewInvoice) {
                 if (!$this->voucherIsInvoiceReady($voucher)) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'Invoice can be created only after approved payment.',
+                        'message' =>
+                            'Invoice can be created only after approved payment.',
                     ], 422);
                 }
 
                 $invoice = Invoice::create([
-                    'id' => Str::uuid(),
+                    'id' => (string) Str::uuid(),
                     'invoice_id' => $this->generateInvoiceId(),
                     'voucher_id' => $voucher->id,
-                    'company_name' => $validatedData['company_name'] ?? null,
-                    'gst_number' => $validatedData['gst_number'] ?? null,
-                    'billing_address' => $validatedData['billing_address'] ?? null,
-                    'status' => 1
+                    'company_name' =>
+                        $validatedData['company_name'] ?? null,
+                    'gst_number' =>
+                        $validatedData['gst_number'] ?? null,
+                    'billing_address' =>
+                        $validatedData['billing_address'] ?? null,
+                    'status' => 1,
                 ]);
 
                 app(ActivityAuditService::class)->record(
@@ -810,28 +1083,47 @@ class InvoiceController extends Controller
                 if ($this->invoiceIsFinalized($invoice)) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'Finalized invoice cannot be edited.',
+                        'message' =>
+                            'Finalized invoice cannot be edited.',
                     ], 423);
                 }
+            }
 
-                $oldValues = [
+            $oldValues = $isNewInvoice
+                ? [
+                    'gst_number' => null,
+                    'company_name' => null,
+                    'billing_address' => null,
+                ]
+                : [
                     'gst_number' => $invoice->gst_number,
                     'company_name' => $invoice->company_name,
                     'billing_address' => $invoice->billing_address,
                 ];
 
-                $invoice->update($validatedData);
+            if (!$isNewInvoice) {
+                $invoice->fill($validatedData);
+                $changed = $invoice->isDirty();
+                $invoice->save();
+            } else {
+                $changed = true;
+            }
+
+            if ($changed) {
+                // Store initial PDF or preserve GST-edited PDF as
+                // a new immutable invoice version.
+                $this->captureInvoiceVersion(
+                    $invoice,
+                    $voucher,
+                    $filesWritten
+                );
             }
 
             app(ActivityAuditService::class)->record(
                 'invoice',
                 'gst_updated',
                 $invoice,
-                $oldValues ?? [
-                    'gst_number' => null,
-                    'company_name' => null,
-                    'billing_address' => null,
-                ],
+                $oldValues,
                 [
                     'gst_number' => $invoice->gst_number,
                     'company_name' => $invoice->company_name,
@@ -846,17 +1138,25 @@ class InvoiceController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'GST information saved successfully.'
+                'message' => 'GST information saved successfully.',
             ]);
+        });
+    } catch (HttpResponseException $e) {
+        return $e->getResponse();
+    } catch (\Throwable $e) {
+        $this->cleanupInvoiceVersionFiles($filesWritten);
 
-        } catch (\Exception $e) {
-            Log::error('Error in InvoiceController@updateGstInfo: ' . $e->getMessage(), ['trace' => $e->getTraceAsString()]);
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to update GST information. ' . $e->getMessage()
-            ], 500);
-        }
+        Log::error('Invoice GST update failed', [
+            'voucher_id' => $voucherId,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to update GST information.',
+        ], 500);
     }
+}
 
     /**
      * Finalize (mark completed) an invoice.
@@ -878,6 +1178,8 @@ class InvoiceController extends Controller
                 if ($this->invoiceIsFinalized($invoice)) {
                     return response()->json(['success' => true, 'message' => 'Invoice is already finalized.', 'finalized_date' => $invoice->finalized_date?->toDateString()]);
                 }
+
+                $this->ensureVoucherCanRenderInvoice($voucher);
 
                 // mark as finalized/completed (use status = 2 for completed)
                 $oldStatus = $invoice->status;
@@ -906,11 +1208,85 @@ class InvoiceController extends Controller
 
                 return response()->json(['success' => true, 'message' => 'Invoice finalized successfully.', 'finalized_date' => $invoice->finalized_date->toDateString()]);
             });
+        } catch (HttpResponseException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Error in InvoiceController@finalizeInvoice: ' . $e->getMessage());
             return response()->json([ 'success' => false, 'message' => 'Failed to finalize invoice.' ], 500);
         }
     }
+
+  
+public function downloadVersion($versionId)
+{
+    $user = auth()->user();
+
+    abort_unless($user, 401);
+
+    $role = $user->userType?->user_type;
+
+    $allowedRoles = array_merge(
+        UserType::ADMIN_ROLES,
+        UserType::ACCOUNTS_ROLES,
+        UserType::OPERATIONS_ROLES,
+        UserType::OWNER_ROLES
+    );
+
+    abort_unless(
+        in_array($role, $allowedRoles, true),
+        403
+    );
+
+    $version = InvoiceVersion::with('invoice')
+        ->findOrFail($versionId);
+
+    $invoice = $version->invoice;
+
+    abort_unless($invoice, 404);
+
+    // Verify that the PDF belongs to a valid voucher.
+    $voucher = Voucher::query()
+        ->findOrFail($invoice->voucher_id);
+
+    $disk = Storage::disk('local');
+
+    if (!$disk->exists($version->pdf_path)) {
+        abort(404, 'Invoice version PDF not found.');
+    }
+
+    $bytes = $disk->get($version->pdf_path);
+
+    if (!hash_equals(
+        (string) $version->pdf_sha256,
+        hash('sha256', $bytes)
+    )) {
+        Log::error('Invoice version hash mismatch', [
+            'version_id' => $version->id,
+            'invoice_id' => $invoice->id,
+            'voucher_id' => $voucher->id,
+        ]);
+
+        abort(
+            409,
+            'Stored invoice PDF failed integrity verification.'
+        );
+    }
+
+    $filename = preg_replace(
+        '/[^A-Za-z0-9._-]/',
+        '_',
+        (string) $version->invoice_number
+    ) . '-v' . (int) $version->version_number . '.pdf';
+
+    return response($bytes, 200, [
+        'Content-Type' => 'application/pdf',
+        'Content-Disposition' =>
+            'attachment; filename="' . $filename . '"',
+        'Content-Length' => strlen($bytes),
+        'Cache-Control' => 'private, no-store',
+        'X-Content-Type-Options' => 'nosniff',
+    ]);
+}
 
     /**
      * Get service information for a lead.
@@ -1077,7 +1453,13 @@ class InvoiceController extends Controller
                     ];
                 }
                 // Apply followup cost immediately so it appears even if no vendor/payment rows
-                $detailedItems[$key]['cost_price'] = (float) $fv;
+                // Current voucher customer pricing takes priority.
+                // Historical follow-up amounts are only a fallback.
+                if (
+                    !($detailedItems[$key]['has_voucher_customer_amount'] ?? false)
+                ) {
+                    $detailedItems[$key]['cost_price'] = (float) $fv;
+                }
             }
 
             // Now apply followupCosts (preferred) and then master selling prices
@@ -1413,101 +1795,187 @@ class InvoiceController extends Controller
     /**
      * Get comprehensive invoice data.
      */
-    private function getComprehensiveInvoiceData($voucher)
-    {
-        $lead = $voucher->lead;
-        $client = $lead->client;
-        
-        // Get latest payment
-        $latestPayment = $lead->leadFollowups()
-            ->whereNotNull('received_amount')
-            ->where('received_amount', '>', 0)
-            ->orderBy('created_at', 'desc')
-            ->first();
+   
+private function getComprehensiveInvoiceData($voucher)
+{
+    $lead = $voucher->lead;
+    $client = $lead->client;
 
-        $voucherInvoiceData = $this->getVoucherCustomerInvoiceData($voucher);
-        $voucherTotal = !empty($voucherInvoiceData['items'])
-            ? (float) $voucherInvoiceData['total_amount']
-            : (float) ($latestPayment->total_amount ?? 0);
+    // Get latest payment follow-up
+    $latestPayment = $lead->leadFollowups()
+        ->whereNotNull('received_amount')
+        ->where('received_amount', '>', 0)
+        ->orderBy('created_at', 'desc')
+        ->first();
 
-        $discountInfo = $this->reconciledInvoiceDiscount($lead, $voucherTotal);
+    $voucherInvoiceData = $this->getVoucherCustomerInvoiceData($voucher);
 
-        $totalAmount = $discountInfo['net'] ?? $voucherTotal;
-        // Sum all approved payments for this lead (across followups)
-        $totalReceived = PaymentAuditTrail::whereHas('leadFollowup', function($q) use ($lead) {
-            $q->where('lead_id', $lead->id);
-        })->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)->sum('paid_amount');
+    $voucherTotal = !empty($voucherInvoiceData['items'])
+        ? (float) $voucherInvoiceData['total_amount']
+        : $this->fallbackInvoiceBookingTotal($lead, $latestPayment);
 
-        // build service and vendor data once so we can reuse values and keep paths consistent
-        $service = $this->getServiceInformation($lead, $voucher);
-        $vendor = $this->getVendorInformation($voucher);
-        $vendorBills = app(InvoiceVendorBillService::class)
-       ->forVoucher($voucher);
+    $discountInfo = $this->reconciledInvoiceDiscount(
+        $lead,
+        $voucherTotal
+    );
 
-        $financial = $latestPayment
-            ? app(ProfitLossSummaryService::class)->forFollowup($latestPayment)
-            : null;
+    $totalAmount = $discountInfo['net'] ?? $voucherTotal;
 
-        // ensure compatibility: copy aggregated vendor total into service.total_service_amount
-        if (!isset($service['total_service_amount'])) {
-            $service['total_service_amount'] = $vendor['total_service_amount'] ?? $vendor['totalVendorCost'] ?? 0;
-        }
+    // Effective approved payments: reversed installments excluded.
+    $totalReceived = (float) app(
+        \App\Services\EffectiveCustomerPayments::class
+    )->approvedForLead((string) $lead->id);
 
-        return [
-            'voucher' => $voucher,
-            'client' => $client,
-            'service' => $service,
-            'vendor' => $vendor,
-            'ride' => $this->getRideInformation($lead),
-            'all_rides' => $this->getAllRideSegments($lead),
-            'payment' => [
-                'total_amount' => $totalAmount,
-                'received_amount' => $totalReceived,
-                'balance' => $totalAmount - $totalReceived,
-                'latest_payment' => $latestPayment
-            ],
-            'voucher_customer_items' => $voucherInvoiceData['items'],
-            'profit_loss' => $financial['booking_profit'] ?? null,
-            'vendor_bills' => $vendorBills,
-            'invoice_discount' => $discountInfo,
-        ];
+    // Latest effective approved payment for date and method.
+    $latestApprovedAudit = PaymentAuditTrail::query()
+        ->whereHas('leadFollowup', function ($query) use ($lead) {
+            $query->where('lead_id', $lead->id);
+        })
+        ->where(
+            'payment_status',
+            PaymentAuditTrail::STATUS_APPROVED
+        )
+        ->orderByDesc('paid_date')
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->first();
+
+    // Service and vendor information
+    $service = $this->getServiceInformation($lead, $voucher);
+    $vendor = $this->getVendorInformation($voucher);
+
+    $vendorBills = app(InvoiceVendorBillService::class)
+        ->forVoucher($voucher);
+
+    $currentPricing = LeadFollowup::latestPricingSnapshot(
+        (string) $lead->id
+    );
+
+    $profitSource = $currentPricing ?? $latestPayment;
+
+    $financial = $profitSource
+        ? app(ProfitLossSummaryService::class)
+            ->forFollowup($profitSource)
+        : null;
+
+    // Preserve existing service total compatibility.
+    if (!isset($service['total_service_amount'])) {
+        $service['total_service_amount'] =
+            $vendor['total_service_amount']
+            ?? $vendor['totalVendorCost']
+            ?? 0;
     }
+
+    return [
+        'voucher' => $voucher,
+        'client' => $client,
+        'service' => $service,
+        'vendor' => $vendor,
+        'ride' => $this->getRideInformation($lead),
+        'all_rides' => $this->getAllRideSegments($lead),
+
+        'payment' => [
+            'total_amount' => $totalAmount,
+            'received_amount' => $totalReceived,
+            'balance' => $totalAmount - $totalReceived,
+            'latest_payment' => $latestPayment,
+
+            // New payment details
+            'approved_paid_date' => $latestApprovedAudit?->paid_date,
+            'approved_payment_method' => $latestApprovedAudit?->payment_method,
+        ],
+
+        'voucher_customer_items' => $voucherInvoiceData['items'],
+        'profit_loss' => $financial['booking_profit'] ?? null,
+        'vendor_bills' => $vendorBills,
+        'invoice_discount' => $discountInfo,
+    ];
+}
 
     /**
      * Generate unique invoice ID.
      */
-    private function generateInvoiceId()
-    {
-        $year = Carbon::now()->year;
-        $month = Carbon::now()->format('m');
-
-        // Use year+month prefix so sequence resets each month: INV-YYYY-MM-####
-        $prefix = "INV-{$year}-{$month}-";
-
-        $lastInvoice = Invoice::where('invoice_id', 'like', "{$prefix}%")
-            ->orderBy('invoice_id', 'desc')
-            ->first();
-
-        if ($lastInvoice) {
-            $lastNumber = intval(substr($lastInvoice->invoice_id, -4));
-            $newNumber = $lastNumber + 1;
-        } else {
-            $newNumber = 1;
-        }
-
-        return $prefix . str_pad($newNumber, 4, '0', STR_PAD_LEFT);
+   
+private function generateInvoiceId(): string
+{
+    if (DB::transactionLevel() < 1) {
+        throw new \LogicException(
+            'Invoice number must be generated inside a transaction.'
+        );
     }
+
+    $prefix = 'INV-' . now()->format('Y-m') . '-';
+
+    // PostgreSQL transaction-level lock.
+    // All invoice creation paths must use this method.
+    DB::select(
+        'SELECT pg_advisory_xact_lock(hashtext(?))',
+        ['invoice-number:' . $prefix]
+    );
+
+    $lastNumber = DB::table('invoices')
+        ->where('invoice_id', 'like', $prefix . '%')
+        ->selectRaw(
+            'MAX(CAST(SUBSTRING(invoice_id FROM ?) AS INTEGER)) AS last_number',
+            [strlen($prefix) + 1]
+        )
+        ->value('last_number');
+
+    $nextNumber = ((int) $lastNumber) + 1;
+
+    return $prefix . str_pad(
+        (string) $nextNumber,
+        4,
+        '0',
+        STR_PAD_LEFT
+    );
+}
 
     /**
      * Generate PDF for invoice.
      */
     public function generatePDF($id)
     {
+
+       $voucher = Voucher::findOrFail($id);
+
+       $existingInvoice = Invoice::where('voucher_id', $voucher->id)
+    ->first();
+
+if ($existingInvoice && Schema::hasTable('invoice_versions')) {
+    $version = InvoiceVersion::where('invoice_id', $existingInvoice->id)
+        ->orderByDesc('version_number')
+        ->first();
+
+    if ($version) {
+        $disk = Storage::disk('local');
+
+        if (!$disk->exists($version->pdf_path)) {
+            abort(404, 'Saved invoice PDF not found.');
+        }
+
+        $bytes = $disk->get($version->pdf_path);
+
+        if (!hash_equals($version->pdf_sha256, hash('sha256', $bytes))) {
+            abort(409, 'Invoice PDF integrity verification failed.');
+        }
+
+        return response($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="'
+                . $existingInvoice->invoice_id . '.pdf"',
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+}
+
+        $this->ensureVoucherCanRenderInvoice($voucher);
+
         try {
 
             Log::info("Generating PDF for voucher ID: " . $id);
             
-            $voucher = Voucher::findOrFail($id);
             Log::info("Found voucher: " . $voucher->id);
             
             $invoiceData = $this->getComprehensiveInvoiceData($voucher);
@@ -1541,10 +2009,48 @@ class InvoiceController extends Controller
      */
     public function downloadPDF($id)
     {
+        $voucher = Voucher::findOrFail($id);
+        $existingInvoice = Invoice::where('voucher_id', $voucher->id)
+    ->first();
+
+if ($existingInvoice && Schema::hasTable('invoice_versions')) {
+    $version = InvoiceVersion::where(
+        'invoice_id',
+        $existingInvoice->id
+    )
+        ->orderByDesc('version_number')
+        ->first();
+
+    if ($version) {
+        $disk = Storage::disk('local');
+
+        if (!$disk->exists($version->pdf_path)) {
+            abort(404, 'Saved invoice PDF not found.');
+        }
+
+        $bytes = $disk->get($version->pdf_path);
+
+        if (!hash_equals(
+            $version->pdf_sha256,
+            hash('sha256', $bytes)
+        )) {
+            abort(409, 'Invoice PDF integrity verification failed.');
+        }
+
+        return response($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'
+                . $existingInvoice->invoice_id . '.pdf"',
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+}
+        $this->ensureVoucherCanRenderInvoice($voucher);
+
         try {
             Log::info("Downloading PDF for voucher ID: " . $id);
             
-            $voucher = Voucher::findOrFail($id);
             Log::info("Found voucher for download: " . $voucher->id);
             
             $invoiceData = $this->getComprehensiveInvoiceData($voucher);
@@ -1578,10 +2084,12 @@ class InvoiceController extends Controller
      */
     public function previewHTML($id)
     {
+        $voucher = Voucher::findOrFail($id);
+        $this->ensureVoucherCanRenderInvoice($voucher);
+
         try {
             Log::info("Previewing HTML for voucher ID: " . $id);
             
-            $voucher = Voucher::findOrFail($id);
             $invoiceData = $this->getComprehensiveInvoiceData($voucher);
             $existingInvoice = Invoice::where('voucher_id', $voucher->id)->first();
 
@@ -1671,6 +2179,24 @@ private function getCanonicalInvoiceTotal(Lead $lead): float
         ->where('received_amount', '>', 0)
         ->orderByDesc('created_at')
         ->first();
+
+    return (float) ($latestPayment->total_amount ?? 0);
+}
+
+/**
+ * Invoice total when the voucher has no customer detail rows (legacy vouchers).
+ * Uses the authoritative booking-pricing snapshot, so a pricing revision saved
+ * after the last payment (or a rejected/approval child copy) is not ignored.
+ * Falls back to the previous "latest payment follow-up" total only when no
+ * snapshot exists.
+ */
+private function fallbackInvoiceBookingTotal(Lead $lead, ?LeadFollowup $latestPayment): float
+{
+    $snapshot = LeadFollowup::latestPricingSnapshot((string) $lead->id);
+
+    if ($snapshot !== null) {
+        return round(max(0, (float) $snapshot->total_amount), 2);
+    }
 
     return (float) ($latestPayment->total_amount ?? 0);
 }

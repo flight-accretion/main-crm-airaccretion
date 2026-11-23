@@ -298,7 +298,7 @@ class LeadAllocationSettingController extends Controller
     private function ensureAdminRole(): void
     {
         $user = auth()->user();
-        $role = optional($user?->userType)->user_type;
+        $role = $user?->authorizationRole();
 
         if (
             !$user ||

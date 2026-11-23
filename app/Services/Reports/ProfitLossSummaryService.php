@@ -68,6 +68,31 @@ class ProfitLossSummaryService
                 round($bookingAmount - $customerRefunded, 2)
             );
 
+            // A cancelled booking with an assessed two-step settlement keeps
+            // only the assessed cancellation charge as its final chargeable
+            // amount. Without this, a partially paid cancellation kept the
+            // unpaid booking balance as revenue (28,000 - 7,000 refund instead
+            // of the 3,000 charge). Refunds stay a separate cash metric.
+            $cancellationCharge = null;
+            if (Schema::hasTable('customer_refund_settlements')) {
+                $cancellationCharge = \App\Models\CustomerRefundSettlement::query()
+                    ->where('lead_id', $latest->lead_id)
+                    ->value('cancellation_amount');
+
+                if ($cancellationCharge !== null) {
+                    $chargeableRevenue = max(0, round((float) $cancellationCharge, 2));
+                }
+            }
+
+            // Cancelled without an assessed settlement: keep the value and
+            // flag it for review instead of fabricating a charge.
+            $cancellationReviewPending = $cancellationCharge === null
+                && (int) LeadFollowup::query()
+                    ->where('lead_id', $latest->lead_id)
+                    ->orderByDesc('created_at')
+                    ->orderByDesc('id')
+                    ->value('status') === LeadFollowup::STATUS_CANCELLED;
+
         $earnedRevenue = min($cashReceived, $chargeableRevenue);
         $overpayment = max(0, $cashReceived - $earnedRevenue);
 
@@ -87,6 +112,7 @@ class ProfitLossSummaryService
 
         return [
             'has_approved_payment' => $cashReceived > 0,
+            'cancellation_review_pending' => $cancellationReviewPending,
             'cash_received' => round($cashReceived, 2),
             'customer_refunded' => round($customerRefunded, 2),
             'earned_revenue' => round($earnedRevenue, 2),
@@ -121,8 +147,16 @@ class ProfitLossSummaryService
             ->map(fn ($rows) => $rows->first())
             ->filter();
 
-        $rows = $latestFollowups
-            ->map(fn ($followup) => $this->forFollowup($followup))
+            $rows = $latestFollowups
+            ->map(function ($followup) {
+                $pricing = LeadFollowup::latestPricingSnapshot(
+                    (string) $followup->lead_id
+                );
+
+                return $this->forFollowup(
+                    $pricing ?? $followup
+                );
+            })
             ->filter(fn ($row) => $row['has_approved_payment']);
 
         $revenue = (float) $rows->sum('earned_revenue');
@@ -140,6 +174,7 @@ class ProfitLossSummaryService
             'booking_profit' => round($bookingProfit, 2),
             'booking_margin' => $bookingRevenue > 0 ? round(($bookingProfit / $bookingRevenue) * 100, 2) : 0.0,
             'lead_count' => $rows->count(),
+            'cancellation_review_pending' => $rows->where('cancellation_review_pending', true)->count(),
         ];
     }
 
@@ -154,6 +189,7 @@ class ProfitLossSummaryService
             'booking_profit' => 0.0,
             'booking_margin' => 0.0,
             'lead_count' => 0,
+            'cancellation_review_pending' => 0,
         ];
     }
 }

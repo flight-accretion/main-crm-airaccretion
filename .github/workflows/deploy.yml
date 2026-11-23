@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: main-crm-production
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
@@ -51,16 +55,22 @@ jobs:
           username: ${{ secrets.SSH_USERNAME }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
+            set -eu
             cd /root/main-crm
             if [ ! -f .env ]; then
               echo ".env missing on server! Create it manually first."
               exit 1
             fi
-            docker pull ${{ secrets.DOCKER_USERNAME }}/main-crm:latest
+            repository="${{ secrets.DOCKER_USERNAME }}/main-crm"
+            release_image="$repository:${{ github.sha }}"
+            docker compose -f docker-compose.prod.yml config --quiet
+            docker compose -f docker-compose.prod.yml config --images | grep -Fx "$repository:latest" >/dev/null
+            docker pull "$release_image"
+            docker tag "$release_image" "$repository:latest"
 
             # Extract public/ directly from the freshly pulled image — fast, local disk op.
             docker rm -f main_crm_public_extract 2>/dev/null || true
-            docker create --name main_crm_public_extract ${{ secrets.DOCKER_USERNAME }}/main-crm:latest
+            docker create --name main_crm_public_extract "$release_image"
             rm -rf app-code/public
             docker cp main_crm_public_extract:/var/www/html/public app-code/public
             docker rm main_crm_public_extract
@@ -70,11 +80,10 @@ jobs:
             # pointing at the shared app_storage volume (mounted as ../storage here).
             ln -sfn ../storage/app/public app-code/public/storage
 
-            docker compose -f docker-compose.prod.yml up -d --force-recreate
+            docker compose -f docker-compose.prod.yml up -d --force-recreate --pull never
             sleep 8
             docker exec main-crm-app php artisan migrate --force
             docker exec main-crm-app php artisan config:cache
             docker exec main-crm-app php artisan route:cache
             docker exec main-crm-app php artisan view:cache
             docker exec main-crm-app php artisan storage:link || true
-            docker image prune -f

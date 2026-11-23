@@ -32,14 +32,14 @@ class LeadPaymentDetail extends Model
     }
 
     public function service()
-    {
-        return $this->belongsTo(Service::class)->where('is_extra_service', false);
-    }
+{
+    return $this->belongsTo(Service::class, 'service_id');
+}
 
-    public function extraService()
-    {
-        return $this->belongsTo(ExtraService::class, 'service_id')->where('is_extra_service', true);
-    }
+  public function extraService()
+{
+    return $this->belongsTo(ExtraService::class, 'service_id');
+}
 
     // Helper method to get the actual service/extra service
     public function getServiceAttribute()

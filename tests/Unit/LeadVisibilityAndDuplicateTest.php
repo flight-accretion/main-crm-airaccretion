@@ -384,6 +384,22 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'name' => 'Manual Rule Customer',
             'contact_number' => '+91-9437938770',
         ], ['representative_user_id' => $salesperson->id]);
+        // T-088: Sales Follow-up/Close Follow-up are Sales actions only after an
+        // approved payment, so the schedule/remark rules are checked on a paid lead.
+        $paidFollowup = LeadFollowup::create([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $lead->id,
+            'next_followup_date' => now()->addDay(),
+            'followup_note' => 'Full payment received',
+            'followed_by' => $salesperson->id,
+            'status' => LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+        ]);
+        PaymentAuditTrail::create([
+            'id' => (string) Str::uuid(),
+            'lead_followup_id' => $paidFollowup->id,
+            'paid_amount' => 1000,
+            'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
+        ]);
         $service = app(LeadStatusTransitionService::class);
 
         try {

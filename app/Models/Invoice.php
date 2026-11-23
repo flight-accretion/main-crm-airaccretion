@@ -35,4 +35,10 @@ class Invoice extends Model
     {
         return $this->belongsTo(Voucher::class);
     }
+
+    public function versions()
+{
+    return $this->hasMany(InvoiceVersion::class)
+        ->orderBy('version_number', 'desc');
+}
 }

@@ -94,13 +94,17 @@ public function ledgerForPeriod(Carbon $from, Carbon $to): Collection
         ->chunkById(250, function ($leads) use ($ledger) {
             $ids = $leads->pluck('id');
 
-            $latest = LeadFollowup::whereIn('lead_id', $ids)
-                ->whereIn('status', LeadFollowup::salesAmountStatuses())
-                ->orderByDesc('created_at')
-                ->orderByDesc('id')
-                ->get()
-                ->unique('lead_id')
-                ->keyBy('lead_id');
+            $qualifying = LeadFollowup::whereIn('lead_id', $ids)
+            ->whereIn('status', LeadFollowup::salesAmountStatuses())
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get()
+            ->unique('lead_id')
+            ->keyBy('lead_id');
+
+        $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
+            $ids
+        );
 
             $refunds = DB::table('lead_refunds')
                 ->join(
@@ -119,11 +123,18 @@ public function ledgerForPeriod(Carbon $from, Carbon $to): Collection
                 ->pluck('refunded', 'lead_id');
 
             foreach ($leads as $lead) {
-                $followup = $latest->get($lead->id);
+                $eligibleFollowup = $qualifying->get($lead->id);
 
-                if (!$followup) {
+                if (!$eligibleFollowup) {
                     continue;
                 }
+
+                $followup = $pricingSnapshots->get($lead->id)
+                    ?? $eligibleFollowup;
+
+                // if (!$followup) {
+                //     continue;
+                // }
 
                 $ledger->push([
                     'lead_id' => (string) $lead->id,

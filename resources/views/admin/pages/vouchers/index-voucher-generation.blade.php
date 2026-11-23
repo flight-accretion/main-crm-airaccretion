@@ -16,7 +16,7 @@
     $currentUserType = Auth::user() && Auth::user()->userType ? Auth::user()->userType->user_type : null;
     $canManageVouchers = $currentUserType
         && (in_array($currentUserType, \App\Models\UserType::ADMIN_ROLES) || in_array($currentUserType, \App\Models\UserType::OPERATIONS_ROLES));
-    $isSuperAdmin = in_array(optional(auth()->user()->userType)->user_type, [\App\Models\UserType::SUPER_ADMIN]);
+    $isSuperAdmin = in_array(auth()->user()?->authorizationRole(), [\App\Models\UserType::SUPER_ADMIN]);
 
     $crmStatusLabels = [0 => 'Initiated', 1 => 'Active', 2 => 'Cancelled', 3 => 'Full Payment Received', 4 => 'Partial Payment Received', 5 => 'Ride Completed', 6 => 'Pending', 7 => 'Rescheduled', 8 => 'Approved', 9 => 'Rejected', 10 => 'Sales Follow-up', 11 => 'Close Follow-up'];
     $within48hLimit = now()->addHours(48);

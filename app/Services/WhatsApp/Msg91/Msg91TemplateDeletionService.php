@@ -34,7 +34,7 @@ class Msg91TemplateDeletionService
 
     public function delete(Msg91WhatsAppTemplate $template, User $actor): array
     {
-        abort_unless($actor->userType?->user_type === UserType::SUPER_ADMIN, 403);
+        abort_unless($actor->authorizationRole() === UserType::SUPER_ADMIN, 403);
         if ($template->fresh()->status === 'deleted') return ['complete' => true, 'succeeded' => 0, 'remaining' => 0];
         $this->assertNoCampaigns($template);
         // Name-only deletion can affect another language variant, even on one number.

@@ -1,5 +1,5 @@
 @php
-    $tabRole = optional(auth()->user()?->userType)->user_type;
+    $tabRole = auth()->user()?->authorizationRole();
     $tabOversight = in_array($tabRole, array_merge(\App\Models\UserType::ADMIN_ROLES,[\App\Models\UserType::HR]), true);
     $tabDepartments = $tabOversight ? ['sales'=>'Sales','operations'=>'Operations'] : [$department => ucfirst($department)];
     if(in_array($tabRole, \App\Models\UserType::ADMIN_ROLES, true)) $tabDepartments['accounts'] = 'Accounts';

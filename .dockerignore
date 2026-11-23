@@ -1,11 +1,31 @@
-.git
-.gitignore
-.env
-.env.*
-!.env.example
+# Allowlist build context: only runtime files enter the production image.
+# Everything at the repository root is excluded unless re-included below.
+# Diagnostic extracts, diffs, patches, QA reports (docs/), tests, local logs,
+# database exports and credentials must never be copied into an image.
+*
 
+!app
+!bootstrap
+!config
+!database
+!public
+!resources
+!routes
+!storage
+!artisan
+!composer.json
+!composer.lock
+!server.php
+
+# Exclusions inside allowed directories (rules below override the allowlist).
 vendor/
 node_modules/
+.env
+.env.*
+**/*.sql
+**/*.sql.gz
+**/*.dump
+**/*.bak
 
 storage/logs/*.log
 storage/framework/cache/*
@@ -17,18 +37,8 @@ storage/app/**
 !storage/app/.gitignore
 !storage/app/public/
 !storage/app/public/.gitignore
+storage/app/public/**
+!storage/app/public/.gitignore
 storage/*.key
 public/storage
 bootstrap/cache/*.php
-.aws/
-.codex/
-.agents/
-.idea/
-.vscode/
-
-tests/
-.dockerignore
-Dockerfile
-docker-compose*.yml
-README.md
-readme.md

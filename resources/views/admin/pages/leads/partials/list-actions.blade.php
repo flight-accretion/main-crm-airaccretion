@@ -7,7 +7,7 @@
                                         // Determine current user's user_type (string)
                                         $currentUserType =
                                         Auth::user() && Auth::user()->userType
-                                        ? Auth::user()->userType->user_type
+                                        ? Auth::user()->authorizationRole()
                                         : null;
                                         @endphp
 
@@ -37,7 +37,7 @@
                                             class="ti-btn ti-btn-icon ti-btn-sm ti-btn-primary-full" target="_blank"
                                             title="View Lead"><i class="ri-eye-line"></i></a>
                                         @php
-                                            $vendorFollowupRole = optional(auth()->user()->userType)->user_type;
+                                            $vendorFollowupRole = auth()->user()?->authorizationRole();
                                             $canCreateVendorFollowup = ($vendorFollowupRole === \App\Models\UserType::SUPER_ADMIN)
                                                 || in_array($vendorFollowupRole, \App\Models\UserType::OPERATIONS_ROLES, true);
                                         @endphp
@@ -88,7 +88,7 @@
                                             data-lead-id="{{ $enquiry->id }}" title="Cancel Lead"><i
                                                 class="ri-close-line"></i></a>
                                         @endif
-                                        @if (in_array(optional(auth()->user()->userType)->user_type,
+                                        @if (in_array(auth()->user()?->authorizationRole(),
                                         [\App\Models\UserType::SUPER_ADMIN]))
                                         <a aria-label="Delete Lead" href="javascript:void(0);"
                                             class="ti-btn ti-btn-icon ti-btn-sm ti-btn-danger-full delete-lead"

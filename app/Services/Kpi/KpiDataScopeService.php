@@ -40,7 +40,7 @@ class KpiDataScopeService
     public function isAdmin(User $user): bool
     {
         return in_array(
-            $user->userType->user_type ?? '',
+            $user->authorizationRole() ?? '',
             UserType::ADMIN_ROLES,
             true
         );

@@ -24,7 +24,7 @@ class OperationsLeadAssignmentController extends Controller
             && (
                 $viewer->isSuperAdmin()
                 || in_array(
-                    optional($viewer->userType)->user_type,
+                    $viewer?->authorizationRole(),
                     [
                         UserType::ADMIN,
                         UserType::OPERATIONS_MANAGER,

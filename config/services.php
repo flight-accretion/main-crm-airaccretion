@@ -375,6 +375,12 @@ return [
             'GOOGLE_DRIVE_BACKUP_CODE_FOLDER_ID'
         ),
 
+    // Business documents archive; falls back to the database folder when blank.
+    'storage_folder_id' =>
+        env(
+            'GOOGLE_DRIVE_BACKUP_STORAGE_FOLDER_ID'
+        ),
+
 ],
 
 'n8n_attendance' => [

@@ -12,16 +12,15 @@ class Msg91CampaignAccess
 {
     public function canUseModule(?User $user): bool
     {
-        return $user && in_array($user->userType?->user_type, array_merge(
+        return $user && in_array($user->authorizationRole(), array_merge(
             UserType::SALES_ROLES,
-            UserType::ADMIN_ROLES,
-            [UserType::OWNER]
+            UserType::ADMIN_ROLES
         ), true);
     }
 
     public function canManage(?User $user): bool
     {
-        return $user && in_array($user->userType?->user_type, UserType::ADMIN_ROLES, true);
+        return $user && in_array($user->authorizationRole(), UserType::ADMIN_ROLES, true);
     }
 
     /**
@@ -31,13 +30,13 @@ class Msg91CampaignAccess
     public function canManageTemplates(?User $user): bool
     {
         return $user
-            && in_array($user->userType?->user_type, array_merge(UserType::SALES_ROLES, UserType::ADMIN_ROLES), true);
+            && in_array($user->authorizationRole(), array_merge(UserType::SALES_ROLES, UserType::ADMIN_ROLES), true);
     }
 
     /** Only Super Admin controls whether an approved template is visible in CRM. */
     public function canManageTemplateVisibility(?User $user): bool
     {
-        return $user?->userType?->user_type === UserType::SUPER_ADMIN;
+        return $user?->authorizationRole() === UserType::SUPER_ADMIN;
     }
 
     public function canViewCompany(?User $user): bool

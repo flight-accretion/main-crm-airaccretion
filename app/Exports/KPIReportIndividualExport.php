@@ -100,38 +100,11 @@ class KPIReportIndividualExport implements FromCollection, WithHeadings, WithMap
         //     })
         //     ->sum('total_amount');
 
-        // Step 1: followup IDs with approved payments whose paid_date is in the period
-        $paidFollowupIds = \App\Models\PaymentAuditTrail::where('payment_status', \App\Models\PaymentAuditTrail::STATUS_APPROVED)
-            ->whereYear('paid_date', $period['year'])
-            ->whereMonth('paid_date', $period['month'])
-            ->pluck('lead_followup_id')->unique();
-
-        // Step 2: lead IDs for those followups, scoped to this rep
-        $paidLeadIds = LeadFollowup::whereIn('id', $paidFollowupIds)
-            ->whereHas('enquiry', function ($q) use ($repId) {
-                $q->where('representative_user_id', $repId);
-            })
-            ->pluck('lead_id')->unique();
-
-        // Step 3: ALL followups for those leads (for this rep)
-        $allFollowups = LeadFollowup::whereIn('lead_id', $paidLeadIds)
-            ->whereHas('enquiry', function ($q) use ($repId) {
-                $q->where('representative_user_id', $repId);
-            })
-            ->get();
-
-        // Step 4: per-lead — latest qualifying followup, subtract refunds
-        $achievedAmount = $allFollowups->groupBy('lead_id')->map(function ($group) {
-            $qualifying = $group->filter(function ($f) {
-                return in_array((int) $f->status, LeadFollowup::salesAmountStatuses(), true);
-            });
-            return $qualifying->sortByDesc('created_at')->first();
-        })->filter()->sum(function ($f) {
-            $allFollowupIdsForLead = LeadFollowup::where('lead_id', $f->lead_id)->pluck('id');
-            $refund = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIdsForLead)
-                ->whereIn('status', [1, 2])->sum('refund_amount');
-            return SalesAmountCalculator::salesAmountForFollowup($f, (float) $refund);
-        });
+        // Same authoritative sales-target achievement as Targets/Dashboards:
+        // fee-deducted sales amount, credited once in the month of the
+        // booking's FIRST approved payment (later installments add nothing).
+        $achievedAmount = app(\App\Services\Sales\SalesAchievementService::class)
+            ->amountForUsers([(string) $repId], (int) $period['year'], (int) $period['month']);
 
         $remainingAmount = max(0, (float) $targetAmount - (float) $achievedAmount);
 

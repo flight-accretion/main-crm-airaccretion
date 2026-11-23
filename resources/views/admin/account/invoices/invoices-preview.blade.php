@@ -344,69 +344,182 @@
             </div>
         </div>
         @endif
+    <!-- Service Details -->
+    <div class="box">
+        <h3>Service Details :</h3>
 
-        <!-- Service Details -->
-        <div class="box">
-            <h3>Service Details :</h3>
-            <p style="text-align:right; font-size:14px; color:#333; margin-bottom:8px;">Total Customer Amount: <strong>Rs.{{ number_format($invoiceData['payment']['total_amount'] ?? 0, 0) }}</strong></p>
-            @if(!empty($invoiceData['invoice_discount']))
+        <p style="text-align:right; font-size:14px; color:#333; margin-bottom:8px;">
+            Total Customer Amount:
+            <strong>
+                Rs.{{ number_format((float) ($invoiceData['payment']['total_amount'] ?? 0), 2) }}
+            </strong>
+        </p>
+
+        @if(!empty($invoiceData['invoice_discount']))
             <div style="text-align:right; font-size:13px; margin-bottom:12px;">
-                <div>Gross service amount:
-                    Rs.{{ number_format($invoiceData['invoice_discount']['gross'], 2) }}</div>
-                <div>Less discount:
-                    - Rs.{{ number_format($invoiceData['invoice_discount']['discount'], 2) }}</div>
-                <div><strong>Final payable:
-                    Rs.{{ number_format($invoiceData['invoice_discount']['net'], 2) }}</strong></div>
-              </div>
-          @endif
-            <table class="service-table">
-                <thead>
-                    <tr>
-                        <th>Item</th>
-                        <th>Type</th>
-                        <th>Cost Price</th>
-                        <th>Vendor Amount</th>
-                        <th>Profit / Loss</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @php
-                        $detailed = $invoiceData['service']['detailed_items'] ?? [];
-                        $totalCost = 0;
-                        $totalVendorAmount = 0;
-                    @endphp
-                    @if(!empty($detailed) && is_array($detailed))
-                        @foreach($detailed as $item)
-                            @php
-                                $cost = isset($item['cost_price']) ? (float)$item['cost_price'] : 0;
-                                $vendorAmt = isset($item['vendor_amount']) ? (float)$item['vendor_amount'] : 0;
-                                $profit = $cost - $vendorAmt;
-                                $totalCost += $cost;
-                                $totalVendorAmount += $vendorAmt;
-                            @endphp
-                            <tr>
-                                <td>{{ $item['name'] ?? 'Unnamed' }}</td>
-                                <td>{{ ucfirst($item['type'] ?? 'service') }}</td>
-                                <td>Rs.{{ number_format($cost, 0) }}</td>
-                                <td>Rs.{{ number_format($vendorAmt, 0) }}</td>
-                                <td class="{{ $profit < 0 ? 'profit-negative' : 'profit' }}">{{ $profit < 0 ? 'Rs.-' . number_format(abs($profit), 0) : 'Rs.' . number_format($profit, 0) }}</td>
-                            </tr>
-                        @endforeach
-                        <tr>
-                            <td><strong>Totals</strong></td>
-                            <td></td>
-                            <td><strong>Rs.{{ number_format($totalCost, 0) }}</strong></td>
-                            <td><strong>Rs.{{ number_format($totalVendorAmount, 0) }}</strong></td>
-                            <td><strong class="{{ ($totalCost - $totalVendorAmount) < 0 ? 'profit-negative' : 'profit' }}">{{ ($totalCost - $totalVendorAmount) < 0 ? 'Rs.-' . number_format(abs($totalCost - $totalVendorAmount), 0) : 'Rs.' . number_format($totalCost - $totalVendorAmount, 0) }}</strong></td>
-                        </tr>
-                    @else
-                        <tr>
-                            <td colspan="5">No service line items found</td>
-                        </tr>
-                    @endif
-                </tbody>
-            </table>
-        </div>
+                <div>
+                    Gross service amount:
+                    Rs.{{ number_format((float) $invoiceData['invoice_discount']['gross'], 2) }}
+                </div>
+
+                <div>
+                    Less discount:
+                    - Rs.{{ number_format((float) $invoiceData['invoice_discount']['discount'], 2) }}
+                </div>
+
+                <div>
+                    <strong>
+                        Final payable:
+                        Rs.{{ number_format((float) $invoiceData['invoice_discount']['net'], 2) }}
+                    </strong>
+                </div>
+            </div>
+        @endif
+
+       
+@php
+    $customerItems = $invoiceData['voucher_customer_items'] ?? [];
+
+    $finalCustomerAmount = round(
+        (float) ($invoiceData['payment']['total_amount'] ?? 0),
+        2
+    );
+
+    $discountInfo = $invoiceData['invoice_discount'] ?? null;
+
+    $lineSubtotal = round(
+        collect($customerItems)->sum(
+            fn ($item) => (float) ($item['amount'] ?? 0)
+        ),
+        2
+    );
+
+    $displayDiscount = 0.0;
+
+    if (is_array($discountInfo)) {
+        $gross = round(
+            (float) ($discountInfo['gross'] ?? 0),
+            2
+        );
+
+        $discount = round(
+            (float) ($discountInfo['discount'] ?? 0),
+            2
+        );
+
+        // Subtract only if voucher lines still show gross prices.
+        // If lines are already discounted, never subtract twice.
+        if (abs($lineSubtotal - $gross) <= 0.01) {
+            $displayDiscount = $discount;
+        }
+    }
+
+    $reconciledLineTotal = round(
+        $lineSubtotal - $displayDiscount,
+        2
+    );
+
+    $hasLineMismatch = empty($customerItems)
+    ? $finalCustomerAmount > 0.01
+    : abs($reconciledLineTotal - $finalCustomerAmount) > 0.01;
+@endphp
+
+<table class="service-table">
+    <thead>
+        <tr>
+            <th style="width: 8%;">#</th>
+            <th>Item</th>
+            <th>Type</th>
+            <th style="text-align:right;">Customer Amount</th>
+        </tr>
+    </thead>
+
+    <tbody>
+        @forelse($customerItems as $item)
+            <tr>
+                <td>{{ $loop->iteration }}</td>
+
+                <td>
+                    {{ $item['name'] ?? 'Unnamed Service' }}
+                </td>
+
+                <td>
+                    {{ ($item['type'] ?? '') === 'extra_service'
+                        ? 'Extra Service'
+                        : 'Service' }}
+                </td>
+
+                <td style="text-align:right;">
+                    Rs.{{ number_format(
+                        (float) ($item['amount'] ?? 0),
+                        2
+                    ) }}
+                </td>
+            </tr>
+        @empty
+            <tr>
+                <td colspan="4">
+                    Item-wise voucher amounts are not available.
+                </td>
+            </tr>
+        @endforelse
+
+        @if(count($customerItems) > 0)
+            <tr>
+                <td colspan="3">
+                    <strong>Service Subtotal</strong>
+                </td>
+                <td style="text-align:right;">
+                    <strong>
+                        Rs.{{ number_format($lineSubtotal, 2) }}
+                    </strong>
+                </td>
+            </tr>
+
+            @if($displayDiscount > 0)
+                <tr>
+                    <td colspan="3">
+                        Less Discount
+                    </td>
+                    <td style="text-align:right;">
+                        - Rs.{{ number_format($displayDiscount, 2) }}
+                    </td>
+                </tr>
+            @endif
+        @endif
+
+        <tr>
+            <td colspan="3">
+                <strong>Final Customer Amount</strong>
+            </td>
+
+            <td style="text-align:right;">
+                <strong>
+                    Rs.{{ number_format(
+                        $finalCustomerAmount,
+                        2
+                    ) }}
+                </strong>
+            </td>
+        </tr>
+    </tbody>
+</table>
+
+@if($hasLineMismatch)
+    <p style="
+        color:#b42318;
+        font-size:12px;
+        margin-top:10px;
+    ">
+        Pricing reconciliation required:
+        item-wise total is
+        Rs.{{ number_format($reconciledLineTotal, 2) }},
+        while the agreed customer amount is
+        Rs.{{ number_format($finalCustomerAmount, 2) }}.
+        Please review voucher pricing before issuing this document.
+    </p>
+@endif
+    </div>
 
         <!-- Payment -->
         <div class="box">
@@ -424,11 +537,15 @@
                                     <table style="width: 100%; border-collapse: collapse;">
                                         <tr>
                                             <td style="color: #6A6A6A; padding: 6px 0;">Received Date :</td>
-                                            <td style="text-align: right; color: #3B3B3B;">{{ $invoiceData['payment']['latest_payment']->created_at ? $invoiceData['payment']['latest_payment']->created_at->format('d F Y') : 'N/A' }}</td>
+                                            <td style="text-align: right; color: #3B3B3B;">{{ !empty($invoiceData['payment']['approved_paid_date'])
+                            ? \Carbon\Carbon::parse($invoiceData['payment']['approved_paid_date'])->format('d F Y')
+                            : 'N/A' }}</td>
                                         </tr>
                                         <tr>
                                             <td style="color: #6A6A6A; padding: 6px 0;">Payment Mode :</td>
-                                            <td style="text-align: right; color: #3B3B3B;">Bank Transfer</td>
+                                            <td style="text-align: right; color: #3B3B3B;">
+                                        {{ $invoiceData['payment']['approved_payment_method'] ?? 'N/A' }}
+                                    </td>
                                         </tr>
                                         <tr>
                                             <td style="color: #6A6A6A; padding: 6px 0;">Amount :</td>
@@ -505,7 +622,7 @@
                                 <table style="width:100%; border-collapse:collapse;">
                                     <tr>
                                         <td style="color: #6A6A6A; padding: 6px 0;">Payment Date :</td>
-                                        <td style="text-align: right; color: #3B3B3B;">{{ $invoiceData['payment']['latest_payment']->created_at ? $invoiceData['payment']['latest_payment']->created_at->format('d F Y') : date('d F Y') }}</td>
+                                        <td style="text-align: right; color: #3B3B3B;">{{ $invoiceData['payment']['latest_payment']?->created_at?->format('d F Y') ?? 'N/A' }}</td>
                                     </tr>
                                     <tr>
                                         <td style="color: #6A6A6A; padding: 6px 0;">Payment Method :</td>

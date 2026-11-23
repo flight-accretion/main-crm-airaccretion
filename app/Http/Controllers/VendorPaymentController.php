@@ -1233,6 +1233,40 @@ $perVendorHistories[$vp->id] = [
         try {
             DB::beginTransaction();
 
+            $leadVendorPayment = $this->lockVendorPaymentParent($request->lead_vendor_payment_id);
+
+            if ($leadVendorPayment->hasDuplicateParentVendor()) {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'code' => 'DUPLICATE_VENDOR_LIABILITY',
+                    'message' => 'Financial Review Required. Payment is blocked until Accounts reconciles duplicate rows for this vendor on the voucher.',
+                ], 423);
+            }
+
+            $leadVendorPayment->load('vendorRefunds');
+            $processedPayments = $leadVendorPayment->vendorPayments()
+                ->whereIn('status', VendorPayment::PROCESSED_STATUSES);
+            $alreadyPaid = round((float) $processedPayments->sum('paid_amount'), 2);
+            $refundsReceived = round($leadVendorPayment->total_refunded, 2);
+            $netPaid = max(0, round($alreadyPaid - $refundsReceived, 2));
+            $remainingPayable = max(0, round($leadVendorPayment->adjusted_vendor_payable - $netPaid, 2));
+            $paymentAmount = round((float) $request->paid_amount, 2);
+
+            if ($paymentAmount > $remainingPayable) {
+                DB::rollBack();
+
+                $message = 'Payment exceeds the remaining vendor payable of ₹'.number_format($remainingPayable, 2).'.';
+
+                return response()->json([
+                    'success' => false,
+                    'code' => 'VENDOR_PAYMENT_EXCEEDS_BALANCE',
+                    'message' => $message,
+                    'errors' => ['paid_amount' => [$message]],
+                ], 422);
+            }
+
             // ── File upload ───────────────────────────────────────────────────────
             $receiptPath = null;
             if ($request->hasFile('receipt')) {
@@ -1244,26 +1278,12 @@ $perVendorHistories[$vp->id] = [
                 'id'                     => Str::uuid(),
                 'lead_vendor_payment_id' => $request->lead_vendor_payment_id,
                 'payment_method'         => $request->payment_method,
-                'paid_amount'            => $request->paid_amount,
+                'paid_amount'            => $paymentAmount,
                 'paid_date'              => $request->paid_date,
                 'narration'              => $request->narration,
                 'receipt'                => $receiptPath,
                 'status'                 => 1,
             ]);
-
-            // ── Update lead vendor payment status ─────────────────────────────────
-            // ── Resolve Lead Vendor Payment ─────────────────────────────────────────
-
-$leadVendorPayment =
-    LeadVendorPayment::query()
-        ->with([
-            'vendorPayments',
-            'vendorRefunds',
-        ])
-        ->lockForUpdate()
-        ->findOrFail(
-            $request->lead_vendor_payment_id
-        );
 
 $oldVendorPaymentStatus =
     $leadVendorPayment
@@ -1291,7 +1311,7 @@ $oldVendorPaymentStatus =
 */
 
 $leadVendorPayment->load([
-    'vendorPayments',
+    'vendorPayments' => fn ($query) => $query->whereIn('status', VendorPayment::PROCESSED_STATUSES),
     'vendorRefunds',
 ]);
 
@@ -1826,12 +1846,9 @@ $balanceAmount =
 
         // Use the centralized booking-profit definition for the displayed profit.
         // Do not alter vendor-specific header totals or payment amounts.
-        $pricingFollowup = \App\Models\LeadFollowup::query()
-            ->where('lead_id', $lead->id)
-            ->where('total_amount', '>', 0)
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->first();
+        // Same booking-price source as every other Booking Profit view
+        // (excludes rejected rows; honours an explicit zero revision).
+        $pricingFollowup = \App\Models\LeadFollowup::latestPricingSnapshot((string) $lead->id);
 
         $profitLoss = null;
         if ($pricingFollowup) {
@@ -2063,6 +2080,19 @@ $balanceAmount =
     ];
 }
 
+    private function lockVendorPaymentParent(string $id): LeadVendorPayment
+    {
+        $parent = LeadVendorPayment::findOrFail($id);
+        $leadId = $parent->voucher_id
+            ? Voucher::whereKey($parent->voucher_id)->value('lead_id') ?? $parent->lead_id
+            : $parent->lead_id;
+        if ($leadId) {
+            Lead::whereKey($leadId)->lockForUpdate()->first();
+        }
+
+        return $parent->lockForFinancialWrite();
+    }
+
     /**
      * Update vendor payment amounts
      */
@@ -2073,65 +2103,70 @@ $balanceAmount =
         ]);
 
         try {
-            $vendorPayment = LeadVendorPayment::findOrFail($id);
-            $oldValues = [
-                'vendor_id' => $vendorPayment->vendor_id,
-                'amount' => $vendorPayment->total_vendor_service_amount,
-                'status' => $vendorPayment->payment_status,
-            ];
-
-            $hasFinalVendorPayment = VendorPayment::query()
-                ->where('lead_vendor_payment_id', $vendorPayment->id)
-                ->whereIn('status', [1, 2])
-                ->exists();
-
-            if ($hasFinalVendorPayment) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Payment amount cannot be changed after vendor payment processing has started.',
-                ], 423);
-            }
-
-            if (
-                !empty($vendorPayment->refund_status)
-                || (float) ($vendorPayment->refund_amount ?? 0) > 0
-            ) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Payment amount cannot be changed after refund processing has started.',
-                ], 423);
-            }
-
-            $vendorPayment->update([
-                'total_vendor_service_amount' => $request->total_vendor_service_amount,
-            ]);
-
-            $vendorPayment->loadMissing('lead.client');
-
-            app(ActivityAuditService::class)->record(
-                'vendor_payment',
-                'updated',
-                $vendorPayment,
-                $oldValues,
-                [
-                    'vendor_id' => $vendorPayment->vendor_id,
-                    'amount' => $vendorPayment->total_vendor_service_amount,
-                    'status' => $vendorPayment->payment_status,
-                ],
-                [
-                    'lead_id' => $vendorPayment->lead_id,
-                    'client_id' => $vendorPayment->lead?->client_id,
-                ]
-            );
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Payment amount updated successfully',
-            ]);
+            return DB::transaction(fn () => $this->updateLockedPaymentAmount($request, $id));
         } catch (\Exception $e) {
             Log::error('Error updating payment amount: ' . $e->getMessage());
             return response()->json(['error' => 'Error updating payment amount'], 500);
         }
+    }
+
+    private function updateLockedPaymentAmount(Request $request, string $id)
+    {
+        $vendorPayment = $this->lockVendorPaymentParent($id);
+        $oldValues = [
+            'vendor_id' => $vendorPayment->vendor_id,
+            'amount' => $vendorPayment->total_vendor_service_amount,
+            'status' => $vendorPayment->payment_status,
+        ];
+
+        $hasFinalVendorPayment = VendorPayment::query()
+            ->where('lead_vendor_payment_id', $vendorPayment->id)
+            ->whereIn('status', VendorPayment::PROCESSED_STATUSES)
+            ->exists();
+
+        if ($hasFinalVendorPayment) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment amount cannot be changed after vendor payment processing has started.',
+            ], 423);
+        }
+
+        if (
+            !empty($vendorPayment->refund_status)
+            || (float) ($vendorPayment->refund_amount ?? 0) > 0
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Payment amount cannot be changed after refund processing has started.',
+            ], 423);
+        }
+
+        $vendorPayment->update([
+            'total_vendor_service_amount' => $request->total_vendor_service_amount,
+        ]);
+
+        $vendorPayment->loadMissing('lead.client');
+
+        app(ActivityAuditService::class)->record(
+            'vendor_payment',
+            'updated',
+            $vendorPayment,
+            $oldValues,
+            [
+                'vendor_id' => $vendorPayment->vendor_id,
+                'amount' => $vendorPayment->total_vendor_service_amount,
+                'status' => $vendorPayment->payment_status,
+            ],
+            [
+                'lead_id' => $vendorPayment->lead_id,
+                'client_id' => $vendorPayment->lead?->client_id,
+            ]
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Payment amount updated successfully',
+        ]);
     }
 
     /**

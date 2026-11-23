@@ -80,7 +80,7 @@ class WhatsAppAiReplyService
                     ->whereKey($batch->id)
                     ->update([
                         'status' => 'failed',
-                        'error' => $exception->getMessage(),
+                        'error' => \App\Support\SecretRedactor::message($exception),
                         'processed_at' => now(),
                         'updated_at' => now(),
                     ]);
@@ -89,7 +89,7 @@ class WhatsAppAiReplyService
                     'WhatsApp AI reply batch failed',
                     [
                         'batch_id' => $batch->id,
-                        'error' => $exception->getMessage(),
+                        'error' => \App\Support\SecretRedactor::message($exception),
                     ]
                 );
             }
@@ -256,11 +256,19 @@ class WhatsAppAiReplyService
             'assigned_agent_user_id' => null,
             'assigned_agent' => null,
         ]);
+       
+        if (
+            ($outboundResult['code'] ?? null)
+                === 'CUSTOMER_WINDOW_CLOSED'
+        ) {
+            $batch->update([
+                'status' => 'skipped',
+                'processed_at' => now(),
+                'error' => 'Customer 24-hour window closed before AI reply.',
+                'updated_at' => now(),
+            ]);
 
-        if (!($outboundResult['success'] ?? false)) {
-            throw new RuntimeException(
-                'WhatCRM did not accept the AI reply.'
-            );
+            return false;
         }
 
         WhatsAppMessage::query()

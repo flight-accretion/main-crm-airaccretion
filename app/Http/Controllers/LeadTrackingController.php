@@ -24,7 +24,7 @@ class LeadTrackingController extends Controller
     {
         try {
             $currentUser = auth()->user();
-            $userType = $currentUser->userType->user_type ?? null;
+            $userType = $currentUser->authorizationRole();
 
             // Check if any filter is applied
             $hasFilters = $request->filled('representative_user_id') ||
@@ -167,7 +167,7 @@ class LeadTrackingController extends Controller
 
             // Check authorization
             $currentUser = auth()->user();
-            $userType = $currentUser->userType->user_type ?? null;
+            $userType = $currentUser->authorizationRole();
 
             if (!in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
                 if (in_array($userType, [UserType::SENIOR_SALES_MANAGER, UserType::SALES_MANAGER])) {

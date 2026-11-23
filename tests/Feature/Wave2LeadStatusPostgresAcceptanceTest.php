@@ -52,7 +52,7 @@ class Wave2LeadStatusPostgresAcceptanceTest extends IsolatedWave2PostgresTestCas
         ];
     }
 
-    public function test_owner_has_only_field_scoped_status_write_and_terminal_guard(): void
+    public function test_owner_status_shortcut_stays_field_scoped_and_standard_followup_is_available(): void
     {
         $owner = $this->actor(UserType::OWNER);
         $lead = $this->booking($owner);
@@ -69,12 +69,12 @@ class Wave2LeadStatusPostgresAcceptanceTest extends IsolatedWave2PostgresTestCas
         foreach (['total_amount' => 0, 'product_ids' => [], 'received_amount' => 100, 'customer_not_picked_up' => true] as $key => $value) {
             $this->postJson($url, $payload + [$key => $value])->assertUnprocessable();
         }
-        $this->postJson(route('admin.leads.follow-up.store', $lead), $this->payload(1))->assertForbidden();
-        $this->deleteJson(route('admin.leads.destroy', $lead))->assertForbidden();
         foreach ([3, 4, 5] as $status)
             $this->postJson($url, array_replace($payload, ['status' => $status]))->assertUnprocessable();
+        $this->postJson(route('admin.leads.follow-up.store', $lead), $this->payload(1))->assertOk();
         $completed = $this->booking($owner, 5);
         $this->postJson('/admin/leads/' . $completed->id . '/status', array_replace($payload, ['status' => 1]))->assertUnprocessable();
+        $this->postJson(route('admin.leads.follow-up.store', $completed), $this->payload(1))->assertUnprocessable();
     }
 
     public function test_today_filter_narrows_latest_eligible_activity_without_resurrecting_closed_history(): void
@@ -234,6 +234,15 @@ class Wave2LeadStatusPostgresAcceptanceTest extends IsolatedWave2PostgresTestCas
             }
             $this->assertSame($snapshot, $approved->fresh()->getAttributes());
             $completed = $this->booking($actor, 5);
+            PaymentAuditTrail::create([
+                'id' => (string) Str::uuid(),
+                'lead_followup_id' => $completed->leadFollowups()->firstOrFail()->id,
+                'payment_status' => 1,
+                'paid_amount' => 10000,
+                'paid_date' => now(),
+                'payment_method' => 'Bank Transfer',
+                'created_by' => $actor->id,
+            ]);
             $url = route('admin.leads.follow-up.store', $completed);
             $this->postJson($url, $this->payload(10))->assertOk();
             $this->postJson($url, $this->payload(1))->assertUnprocessable();
@@ -258,7 +267,8 @@ class Wave2LeadStatusPostgresAcceptanceTest extends IsolatedWave2PostgresTestCas
                 ]);
                 $this->actingAs($actor);
                 $view = $this->get(route('admin.leads.follow-up.create', $lead))->assertOk();
-                $this->assertSame($approval === 1 ? [3, 4, 10, 11] : [1, 2, 3, 4, 10, 11], $view->viewData('allowedStatusOptions'));
+                // T-088: a rejected-only payment is not approved, so Sales/Close Follow-up stay hidden.
+                $this->assertSame($approval === 1 ? [3, 4, 10, 11] : [1, 2, 3, 4], $view->viewData('allowedStatusOptions'));
                 foreach ([1, 2] as $status)
                     $this->postJson(route('admin.leads.follow-up.store', $lead), $this->payload($status))
                         ->assertStatus($approval === 1 ? 422 : 200);

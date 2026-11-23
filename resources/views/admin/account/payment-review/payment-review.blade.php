@@ -116,7 +116,7 @@
                                 $followupStatusLabels = [2 => 'Cancelled', 3 => 'Full Paid', 4 => 'Partial Paid', 5 => 'Ride Completed', 6 => 'Pending', 7 => 'Rescheduled', 8 => 'Approved', 9 => 'Rejected', 10 => 'Sales Follow-up', 11 => 'Close Follow-up'];
                                 $statusLabel = $followupStatusLabels[$payment->status] ?? 'Unknown';
                                 $statusTone = [3 => 'green', 4 => 'amber', 2 => 'red', 8 => 'blue', 9 => 'neutral'][$payment->status] ?? 'neutral';
-                                $received = (float) ($payment->received_amount ?? 0);
+                                $received = (float) ($payment->received_amount_approved ?? 0);
                                 $receivedApproved = (float) ($payment->received_amount_approved ?? 0);
                                 $total = (float) ($payment->total_amount ?? 0);
                                 if (isset($payment->audit_status) && $payment->audit_status == 1 && $receivedApproved >= $total && $total > 0) {
@@ -549,7 +549,7 @@
             // Whether the logged-in user is allowed to see the "Paid Directly to Vendor" option
             @php
                 $isOpsOrAccounts = in_array(auth()->user()->userType->user_type ?? '', array_merge(\App\Models\UserType::OPERATIONS_ROLES, \App\Models\UserType::ACCOUNTS_ROLES));
-                $isSuperAdmin = (auth()->user()->userType->user_type ?? '') === \App\Models\UserType::SUPER_ADMIN;
+                $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
                 $today = date('Y-m-d');
             @endphp
             const isOpsOrAccounts = @json($isOpsOrAccounts);
@@ -673,7 +673,9 @@
                         $('#extra-services').text(extraServiceNames || '-');
 
                         // Update payment information
-                        const totalAmount = parseFloat(followup.total_amount || 0);
+                        const totalAmount = Number(
+                            response.current_booking_amount ?? followup.total_amount ?? 0
+                        );
                         const receivedAmount = parseFloat(followup.received_amount || 0);
 
                         if (latestAudit) {
@@ -700,7 +702,7 @@
                         if (paymentHistory && paymentHistory.length > 0) {
                             totalPaidAmount = paymentHistory.reduce((sum, payment) => {
                                 // Only count approved payments
-                                if (payment.audit_trail && payment.audit_trail.payment_status ==
+                                if (!payment.reversed && payment.audit_trail && payment.audit_trail.payment_status ==
                                     1) {
                                     return sum + parseFloat(payment.amount || 0);
                                 }
@@ -708,8 +710,9 @@
                             }, 0);
                         }
 
+                        totalPaidAmount = Number(response.current_approved_received ?? totalPaidAmount);
                         // Calculate remaining balance: Total Amount - Total Paid Amount
-                        const balance = totalAmount - totalPaidAmount;
+                        const balance = Math.max(0, totalAmount - totalPaidAmount);
 
                         $('#total-amount').text(
                             `₹${totalAmount.toLocaleString('en-IN', {minimumFractionDigits: 2})}`);
@@ -1138,6 +1141,29 @@
             }
 
             // Function to update payment history
+            let reversingInstallment = false;
+            $(document).on('click', '.reverse-installment', async function () {
+                if (reversingInstallment) return;
+                const button = this;
+                const amount = Number(button.dataset.originalAmount || 0);
+                const reason = window.prompt(`Reason for reversing installment of Rs.${amount.toFixed(2)} (minimum 10 characters):`);
+                if (reason === null) return;
+                if (reason.trim().length < 10) { window.alert('Enter a reason of at least 10 characters.'); return; }
+                if (!window.confirm(`Reverse ONLY this Rs.${amount.toFixed(2)} installment? Original payment evidence will be retained.`)) return;
+                reversingInstallment = true;
+                button.disabled = true;
+                try {
+                    await $.ajax({url: '/admin/payments/' + encodeURIComponent(button.dataset.auditId) + '/reverse',
+                        method: 'POST', data: {reason: reason.trim(), reference: crypto.randomUUID(),
+                            _token: document.querySelector('meta[name="csrf-token"]')?.content}});
+                    window.alert('Installment reversed. Original history is retained.');
+                    window.location.reload();
+                } catch (error) {
+                    window.alert(error.responseJSON?.message || 'Reversal failed. Reload payment history before retrying.');
+                    button.disabled = false;
+                } finally { reversingInstallment = false; }
+            });
+
             function updatePaymentHistory(paymentHistory) {
                 const container = $('#payment-history-container');
 
@@ -1222,7 +1248,7 @@
                     // Card layout (redesign). The inputs and buttons below keep the same classes and
                     // data-payment-id attributes the approve / reject / receipt handlers read.
                     const pillTone = isApproved ? 'green' : (isRejected ? 'red' : 'amber');
-                    const pillText = (isApproved || isRejected) ? statusText : 'Awaiting approval';
+                    const pillText = payment.reversed ? 'Reversed (original approval retained)' : ((isApproved || isRejected) ? statusText : 'Awaiting approval');
                     const methodLabel = payment.payment_method ? payment.payment_method.charAt(0).toUpperCase() + payment.payment_method.slice(1) : '';
                     const createdAt = payment.created_at ? new Date(payment.created_at) : null;
                     const metaParts = [
@@ -1233,6 +1259,8 @@
                         (payment.created_by_name || payment.user?.name || createdByInfo) ? 'recorded by ' + (payment.created_by_name || payment.user?.name || createdByInfo) : ''
                     ].filter(Boolean);
                     const receiptButtons = `
+                        ${payment.can_reverse ? `<button type="button" class="pr-ghost pr-small reverse-installment" data-audit-id="${payment.payment_audit_id}" data-original-amount="${amount}">Reverse this installment</button>` : ''}
+
                                 <div class="pr-receipt-row">
                                     <button type="button" class="pr-ghost pr-small view-receipt-btn"
                                             data-payment-id="${payment.id}"
@@ -1278,7 +1306,7 @@
                                                 <option value="Net Banking">Net Banking</option>
                                                 <option value="Website">Website</option>
                                                     @php
-                                                        $currentUserType = auth()->user()->userType->user_type ?? null;
+                                                        $currentUserType = auth()->user()->authorizationRole();
                                                         $vendorAllowedRoles = array_merge(\App\Models\UserType::OPERATIONS_ROLES, \App\Models\UserType::ACCOUNTS_ROLES);
                                                     @endphp
                                                     @if(in_array($currentUserType, $vendorAllowedRoles))

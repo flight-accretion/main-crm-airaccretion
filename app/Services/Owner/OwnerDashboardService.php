@@ -23,6 +23,9 @@ use App\Services\Reports\ProfitLossSummaryService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use App\Services\Sales\SalesBookingCohortService;
+use App\Models\Product;
+use App\Services\Kpi\KpiDashboardService;
 
 /**
  * Aggregates the Owner dashboard. Every section delegates to the existing
@@ -63,6 +66,7 @@ class OwnerDashboardService
             'attainment' => $this->managerAttainment($month),
             'operations' => $this->operations(),
             'automation' => $this->automation(),
+            'productSales' => $this->productSales($month),
         ];
     }
 
@@ -74,14 +78,13 @@ class OwnerDashboardService
     {
         $paidOut = $money['vendor_paid'] + $money['customer_refunded'];
         $paidOutPrev = $previous['vendor_paid'] + $previous['customer_refunded'];
-
-        $activeBookings = LeadRide::query()
-            ->whereLeadNotCancelled()
-            ->whereNotNull('from_date')
-            ->where('from_date', '>=', $month)
-            ->where('from_date', '<', $month->copy()->addMonth())
-            ->distinct()
-            ->count('lead_id');
+        $activeBookings = app(SalesBookingCohortService::class)
+            ->leadIdsForPeriod(
+                $month->copy()->startOfMonth(),
+                $month->copy()->endOfMonth()
+            )
+            ->unique()
+            ->count();
 
         return [
             // Keep the legacy keys as realized cash profit for other consumers.
@@ -89,6 +92,7 @@ class OwnerDashboardService
             'profit_loss_delta' => $this->delta($profitLoss['commission'], $previousProfitLoss['commission']),
             'booking_profit' => $profitLoss['booking_profit'],
             'booking_profit_delta' => $this->delta($profitLoss['booking_profit'], $previousProfitLoss['booking_profit']),
+            'booking_profit_review_pending' => (int) ($profitLoss['cancellation_review_pending'] ?? 0),
             'realized_profit' => $profitLoss['commission'],
             'net' => $money['net'],
             'net_delta' => $this->delta($money['net'], $previous['net']),
@@ -145,41 +149,255 @@ class OwnerDashboardService
     /* Sales chart (company / managers / people)                           */
     /* ------------------------------------------------------------------ */
 
-    private function salesChart(Carbon $month): array
-    {
-        $end = $month->isSameMonth(now()) ? today() : $month->copy()->endOfMonth();
-        $start = $end->copy()->subDays(13);
+   
+        private function salesChart(Carbon $month): array
+        {
+            $start = $month->copy()->startOfMonth();
+            $end = $month->copy()->endOfMonth();
 
-        $managers = $this->salesManagers();
-        // People is individual ownership, not only the executive role. Sales
-        // managers can also own and close leads, so they must be visible here
-        // without changing the separate manager-team aggregation.
-        $people = $this->salesPeople();
+            // Do not include dates beyond today.
+            if ($end->gt(today())) {
+                $end = today();
+            }
 
-        $managerSeries = [];
-        foreach ($managers as $manager) {
-            $managerSeries[] = [
-                'name' => $manager->name,
-                'data' => $this->dailySales($start, $end, $this->teamRepIds($manager)),
+            $managers = $this->salesManagers();
+
+            // Sales managers can own leads as well as manage teams.
+            // Preserve existing manager/individual ownership scopes.
+            $people = $this->salesPeople();
+
+            $managerSeries = [];
+
+            foreach ($managers as $manager) {
+                $managerSeries[] = [
+                    'name' => $manager->name,
+                    'data' => $this->dailySales(
+                        $start,
+                        $end,
+                        $this->teamRepIds($manager)
+                    ),
+                ];
+            }
+
+            $personSeries = [];
+
+            foreach ($people as $person) {
+                $personSeries[$person['id']] = [
+                    'name' => $person['name'],
+                    'data' => $this->dailySales(
+                        $start,
+                        $end,
+                        [$person['id']]
+                    ),
+                ];
+            }
+
+            return [
+                'days' => $this->dayRange($start, $end),
+                'company' => $this->dailySales($start, $end, null),
+                'managers' => $managerSeries,
+                'people' => $personSeries,
+                'people_options' => $people,
             ];
         }
 
-        $personSeries = [];
-        foreach ($people as $person) {
-            $personSeries[$person['id']] = [
-                'name' => $person['name'],
-                'data' => $this->dailySales($start, $end, [$person['id']]),
-            ];
-        }
 
+private function productSales(Carbon $month): array
+{
+    $leadIds = app(SalesBookingCohortService::class)
+        ->leadIdsForPeriod(
+            $month->copy()->startOfMonth(),
+            $month->copy()->endOfMonth()
+        );
+
+    $empty = [
+        'total' => 0.0,
+        'bookings' => 0,
+        'rows' => [],
+    ];
+
+    if ($leadIds->isEmpty()) {
         return [
-            'days' => $this->dayRange($start, $end),
-            'company' => $this->dailySales($start, $end, null),
-            'managers' => $managerSeries,
-            'people' => $personSeries,
-            'people_options' => $people,
+            'company' => $empty,
+            'people' => [],
         ];
     }
+
+    // Match the latest eligible financial follow-up
+    // selection already used by ProfitLossSummaryService.
+    $latest = LeadFollowup::query()
+        ->with(['enquiry.leadVendorPayments.vendor'])
+        ->whereIn('lead_id', $leadIds->all())
+        ->whereIn(
+            'status',
+            LeadFollowup::FINANCIAL_REPORT_STATUSES
+        )
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->get()
+        ->groupBy('lead_id')
+        ->map(fn ($rows) => $rows->first());
+
+    $achievements = app(\App\Services\Sales\SalesAchievementService::class)
+        ->breakdownForFollowups(LeadFollowup::whereIn('lead_id', $leadIds->all())->get())
+        ->keyBy('lead_id');
+
+    $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds->all());
+    if ($pricingSnapshots instanceof \Illuminate\Database\Eloquent\Collection) {
+        $pricingSnapshots->load('enquiry.leadVendorPayments.vendor');
+    }
+
+    $leads = Lead::query()
+        ->whereIn('id', $leadIds->all())
+        ->get(['id', 'product_ids', 'representative_user_id']);
+
+    $allProductIds = [];
+
+    foreach ($leads as $lead) {
+        foreach ($lead->product_ids_array as $id) {
+            $allProductIds[] = (string) $id;
+        }
+    }
+
+    $products = Product::query()
+        ->whereIn('id', array_values(array_unique($allProductIds)))
+        ->pluck('product', 'id');
+
+    $company = $empty;
+    $people = [];
+
+    // Accumulate exactly one revenue amount per booking.
+    $addBooking = function (
+        array &$summary,
+        string $key,
+        string $label,
+        float $amount
+    ): void {
+        $summary['total'] += $amount;
+        $summary['bookings']++;
+
+        if (!isset($summary['rows'][$key])) {
+            $summary['rows'][$key] = [
+                'product' => $label,
+                'count' => 0,
+                'amount' => 0.0,
+            ];
+        }
+
+        $summary['rows'][$key]['count']++;
+        $summary['rows'][$key]['amount'] += $amount;
+    };
+
+    foreach ($leads as $lead) {
+        $followup = $latest->get($lead->id);
+
+        if (!$followup) {
+            continue;
+        }
+
+        // Same booking-price source as ProfitLossSummaryService::forPeriod:
+        // the latest valid pricing snapshot (e.g. a revision saved under
+        // Active), falling back to the latest financial follow-up.
+        $pricing = $pricingSnapshots->get($lead->id);
+
+        $financial = $this->profitLoss->forFollowup($pricing ?? $followup);
+
+        if (empty($financial['has_approved_payment'])) {
+            continue;
+        }
+
+        // Achieved sales: the same fee-adjusted, count-once amount used by
+        // Targets, Sales dashboards and notifications (SalesAchievementService).
+        $amount = (float) ($achievements->get((string) $lead->id)['amount'] ?? 0);
+
+        $ids = array_values(array_unique(array_map(
+            'strval',
+            $lead->product_ids_array
+        )));
+
+        if (count($ids) === 1) {
+            $id = $ids[0];
+            $key = 'product:' . $id;
+            $label = $products->get($id, 'Unknown product');
+        } elseif (count($ids) > 1) {
+            $key = 'multiple';
+            $label = 'Multiple products - unallocated';
+        } else {
+            $key = 'unknown';
+            $label = 'Product not assigned';
+        }
+
+        $addBooking($company, $key, $label, $amount);
+
+        $repId = (string) ($lead->representative_user_id ?? '');
+
+        $personKey = $repId !== '' ? $repId : 'unassigned';
+
+        if (!isset($people[$personKey])) {
+            $people[$personKey] = $empty;
+        }
+
+        $addBooking(
+            $people[$personKey],
+            $key,
+            $label,
+            $amount
+        );
+    }
+
+    $repIds = array_values(array_filter(
+        array_keys($people),
+        fn ($id) => $id !== 'unassigned'
+    ));
+
+    $names = User::query()
+        ->whereIn('id', $repIds)
+        ->pluck('name', 'id');
+
+    $finish = function (array $summary): array {
+        $summary['total'] = round($summary['total'], 2);
+
+        $rows = array_values($summary['rows']);
+
+        foreach ($rows as &$row) {
+            $row['amount'] = round($row['amount'], 2);
+            $row['share'] = $summary['total'] > 0
+                ? round($row['amount'] / $summary['total'] * 100, 1)
+                : 0;
+        }
+
+        unset($row);
+
+        usort($rows, fn ($a, $b) =>
+            $b['amount'] <=> $a['amount']
+        );
+
+        $summary['rows'] = $rows;
+
+        return $summary;
+    };
+
+    $resultPeople = [];
+
+    foreach ($people as $id => $summary) {
+        $resultPeople[] = [
+            'id' => $id,
+            'name' => $id === 'unassigned'
+                ? 'Unassigned'
+                : $names->get($id, 'Unknown salesperson'),
+            'summary' => $finish($summary),
+        ];
+    }
+
+    usort($resultPeople, fn ($a, $b) =>
+        $b['summary']['total'] <=> $a['summary']['total']
+    );
+
+    return [
+        'company' => $finish($company),
+        'people' => $resultPeople,
+    ];
+}
 
     private function dayRange(Carbon $start, Carbon $end): array
     {
@@ -196,26 +414,9 @@ class OwnerDashboardService
      */
     private function dailySales(Carbon $start, Carbon $end, ?array $repIds): array
     {
-        $query = DB::table('payment_audit_trail as a')
-            ->join('lead_followups as f', 'f.id', '=', 'a.lead_followup_id')
-            ->join('leads as l', 'l.id', '=', 'f.lead_id')
-            ->where('a.payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->whereDate('a.paid_date', '>=', $start->toDateString())
-            ->whereDate('a.paid_date', '<=', $end->toDateString())
-            ->when($repIds, function ($q) use ($repIds) {
-                $q->whereIn('l.representative_user_id', $repIds);
-            })
-            ->groupByRaw('DATE(a.paid_date)')
-            ->selectRaw('DATE(a.paid_date) as day, SUM(a.paid_amount) as amount');
-
-        $daily = [];
-        foreach ($query->pluck('amount', 'day') as $day => $amount) {
-            $daily[Carbon::parse($day)->toDateString()] = (float) $amount;
-        }
-
         $series = [];
         for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
-            $series[] = (float) ($daily[$day->toDateString()] ?? 0);
+            $series[] = app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($day, $day->copy()->addDay(), $repIds);
         }
         return $series;
     }
@@ -272,61 +473,132 @@ class OwnerDashboardService
     /* Lead sources (donut)                                                */
     /* ------------------------------------------------------------------ */
 
-    private function leadSources(Carbon $month): array
-    {
-        $start = $month->copy()->startOfMonth();
-        $nextMonth = $start->copy()->addMonth();
+   
+private function leadSources(Carbon $month): array
+{
+    $start = $month->copy()->startOfMonth();
+    $end = $start->copy()->addMonth();
 
-        $leads = Lead::query()
-            ->select('id')
-            ->where('created_at', '>=', $start)
-            ->where('created_at', '<', $nextMonth);
-        $total = (clone $leads)->count();
+    $leads = Lead::query()
+        ->where('created_at', '>=', $start)
+        ->where('created_at', '<', $end);
 
-        $emailLeadIds = function () use ($start, $nextMonth) {
-            return DB::table('email_lead_logs')
-                ->select('lead_id')
-                ->whereNotNull('lead_id')
-                ->where('received_at', '>=', $start)
-                ->where('received_at', '<', $nextMonth);
-        };
-        $ivrLeadIds = function () use ($start, $nextMonth) {
-            return DB::table('ivr_call_logs')
-                ->select('lead_id')
-                ->whereNotNull('lead_id')
-                ->where('call_start_at', '>=', $start)
-                ->where('call_start_at', '<', $nextMonth);
-        };
-        $whatsAppLeadIds = function () use ($start, $nextMonth) {
-            return DB::table('whatsapp_lead_integrations')
-                ->select('lead_id')
-                ->whereNotNull('lead_id')
-                ->where('created_at', '>=', $start)
-                ->where('created_at', '<', $nextMonth);
-        };
+    $total = (clone $leads)->count();
 
-        $email = (clone $leads)->whereIn('id', $emailLeadIds())->count();
-        $whatsApp = (clone $leads)
-            ->whereIn('id', $whatsAppLeadIds())
-            ->whereNotIn('id', $emailLeadIds())
-            ->count();
-        $ivr = (clone $leads)
-            ->whereIn('id', $ivrLeadIds())
-            ->whereNotIn('id', $emailLeadIds())
-            ->whereNotIn('id', $whatsAppLeadIds())
-            ->count();
-        $other = max(0, $total - $email - $whatsApp - $ivr);
+    // A source is attributed to the lead, not merely
+    // to a later event occurring in the same month.
 
-        return [
-            'total' => $total,
-            'buckets' => [
-                ['label' => 'Email', 'count' => $email, 'color' => '#d97706'],
-                ['label' => 'WhatsApp', 'count' => $whatsApp, 'color' => '#12395b'],
-                ['label' => 'IVR calls', 'count' => $ivr, 'color' => '#178a4c'],
-                ['label' => 'Manual / Other', 'count' => $other, 'color' => '#2f6fed'],
+    $emailIds = DB::table('email_lead_logs')
+        ->whereNotNull('lead_id')
+        ->select('lead_id');
+
+        $instagramIds = DB::table('whatsapp_lead_integrations')
+            ->whereNotNull('lead_id')
+            ->select('lead_id');
+
+        $whatsappIds = DB::table('whatsapp_lead_integrations')
+            ->whereNotNull('lead_id')
+            ->select('lead_id');
+
+        if (DB::getDriverName() === 'sqlite') {
+            // SQLite tests may contain legacy non-JSON payloads.
+            // CASE prevents json_extract from reading malformed JSON.
+            $sourceExpression = "
+                CASE
+                    WHEN json_valid(payload)
+                    THEN json_extract(payload, '$._source')
+                    ELSE NULL
+                END
+            ";
+
+            $instagramIds->whereRaw(
+                "($sourceExpression) = ?",
+                ['instagram']
+            );
+
+            $whatsappIds->whereRaw(
+                "($sourceExpression) IS NULL
+                OR ($sourceExpression) = ?",
+                ['whatsapp']
+            );
+        } else {
+            // PostgreSQL JSON/JSONB source metadata.
+            $instagramIds->where(
+                'payload->_source',
+                'instagram'
+            );
+
+            $whatsappIds->where(function ($query) {
+                $query
+                    ->whereNull('payload->_source')
+                    ->orWhere('payload->_source', 'whatsapp');
+            });
+        }
+
+    $ivrIds = DB::table('ivr_call_logs')
+        ->whereNotNull('lead_id')
+        ->select('lead_id');
+
+    // Preserve the existing Email-first priority.
+    $email = (clone $leads)
+        ->whereIn('id', $emailIds)
+        ->count();
+
+    // Separate Instagram before the generic WhatsApp bucket.
+    $instagram = (clone $leads)
+        ->whereIn('id', $instagramIds)
+        ->whereNotIn('id', $emailIds)
+        ->count();
+
+    $whatsapp = (clone $leads)
+        ->whereIn('id', $whatsappIds)
+        ->whereNotIn('id', $emailIds)
+        ->whereNotIn('id', $instagramIds)
+        ->count();
+
+    $ivr = (clone $leads)
+        ->whereIn('id', $ivrIds)
+        ->whereNotIn('id', $emailIds)
+        ->whereNotIn('id', $instagramIds)
+        ->whereNotIn('id', $whatsappIds)
+        ->count();
+
+    $other = max(
+        0,
+        $total - $email - $instagram - $whatsapp - $ivr
+    );
+
+    return [
+        'total' => $total,
+        'buckets' => [
+            [
+                'label' => 'Email',
+                'count' => $email,
+                'color' => '#d97706',
             ],
-        ];
-    }
+            [
+                'label' => 'Instagram',
+                'count' => $instagram,
+                'color' => '#e1306c',
+            ],
+            [
+                'label' => 'WhatsApp',
+                'count' => $whatsapp,
+                'color' => '#12395b',
+            ],
+            [
+                'label' => 'IVR calls',
+                'count' => $ivr,
+                'color' => '#178a4c',
+            ],
+            [
+                'label' => 'Manual / Other',
+                'count' => $other,
+                'color' => '#2f6fed',
+            ],
+        ],
+    ];
+}
 
     /* ------------------------------------------------------------------ */
     /* Sales pipeline funnel                                               */
@@ -413,16 +685,23 @@ class OwnerDashboardService
 
     private function operations(): array
     {
+       
         $today = today();
 
         $ridesToday = LeadRide::query()
             ->whereLeadNotCancelled()
-            ->whereDate('from_date', $today)
+            ->whereHas('enquiry.vouchers')
+            ->whereDate('from_date', $today->toDateString())
             ->distinct()
             ->count('lead_id');
+
         $rides48h = LeadRide::query()
             ->whereLeadNotCancelled()
-            ->whereBetween('from_date', [now(), now()->copy()->addHours(48)])
+            ->whereHas('enquiry.vouchers')
+            ->whereBetween('from_date', [
+                now(),
+                now()->copy()->addHours(48),
+            ])
             ->distinct()
             ->count('lead_id');
 
@@ -439,7 +718,7 @@ class OwnerDashboardService
             ->all();
 
         $attendance = $this->attendanceToday($today);
-        $kpiAvg = round((float) KpiMetricSnapshot::where('created_at', '>=', now()->startOfMonth())->avg('achievement_percent'));
+        $kpiAvg = $this->averageSalesKpi();
 
         $updatesSubmitted = SalesDailyUpdate::whereDate('update_date', $today)->distinct()->count('user_id');
         $salesTeamSize = User::where('status', 1)->whereHas('userType', function ($q) {
@@ -460,18 +739,97 @@ class OwnerDashboardService
 
     private function attendanceToday(Carbon $today): array
     {
-        try {
-            $records = \App\Models\AttendanceRecord::whereDate('attendance_date', $today)->get();
+        $counts = [
+            'present' => 0,
+            'absent' => 0,
+            'leave' => 0,
+            'state' => 'no_data',
+        ];
 
-            return [
-                'present' => $records->whereNotNull('in_time')->pluck('user_id')->unique()->count(),
-                'absent' => $records->where('paycode', 'A')->pluck('user_id')->unique()->count(),
-                'leave' => $records->where('paycode', 'L')->pluck('user_id')->unique()->count(),
-            ];
+        try {
+            // AttendanceRecord's global scope excludes voided corrections.
+            // Use raw_status: paycode contains payroll/employee codes, not P/A/L.
+            $records = \App\Models\AttendanceRecord::query()
+                ->whereDate('attendance_date', $today->toDateString())
+                ->orderByDesc('updated_at')
+                ->orderByDesc('id')
+                ->get(['id', 'user_id', 'raw_status', 'in_time', 'updated_at']);
+
+            if ($records->isEmpty()) {
+                return $counts;
+            }
+
+            // One effective attendance row per employee, newest correction wins.
+            $records = $records->whereNotNull('user_id')->unique('user_id');
+            $counts['state'] = 'available';
+
+            $leave = ['L', 'LEAVE', 'CL', 'SL', 'PL', 'EL', 'ML', 'LOP'];
+            $off = array_merge(
+                ['WO', 'W/O', 'OFF', 'HOLIDAY', 'H', 'HLD', 'POW', 'HD', 'HALF DAY', 'HALF-DAY'],
+                (array) config('kpi.attendance.non_scheduled_statuses', [])
+            );
+
+            foreach ($records as $record) {
+                $status = strtoupper(trim((string) $record->raw_status));
+
+                if (in_array($status, ['A', 'ABSENT'], true)) {
+                    $counts['absent']++;
+                } elseif (in_array($status, $leave, true)) {
+                    $counts['leave']++;
+                } elseif (in_array($status, $off, true)) {
+                    continue;
+                } elseif (in_array($status, ['P', 'PRESENT', 'MIS'], true)
+                    || ($status === '' && !empty($record->in_time))) {
+                    $counts['present']++;
+                }
+            }
+
+            return $counts;
         } catch (\Throwable $e) {
-            return ['present' => 0, 'absent' => 0, 'leave' => 0];
+            report($e);
+            $counts['state'] = 'error';
+            return $counts;
         }
     }
+
+    private function averageSalesKpi(): ?float
+{
+    $users = User::query()
+        ->where('status', 1)
+        ->whereHas('userType', function ($query) {
+            $query->whereIn('user_type', UserType::SALES_ROLES);
+        })
+        ->get();
+
+    if ($users->isEmpty()) {
+        return null;
+    }
+
+    $dashboard = app(KpiDashboardService::class);
+
+    $from = now()->copy()->startOfMonth()->startOfDay();
+    $asOf = now()->copy()->endOfDay();
+
+    $scores = [];
+
+    foreach ($users as $user) {
+        $result = $dashboard->forUser($user, $asOf, $from);
+
+        if (
+            ($result['configured'] ?? false) &&
+            isset($result['overall_score']) &&
+            is_numeric($result['overall_score'])
+        ) {
+            $scores[] = (float) $result['overall_score'];
+        }
+    }
+
+    if ($scores === []) {
+        return null;
+    }
+
+    return round(array_sum($scores) / count($scores), 2);
+}
 
     /* ------------------------------------------------------------------ */
     /* Automation health                                                   */
@@ -485,6 +843,42 @@ class OwnerDashboardService
             'email_leads_fetched' => $this->probe(fn () => EmailLeadLog::whereDate('received_at', today())->count()),
             'lead_ai_scoring' => $this->probe(fn () => LeadAiScore::whereIn('status', ['pending', 'processing'])->count()),
             'failed_jobs' => $this->probe(fn () => DB::table('failed_jobs')->count()),
+
+'failed_job_details' => $this->probe(function () {
+    return DB::table('failed_jobs')
+        ->orderByDesc('failed_at')
+        ->limit(20)
+        ->get([
+            'id',
+            'connection',
+            'queue',
+            'failed_at',
+            'exception',
+        ])
+        ->map(function ($job) {
+            $firstLine = strtok(
+                (string) $job->exception,
+                "\r\n"
+            ) ?: '';
+
+            // Show exception type only.
+            // Do not expose payloads, tokens or raw stack traces.
+            preg_match(
+                '/^[A-Za-z_\\\\][A-Za-z0-9_\\\\]*/',
+                $firstLine,
+                $match
+            );
+
+            return [
+                'id' => $job->id,
+                'connection' => $job->connection,
+                'queue' => $job->queue,
+                'failed_at' => $job->failed_at,
+                'error_type' => $match[0] ?? 'Unknown',
+            ];
+        })
+        ->all();
+        }),
             'heartbeat_stale' => $this->heartbeatStale(),
         ];
     }

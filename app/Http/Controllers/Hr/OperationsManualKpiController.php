@@ -276,7 +276,7 @@ class OperationsManualKpiController extends Controller
     private function authorizeActor(Request $request): bool
     {
         $user = $request->user();
-        $role = $user?->userType?->user_type;
+        $role = $user?->authorizationRole();
         $canReview = in_array($role, [UserType::HR, UserType::SUPER_ADMIN], true);
         abort_unless($user && (int) $user->status === 1
             && ($canReview || in_array($role, UserType::OPERATIONS_ROLES, true)), 403);

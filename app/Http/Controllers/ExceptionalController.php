@@ -52,12 +52,18 @@ class ExceptionalController extends Controller
             $auditsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $allPayments->pluck('id'))
                 ->get(['lead_followup_id', 'paid_amount', 'payment_status'])
                 ->groupBy('lead_followup_id');
+            // Includes reversed audits: used only to decide audited vs legacy data.
+            $auditedFollowupIds = PaymentAuditTrail::withReversed()
+                ->whereIn('lead_followup_id', $allPayments->pluck('id'))
+                ->pluck('lead_followup_id')
+                ->map(fn ($id) => (string) $id)
+                ->flip();
             $refundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allPayments->pluck('id'))
                 ->get()->keyBy('lead_followup_id');
 
             $payments = $allPayments
                 ->groupBy('lead_id')
-                ->map(function ($group) use ($auditsByFollowup, $refundsByFollowup) {
+                ->map(function ($group) use ($auditsByFollowup, $refundsByFollowup, $auditedFollowupIds) {
                     $sortedGroup = $group->sortByDesc('created_at')->values();
                     $latest = $sortedGroup->first();
                     $client = $latest->enquiry->client ?? null;
@@ -81,7 +87,9 @@ class ExceptionalController extends Controller
                     $totalReceivedApproved = $approvedPayments->sum('paid_amount');
 
                     // Prefer approved audit total; fallback to received_amount sum for older data.
-                    $effectiveReceived = $audits->isNotEmpty() ? (float) $totalReceivedApproved : $totalReceivedFromFollowups;
+                    $hasAnyAudit = $audits->isNotEmpty()
+                        || $group->contains(fn ($followup) => isset($auditedFollowupIds[(string) $followup->id]));
+                    $effectiveReceived = $hasAnyAudit ? (float) $totalReceivedApproved : $totalReceivedFromFollowups;
 
                     // Check if a refund note already exists for the effective total followup
                     $existingRefund = $refundsByFollowup->get($effectiveTotalFollowup->id);
@@ -341,7 +349,9 @@ class ExceptionalController extends Controller
             $followupReceivedSum = LeadFollowup::whereIn('id', $allFollowupIds)->sum('received_amount');
 
             // Mirror index(): prefer approved audit total; fall back to followup sum for older data
-            $hasAudits = PaymentAuditTrail::whereIn('lead_followup_id', $allFollowupIds)->exists();
+            // A reversed payment is still audited history: never fall back to
+            // the raw received_amount sum just because the scope hides it.
+            $hasAudits = PaymentAuditTrail::withReversed()->whereIn('lead_followup_id', $allFollowupIds)->exists();
             $effectiveReceived = $hasAudits ? (float) $approvedTotal : (float) $followupReceivedSum;
 
             $extraAmount = $effectiveReceived - $oldTotal;   // e.g. ₹31k - ₹26.5k = ₹4.5k

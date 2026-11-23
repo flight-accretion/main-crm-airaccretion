@@ -457,7 +457,7 @@
                             data-bs-toggle="tooltip" data-bs-placement="top" title="Add Lead Followup"><i
                                 class="ri-add-line"></i></a>
                         @php
-                            $vendorFollowupRole = optional(auth()->user()->userType)->user_type;
+                            $vendorFollowupRole = auth()->user()?->authorizationRole();
                             $canCreateVendorFollowup = ($vendorFollowupRole === \App\Models\UserType::SUPER_ADMIN)
                                 || in_array($vendorFollowupRole, \App\Models\UserType::OPERATIONS_ROLES, true);
                         @endphp

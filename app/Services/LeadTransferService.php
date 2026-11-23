@@ -932,15 +932,12 @@ public function recordDirectAssignmentFollowup(
 
     private function isSuperAdmin(User $user): bool
     {
-        return $user->userType
-            &&
-            $user->userType->user_type
-                === UserType::SUPER_ADMIN;
+        return $user->authorizationRole() === UserType::SUPER_ADMIN;
     }
 
     public function canDirectAssignLead(User $user): bool
     {
-        $role = optional($user->userType)->user_type;
+        $role = $user?->authorizationRole();
 
         return $role === UserType::SUPER_ADMIN
             || in_array($role, UserType::ADMIN_ROLES, true)

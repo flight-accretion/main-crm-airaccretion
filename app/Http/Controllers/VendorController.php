@@ -848,7 +848,7 @@ class VendorController extends Controller
     public function destroy(Vendor $vendor)
     {
        $user = auth()->user();
-        $userRole = optional($user->userType)->user_type;
+        $userRole = $user?->authorizationRole();
 
         if (
             !$user

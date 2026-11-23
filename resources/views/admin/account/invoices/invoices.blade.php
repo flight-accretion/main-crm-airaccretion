@@ -1,5 +1,8 @@
 @extends('admin.layouts.header')
 @section('content')
+@if (session('error'))
+    <div class="alert alert-danger mb-4" role="alert">{{ session('error') }}</div>
+@endif
 @include('admin.account.invoices.queue')
     <a id="open-view-invoice" data-hs-overlay="#view-invoice" style="display:none"></a>
     @include('admin.partials.modals.success-error-modals')
@@ -272,6 +275,42 @@
                             <!-- injected -->
                         </div>
                     </div>
+
+                <!-- Invoice PDF Reconciliation Status -->
+                <div class="box" id="invoice-sync-box" hidden>
+                    <div class="box-header">
+                        <h5 class="box-title">
+                            Invoice PDF Status
+                        </h5>
+                    </div>
+
+                    <div class="box-body bg-gray-50">
+                        <p id="invoice-sync-message"
+                        class="text-sm font-semibold">
+                        </p>
+
+                        <p id="invoice-sync-amounts"
+                        class="text-xs text-gray-500 mt-2">
+                        </p>
+                    </div>
+                </div>
+                    <!-- Historical Invoice PDF Versions -->
+                        <div class="box" id="invoice-versions-section" hidden>
+                            <div class="box-header flex justify-between items-center">
+                                <h5 class="box-title">
+                                    Invoice Versions
+                                </h5>
+                                <span class="text-xs text-gray-500">
+                                    Saved PDF History
+                                </span>
+                            </div>
+
+                            <div class="box-body bg-gray-50">
+                                <div id="invoice-versions-list">
+                                    <!-- Version records injected by JavaScript -->
+                                </div>
+                            </div>
+                        </div>
                     <div class="box" id="regeneration-history-section" hidden>
                         <div class="box-header flex justify-between items-center">
                             <h5 class="box-title">Regeneration History</h5>
@@ -490,6 +529,8 @@
             const popup = document.getElementById('view-invoice');
             popup.setAttribute('aria-busy', 'true');
             document.getElementById('modal-client-name').textContent = 'Loading...';
+            document.getElementById('invoice-versions-section').hidden = true;
+            document.getElementById('invoice-versions-list').replaceChildren();
             window.HSOverlay.open(popup);
             return loadInvoiceDetails(id, editBilling);
         }
@@ -514,11 +555,14 @@
                     const data = resp.data || {};
                     const voucher = data.voucher || {};
                     const invoiceData = data.invoiceData || {};
+                    const requiresReview = data.invoiceSync?.status === 'financial_review_required';
                     renderInvoiceVendorBills(
                     invoiceData.vendor_bills || []
                     );
                     const paymentHistory = data.paymentHistory || [];
                     const regenerationHistory = data.regenerationHistory || [];
+                    const invoiceVersions = data.invoiceVersions || [];
+                    renderInvoiceSync(data.invoiceSync || {});
 
                     // Client
                     document.getElementById('modal-client-name').textContent = data.client?.name || '-';
@@ -529,7 +573,8 @@
                     const received = invoiceData.payment?.received_amount || 0;
                     const pct = total > 0 ? Math.round((received / total) * 100) : 0;
                     document.getElementById('modal-payment-progress').style.width = pct + '%';
-                    document.getElementById('modal-payment-progress-label').textContent = pct + '% Complete';
+                    document.getElementById('modal-payment-progress-label').textContent = requiresReview
+                        ? 'Financial Review Required' : pct + '% Complete';
 
                     // GST
                     renderGstInfo(invoiceData.invoice ?? null, data.existingInvoice ?? null, data.client || {},
@@ -584,7 +629,8 @@
                     // Payment history
                     renderClientPaymentHistory(paymentHistory || []);
                     renderRegenerationHistory(regenerationHistory);
-                    const locked = Number(data.existingInvoice?.status) === 2;
+                    renderInvoiceVersions(invoiceVersions);
+                    const locked = requiresReview || Number(data.existingInvoice?.status) === 2;
                     document.getElementById('edit-gst-btn').hidden = locked;
                     document.getElementById('view-invoice').removeAttribute('aria-busy');
                     if (editBilling && !locked) document.getElementById('edit-gst-btn').click();
@@ -979,7 +1025,8 @@
             const service = invoiceData.service || {};
             // Use cost price as Total Service Cost, matching preview
           // Same canonical invoice value used by the queue and payment section.
-           const total = Number(invoiceData.payment?.total_amount || 0);
+            const total = invoiceData.payment?.total_amount;
+            const totalDisplay = total === null ? '--' : `₹${formatNumber(Number(total || 0))}`;
             const serviceNames = service.service_names || service.service_display || '';
             const extra = (service.extra_services && service.extra_services.length) ? service.extra_services.join(', ') : (
                 service.extra_service_names || service.extra_service_display || 'None');
@@ -1022,7 +1069,7 @@
         </div>
         <div class="xl:col-span-4 lg:col-span-4 md:col-span-6 sm:col-span-12 col-span-12 mt-3">
             <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Total Service Cost</label>
-            <p class="text-gray-800 dark:text-white">₹${formatNumber(total)}</p>
+            <p class="text-gray-800 dark:text-white">${totalDisplay}</p>
         </div>
         <div class="xl:col-span-4 lg:col-span-4 md:col-span-6 sm:col-span-12 col-span-12 mt-3">
             <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">${profitLabel}</label>
@@ -1232,6 +1279,150 @@ function renderInvoiceVendorBills(bills) {
                 return `<div class="border-b border-gray-200 last:border-0 py-3"><p class="font-semibold text-sm text-gray-800">${date} — ${invoiceHtml(name)}</p><p class="text-xs text-gray-500 mt-1">${invoiceHtml(note)}</p></div>`;
             }).join('');
         }
+
+function renderInvoiceSync(sync) {
+    const box = document.getElementById('invoice-sync-box');
+    const message = document.getElementById('invoice-sync-message');
+    const amounts = document.getElementById('invoice-sync-amounts');
+
+    if (!box || !message || !amounts) return;
+
+    const money = value =>
+        '₹' + Number(value ?? 0).toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+    box.hidden = false;
+    message.className = 'text-sm font-semibold';
+
+    const current = money(sync.current_amount);
+
+    if (sync.status === 'financial_review_required') {
+        message.textContent = 'Financial Review Required — duplicate vendor liabilities.';
+        message.classList.add('text-warning');
+        amounts.textContent = sync.latest_version === null
+            ? '' : 'Saved PDF V' + sync.latest_version + ': ' + money(sync.saved_amount);
+    } else if (sync.status === 'regeneration_required') {
+        message.textContent =
+            'Regeneration Required — saved invoice PDF has an older amount.';
+
+        message.classList.add('text-danger');
+
+        amounts.textContent =
+            'Saved PDF: ' + money(sync.saved_amount) +
+            ' | Current Voucher: ' + current +
+            ' | Latest Version: V' + sync.latest_version;
+
+    } else if (sync.status === 'amount_matched') {
+        message.textContent =
+            'Amount Matched — latest PDF amount matches current voucher.';
+
+        message.classList.add('text-success');
+
+        amounts.textContent =
+            'Current Amount: ' + current +
+            ' | Latest Version: V' + sync.latest_version;
+
+    } else if (sync.status === 'legacy_unverified') {
+        message.textContent =
+            'Legacy Invoice — no saved PDF version available for comparison.';
+
+        message.classList.add('text-warning');
+
+        amounts.textContent =
+            'Current Voucher Amount: ' + current;
+
+    } else {
+        message.textContent =
+            'Invoice not generated yet.';
+
+        amounts.textContent =
+            'Current Voucher Amount: ' + current;
+    }
+}
+
+        function renderInvoiceVersions(versions) {
+    const section = document.getElementById('invoice-versions-section');
+    const container = document.getElementById('invoice-versions-list');
+
+    if (!section || !container) return;
+
+    container.replaceChildren();
+
+    if (!Array.isArray(versions) || versions.length === 0) {
+        section.hidden = true;
+        return;
+    }
+
+    section.hidden = false;
+
+    versions.forEach(version => {
+        const row = document.createElement('div');
+        row.className =
+            'flex flex-wrap items-center justify-between gap-3 ' +
+            'border-b border-gray-200 last:border-0 py-3';
+
+        const info = document.createElement('div');
+
+        const title = document.createElement('p');
+        title.className = 'font-semibold text-sm text-gray-800';
+        title.textContent = 'Version ' + version.version_number;
+
+        const details = document.createElement('p');
+        details.className = 'text-xs text-gray-500 mt-1';
+
+        const amount = Number(version.customer_amount || 0)
+            .toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            });
+
+        const generatedAt = version.generated_at
+            ? new Date(version.generated_at).toLocaleString('en-IN', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+            })
+            : 'Date unavailable';
+
+        details.textContent = '₹' + amount + ' | ' + generatedAt;
+
+        info.appendChild(title);
+        info.appendChild(details);
+
+        const download = document.createElement('a');
+        download.className = 'ti-btn ti-btn-outline-primary ti-btn-sm';
+        download.style.width = 'auto';
+
+        download.textContent = 'Download PDF';
+
+        try {
+            const url = new URL(version.download_url, window.location.origin);
+
+            if (
+                url.origin !== window.location.origin ||
+                !url.pathname.startsWith('/admin/account/invoices/versions/')
+            ) {
+                throw new Error('Invalid invoice version URL');
+            }
+
+            download.href = url.href;
+            download.setAttribute('download', '');
+        } catch (error) {
+            download.removeAttribute('href');
+            download.textContent = 'Unavailable';
+            download.setAttribute('aria-disabled', 'true');
+        }
+
+        row.appendChild(info);
+        row.appendChild(download);
+
+        container.appendChild(row);
+    });
+}
 
         const generatingInvoices = new Set();
         function generateInvoice(voucherId, clientName = '', companyName = '', gstNumber = '') {

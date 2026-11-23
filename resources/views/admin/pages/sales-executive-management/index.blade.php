@@ -36,7 +36,7 @@
                                     <div class="flex items-center justify-between">
                                         <h5 class="font-semibold mb-0 leading-none text-[1.25rem]">Manage
                                             Sales Executives</h5>
-                                        @if(in_array(Auth::user()->userType->user_type, ['Super Admin', 'Admin', 'Senior Sales Manager', 'Sales Manager']))
+                                        @if(in_array(Auth::user()->authorizationRole(), ['Super Admin', 'Admin', 'Senior Sales Manager', 'Sales Manager']))
                                         <div class="text-danger font-semibold">
                                             <button type="button"
                                                 class="hs-accordion-toggle ti-btn bg-theme ti-btn-primary-full !py-1 !px-2 ti-btn-wave"
@@ -73,7 +73,7 @@
                                         <div class="xl:col-span-4 col-span-12">
                                             <label for="manager_id" class="ti-form-label mb-0">Manager<span class="text-danger">*</span></label>
                                             @php
-                                                $currentType = Auth::user()->userType->user_type ?? '';
+                                                $currentType = Auth::user()->authorizationRole() ?? '';
                                             @endphp
 
                                             @if(in_array($currentType, [\App\Models\UserType::SENIOR_SALES_MANAGER, \App\Models\UserType::SALES_MANAGER]))
@@ -178,7 +178,7 @@
                                         <td class="text-center"><span class="badge bg-success">Active</span></td>
                                         <td>
                                             <div class="hstack flex gap-3 text-[.9375rem]">
-                                                @if(in_array(Auth::user()->userType->user_type, ['Super Admin', 'Admin']) || Auth::user()->id === $assignment->manager_id)
+                                                @if(in_array(Auth::user()->authorizationRole(), ['Super Admin', 'Admin']) || Auth::user()->id === $assignment->manager_id)
                                                     <form id="delete-assignment-form-{{ $assignment->id }}" action="{{ route('admin.sales-executive-management.destroy', $assignment->id) }}" method="POST" class="d-inline delete-assignment-form">
                                                         @csrf
                                                         @method('DELETE')

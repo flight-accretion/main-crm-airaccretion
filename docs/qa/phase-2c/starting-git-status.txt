@@ -1,0 +1,245 @@
+ M .dockerignore
+ M .env.example
+ M .github/workflows/deploy.yml
+ M app/Console/Commands/BackupCrm.php
+ M app/Exports/KPIReportExport.php
+ M app/Exports/KPIReportIndividualExport.php
+ M app/Exports/PaymentReportExport.php
+ M app/Exports/ProfitLossReportExport.php
+ M app/Exports/RideStatusExport.php
+ M app/Exports/SalesReportExport.php
+ M app/Http/Controllers/AiAgentController.php
+ M app/Http/Controllers/AiModelProfileController.php
+ M app/Http/Controllers/Api/N8nAttendanceController.php
+ M app/Http/Controllers/Api/WhatCrmSendMessageController.php
+ M app/Http/Controllers/AttendanceCalendarController.php
+ M app/Http/Controllers/AttendanceSettingsController.php
+ M app/Http/Controllers/BookingEmailTemplateController.php
+ M app/Http/Controllers/ClientController.php
+ M app/Http/Controllers/CustomerRefundTwoStepController.php
+ M app/Http/Controllers/DashboardController.php
+ M app/Http/Controllers/ExceptionalController.php
+ M app/Http/Controllers/ExtraServiceController.php
+ M app/Http/Controllers/FollowupFileController.php
+ M app/Http/Controllers/HistoricPerformanceController.php
+ M app/Http/Controllers/Hr/OperationsManualKpiController.php
+ M app/Http/Controllers/InvoiceController.php
+ M app/Http/Controllers/KpiOutreachController.php
+ M app/Http/Controllers/LeadAiScoreController.php
+ M app/Http/Controllers/LeadAllocationSettingController.php
+ M app/Http/Controllers/LeadTrackingController.php
+ M app/Http/Controllers/LeadTransferController.php
+ M app/Http/Controllers/OperationsLeadAssignmentController.php
+ M app/Http/Controllers/OperationsVendorFollowupController.php
+ M app/Http/Controllers/PaymentReviewController.php
+ M app/Http/Controllers/ProductController.php
+ M app/Http/Controllers/RefundController.php
+ M app/Http/Controllers/ReportController.php
+ M app/Http/Controllers/RescheduleAssessmentController.php
+ M app/Http/Controllers/RideController.php
+ M app/Http/Controllers/SalesExecutiveManagementController.php
+ M app/Http/Controllers/SalesExecutiveNotificationController.php
+ M app/Http/Controllers/ServiceController.php
+ M app/Http/Controllers/UpcomingFollowUpController.php
+ M app/Http/Controllers/UserController.php
+ M app/Http/Controllers/UserTypeController.php
+ M app/Http/Controllers/VendorController.php
+ M app/Http/Controllers/VendorPaymentController.php
+ M app/Http/Controllers/VoucherController.php
+ M app/Http/Controllers/WhatsAppAiAgentSettingController.php
+ M app/Http/Controllers/WhatsAppInboxController.php
+ M app/Http/Kernel.php
+ D app/Http/Middleware/OwnerReadOnly.php
+ M app/Http/Middleware/RoleMiddleware.php
+ M app/Http/Requests/BulkLeadCancelRequest.php
+ M app/Models/Invoice.php
+ M app/Models/Lead.php
+ M app/Models/LeadFollowup.php
+ M app/Models/LeadPaymentDetail.php
+ M app/Models/LeadRide.php
+ M app/Models/LeadVendorPayment.php
+ M app/Models/PaymentAuditTrail.php
+ M app/Models/Target.php
+ M app/Models/User.php
+ M app/Models/UserType.php
+ M app/Models/WhatsAppContact.php
+ M app/Models/WhatsAppConversation.php
+ M app/Services/Accounts/AccountsHomeService.php
+ M app/Services/ActiveLeadService.php
+ M app/Services/Attendance/AttendanceCorrectionService.php
+ M app/Services/Auth/UserManagementAuthorizationService.php
+ M app/Services/EmailLeadFollowupService.php
+ M app/Services/IvrFollowupService.php
+ M app/Services/Kpi/KpiDataScopeService.php
+ M app/Services/LeadAssignmentFollowupService.php
+ M app/Services/LeadChat/LeadChatAccessService.php
+ M app/Services/LeadSourceFollowupService.php
+ M app/Services/LeadStatusTransitionService.php
+ M app/Services/LeadTransferService.php
+ M app/Services/Operations/OperationsCallDashboardService.php
+ M app/Services/Operations/OperationsHomeService.php
+ M app/Services/Operations/OperationsLeadEligibilityService.php
+ M app/Services/Operations/RescheduleWindowService.php
+ M app/Services/Owner/OwnerDashboardService.php
+ M app/Services/Reports/ProfitLossSummaryService.php
+ M app/Services/Review/ReviewWhatsAppService.php
+ M app/Services/Sales/SalesAchievementService.php
+ M app/Services/Sales/SalesBookingCohortService.php
+ M app/Services/SalesAmountCalculator.php
+ M app/Services/SalespersonPresenceService.php
+ M app/Services/SidebarPendingCounts.php
+ M app/Services/Skyrack/ExistingCrmLeadCancellation.php
+ M app/Services/Skyrack/SkyrackLeadCancellationService.php
+ M app/Services/TargetAccessService.php
+ M app/Services/TargetIncentiveService.php
+ M app/Services/WhatCrmAssignmentCustomerMessageService.php
+ M app/Services/WhatCrmMessageIngestionService.php
+ M app/Services/WhatCrmOutboundMessageService.php
+ M app/Services/WhatsApp/Msg91/Msg91CampaignAccess.php
+ M app/Services/WhatsApp/Msg91/Msg91TemplateDeletionService.php
+ M app/Services/WhatsAppAiReplyService.php
+ M app/Services/WhatsAppConversationVisibilityService.php
+ M app/Services/WhatsAppLeadFollowupService.php
+ M app/Support/LeadDetailAccess.php
+ M app/Support/RefundApproval.php
+ M app/Support/SafeLogContext.php
+ M config/crm_backup.php
+ M config/services.php
+ M database/migrations/2025_06_24_123012_change_status_to_integer_in_vendors_table.php
+ M database/migrations/2025_09_08_182000_make_lead_passengers_name_nullable.php
+ M public/assets/admin/css/crm/dashboards/owner-dashboard.css
+ M public/assets/admin/css/crm/dashboards/sales-dashboard.css
+ M public/assets/admin/js/crm/navigation.js
+ M resources/views/admin/account/invoices/invoices-preview.blade.php
+ M resources/views/admin/account/invoices/invoices.blade.php
+ M resources/views/admin/account/invoices/queue.blade.php
+ M resources/views/admin/account/payment-review/payment-review.blade.php
+ M resources/views/admin/account/rides/ride-status.blade.php
+ M resources/views/admin/layouts/header.blade.php
+ M resources/views/admin/pages/attendance/corrections.blade.php
+ M resources/views/admin/pages/attendance/import.blade.php
+ M resources/views/admin/pages/clients/index-client.blade.php
+ M resources/views/admin/pages/dashboards/owner-dashboard.blade.php
+ M resources/views/admin/pages/dashboards/partials/sales-presence.blade.php
+ M resources/views/admin/pages/dashboards/sales-dashboard.blade.php
+ M resources/views/admin/pages/follow-ups/add-follow-up.blade.php
+ M resources/views/admin/pages/follow-ups/partials/status-select.blade.php
+ M resources/views/admin/pages/kpi/partials/department-tabs.blade.php
+ M resources/views/admin/pages/lead-chat/overview.blade.php
+ M resources/views/admin/pages/leads/dnp-leads.blade.php
+ M resources/views/admin/pages/leads/edit-lead.blade.php
+ M resources/views/admin/pages/leads/index-lead.blade.php
+ M resources/views/admin/pages/leads/partials/detail-summary.blade.php
+ M resources/views/admin/pages/leads/partials/list-actions.blade.php
+ M resources/views/admin/pages/leads/view-lead.blade.php
+ M resources/views/admin/pages/operations/customer-call-queue.blade.php
+ M resources/views/admin/pages/operations/partials/case-table.blade.php
+ M resources/views/admin/pages/refund-notes/index.blade.php
+ M resources/views/admin/pages/sales-executive-management/index.blade.php
+ M resources/views/admin/pages/staff/index-staff.blade.php
+ M resources/views/admin/pages/user-types/add-user-type.blade.php
+ M resources/views/admin/pages/vouchers/generate-voucher.blade.php
+ M resources/views/admin/pages/vouchers/index-voucher-generation.blade.php
+ M resources/views/admin/pages/whatsapp/inbox.blade.php
+ M resources/views/admin/report/admin_report.blade.php
+ M resources/views/admin/report/partials/profit_loss_redesign.blade.php
+ M routes/api.php
+ M routes/web.php
+ M tests/Feature/Kpi/PaymentReviewPaginationTest.php
+ M tests/Feature/Kpi/WhatsAppInboxDesignTest.php
+ M tests/Feature/OwnerDashboardTest.php
+ M tests/Feature/Wave1QueuePostgresAcceptanceTest.php
+ M tests/Feature/Wave2LeadStatusPostgresAcceptanceTest.php
+ M tests/Feature/Wave2Msg91TemplatesPostgresAcceptanceTest.php
+ M tests/Feature/Wave2PostgresAcceptanceTest.php
+ M tests/Support/wave1_qa_bootstrap.php
+ M tests/Support/wave1_qa_server.php
+ M tests/Unit/BookingConfirmationEmailServiceTest.php
+ M tests/Unit/InstagramLeadApiTest.php
+ M tests/Unit/InvoiceCancelledAndAdjustedExportsTest.php
+ M tests/Unit/LeadAllocationRequiresTodayPresenceTest.php
+ M tests/Unit/LeadVisibilityAndDuplicateTest.php
+ M tests/Unit/LeadWorkspaceExtraServiceFallbackTest.php
+ M tests/Unit/PhaseOneLeadSourceFlowTest.php
+ M tests/Unit/SalesReportLatestPaymentStateTest.php
+ M tests/Unit/WhatCrmMessageIngestionServiceTest.php
+ M tests/Unit/WhatCrmOutboundMessageServiceTest.php
+ M tests/Unit/WhatsAppAiReplyServiceTest.php
+ M tests/Unit/WhatsAppConversationVisibilityServiceTest.php
+ M tests/Unit/WhatsAppInboxSendTest.php
+ M tests/Unit/WhatsAppLeadServiceTest.php
+?? app/Console/Commands/VerifyCrmBackup.php
+?? app/Http/Controllers/Api/OperationsWhatCrmMessageController.php
+?? app/Http/Controllers/CustomerPaymentReversalController.php
+?? app/Http/Middleware/VerifyOperationsWhatCrmWebhook.php
+?? app/Models/CustomerPaymentReversal.php
+?? app/Models/InvoiceVersion.php
+?? app/Services/Backup/BackupArchiveProtector.php
+?? app/Services/CustomerPaymentReversalService.php
+?? app/Services/EffectiveCustomerPayments.php
+?? app/Services/FinancialDeletionProtection.php
+?? app/Services/WhatsApp/CustomerServiceWindow.php
+?? app/Services/WhatsApp/OperationsConversationAddress.php
+?? app/Services/WhatsApp/OperationsMessageIngestionService.php
+?? app/Services/WhatsApp/OperationsReplyAttempts.php
+?? app/Support/SecretRedactor.php
+?? config/operations_whatcrm.php
+?? database/migrations/2026_11_19_125102_add_channel_to_whatsapp_conversations.php
+?? database/migrations/2026_11_21_120000_create_customer_payment_reversals.php
+?? database/migrations/2026_11_21_143358_create_invoice_versions_table.php
+?? database/migrations/2026_11_23_020000_create_operations_whatsapp_reply_attempts.php
+?? docs/qa/final-release-audit/01-baseline-vs-local.md
+?? docs/qa/final-release-audit/02-google-sheet-verification.md
+?? docs/qa/final-release-audit/03-business-rules.md
+?? docs/qa/final-release-audit/04-cross-module-consistency.md
+?? docs/qa/final-release-audit/05-data-integrity-and-migrations.md
+?? docs/qa/final-release-audit/06-browser-qa.md
+?? docs/qa/final-release-audit/07-production-release-readiness.md
+?? docs/qa/final-release-audit/08-prioritized-defects.md
+?? docs/qa/phase-2a/00-README.md
+?? docs/qa/phase-2a/01-production-architecture-inventory.md
+?? docs/qa/phase-2a/02-deployment-workflow-risk-analysis.md
+?? docs/qa/phase-2a/03-safe-deployment-and-rollback-sequence.md
+?? docs/qa/phase-2a/04-backup-restore-rehearsal-plan.md
+?? docs/qa/phase-2a/05-historical-financial-exception-register.md
+?? docs/qa/phase-2a/06-sales-whatsapp-security-findings.md
+?? docs/qa/phase-2a/07-release-blockers.md
+?? docs/qa/phase-2a/08-production-information-required.md
+?? docs/qa/phase-2b/01-changed-file-register.md
+?? docs/qa/phase-2b/02-credential-redaction.md
+?? docs/qa/phase-2b/03-docker-image-privacy.md
+?? docs/qa/phase-2b/04-backup-implementation.md
+?? docs/qa/phase-2b/05-deployment-workflow-proposal.md
+?? docs/qa/phase-2b/06-historical-financial-safeguards.md
+?? docs/qa/phase-2b/07-regression-results.md
+?? docs/qa/phase-2b/08-release-blockers.md
+?? docs/qa/phase-2b/09-vendor-payment-guard-proposal.md
+?? docs/qa/phase-2b/10-phase-2c-handover.md
+?? docs/qa/phase-2b/deploy.proposed.yml.txt
+?? docs/qa/phase-2b/vendor-payment-guard/VendorPaymentDuplicateParentGuardPostgresTest.php.txt
+?? docs/qa/phase-2b/vendor-payment-guard/storePayment-duplicate-parent-guard.patch
+?? docs/qa/wave7/01-regression-matrix.md
+?? docs/qa/wave7/02-task-tracker-verification.md
+?? docs/qa/wave7/03-financial-data-exceptions.md
+?? docs/qa/wave7/04-production-release-readiness.md
+?? tests/Feature/BackupProtectionTest.php
+?? tests/Feature/FinancialProtectionPostgresTest.php
+?? tests/Feature/OwnerPermissionsPostgresTest.php
+?? tests/Feature/PaidBookingVisibilityPostgresTest.php
+?? tests/Feature/Phase1ReleaseBlockersPostgresTest.php
+?? tests/Feature/VoucherVendorHistorySafetyPostgresTest.php
+?? tests/Feature/Wave4AmountConsistencyPostgresTest.php
+?? tests/Feature/WhatsApp/OperationsInboxAccessTest.php
+?? tests/Feature/WhatsApp/OperationsReplyAttemptsTest.php
+?? tests/Feature/WhatsApp/OperationsWebhookTest.php
+?? tests/Feature/WhatsApp/WhatCrmChannelContractPostgresTest.php
+?? tests/Feature/WhatsApp/WhatsAppCredentialRedactionPostgresTest.php
+?? tests/Support/OperationsWhatsAppTestCase.php
+?? tests/Support/financial_reversal_worker.php
+?? tests/Support/verify_owner_dashboard_viewports.cjs
+?? tests/Support/verify_payment_reversal.js
+?? tests/Support/verify_ride_effective_payments.js
+?? tests/Unit/DockerBuildContextTest.php
+?? tests/Unit/OperationsWhatsAppOutboundTest.php
+?? tests/Unit/SecretRedactorTest.php
+?? wave1-financial-audit.csv

@@ -319,11 +319,21 @@ class Lead extends Model
      * make sure nested relations (like payment audit trail, refunds, voucher data)
      * are also cleaned up.
      */
+    public function delete()
+    {
+        if (!$this->exists) return null;
+        return \Illuminate\Support\Facades\DB::transaction(function () {
+            \Illuminate\Support\Facades\DB::table('leads')->where('id', $this->id)->lockForUpdate()->first();
+            return parent::delete();
+        });
+    }
+
     protected static function boot()
     {
         parent::boot();
 
         static::deleting(function ($lead) {
+            app(\App\Services\FinancialDeletionProtection::class)->assertLeadMayBeDeleted((string) $lead->id);
             Log::info('Lead deleting started', ['lead_id' => $lead->id]);
 
             // Delete followups -> which may have payment audit trail and refunds

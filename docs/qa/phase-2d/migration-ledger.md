@@ -1,0 +1,20 @@
+# Migration ledger and compatibility
+
+**Production ledger and schema are NOT VERIFIED.** The following are findings from the candidate files. A migration filename in the checkout does not establish that it is pending on the live database. [Read-only ledger and catalog probes](readonly-evidence.md#database-and-ledger)
+
+| Candidate migration | Local behavior and staging gate |
+|---|---|
+| `2026_11_19_125102_add_channel_to_whatsapp_conversations` | Adds `channel` defaulting to `sales`. Replaces contact-only uniqueness with `(contact_id, channel)` and adds a channel index. Confirm the old named index/constraint exists before applying. Rehearse legacy Sales contact lookup with both Sales and Operations rows present. A previous image using contact-only lookups can cross channels once both rows exist. Its `down()` refuses Operations history. |
+| `2026_11_21_120000_create_customer_payment_reversals` | Adds reversals, plus PostgreSQL functions, checks and triggers affecting existing financial rows and related writers. Verify target table and column shapes, trigger definitions, migration-role DDL privileges, lock ordering, and timeouts. Old write paths can fail or interpret reversed payments incorrectly. Exercise the previous image with realistic reversal data through an isolated copy. The migration refuses down once reversal history exists. |
+| `2026_11_21_143358_create_invoice_versions_table` | Adds version rows with invoice/version uniqueness and an invoice FK that restricts deletion. Verify existing FK types and file hashing, plus behavior of an older application against saved versions and protected invoice rows. The migration refuses down once version records exist. |
+| `2026_11_23_020000_create_operations_whatsapp_reply_attempts` | Adds a persistent request-ID reservation and result table. Check replay and duplicate-send protection across retries with an outbound stub. The migration refuses down once attempts exist. Verify any previous image's reply behavior before allowing that path during recovery. |
+| Edited historical migrations dated `2025_06_24_123012` and `2025_09_08_182000` | The local files add PostgreSQL-specific DDL for vendor status type/default and nullable passenger names. Already-applied Laravel migrations are not normally reapplied when the file changes. Confirm live column types, defaults and nullability. If missing or drifted, require a separate owner-approved recovery plan and staging test. |
+
+## Ledger comparison and acceptance
+
+1. Export the complete migration names and batches under a bounded read-only database transaction. Hash and retain the export with the deployed digest. Supplement the ledger with actual column, constraint, index and trigger definitions.
+2. From the exact candidate image, list all migration basenames and record the image digest and file hashes. Compare candidate-only names, ledger entries absent from the candidate, duplicate ledger names and unknown batches. Record the exact ordered allowlist of migrations expected at release. Unknown ledger rows, unsupported schema drift or unexpected pending migrations stop the release.
+3. On isolated staging, restore the production-like starting ledger and schema. Review `migrate:status`, run `migrate --pretend` for review, then apply the reviewed set once under a measured timeout. Pretend output is supplementary because schema checks and raw SQL may behave differently in a real run. Verify exact postmigration ledger and schema, and repeat status checking to establish that nothing further is pending.
+4. Boot both the candidate and previous immutable images against copies of the migrated schema before and after synthetic history. Record role and workflow compatibility, including where the previous image must be blocked. Treat each completed migration/batch as durable until catalog and ledger inspection establish otherwise after an interruption. Keep forward recovery or a separately approved restore available.
+
+No migration command was run against production in Phase 2D. [Local migration directory](../../../database/migrations) · [Staging matrix](staging-rehearsal.md#schema-and-application-acceptance)

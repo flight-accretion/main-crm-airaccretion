@@ -10,53 +10,78 @@ use Illuminate\Support\Str;
 
 class LeadAssignmentFollowupService
 {
-    public function syncForAssignment(
-        Lead $lead,
-        User $salesperson,
-        ?Carbon $assignedAt = null
-    ): LeadFollowup {
-        $assignedAt = $assignedAt ?: now();
+   
+public function syncForAssignment(
+    Lead $lead,
+    User $salesperson,
+    ?Carbon $assignedAt = null
+): LeadFollowup {
+    $assignedAt = $assignedAt ?: now();
 
-        $followup = $lead
-            ->leadFollowups()
-            ->whereNotIn(
-                'status',
-                [
-                    LeadFollowup::STATUS_CANCELLED,
-                    LeadFollowup::STATUS_CONFIRMED,
-                    LeadFollowup::STATUS_REJECTED,
-                ]
-            )
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->first();
+    $resolver = app(LeadStatusTransitionService::class);
 
-        if ($followup) {
-            $useAssignmentTime = $this->shouldUseAssignmentTime(
-                $followup,
-                $assignedAt
+    $businessStatus = $resolver->displayedBusinessStatus($lead);
+
+    $latest = $lead->leadFollowups()
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->first();
+
+    // A protected business status must never become Active
+    // merely because ownership changed.
+    $eligibleForActivation = !$resolver->hasApprovedPayment($lead)
+        && (
+            $businessStatus === null
+            || $businessStatus === LeadFollowup::STATUS_INITIATED
+            || $businessStatus === LeadFollowup::STATUS_ACTIVE
+        );
+
+    if (!$eligibleForActivation) {
+        if (!$latest) {
+            throw new \LogicException(
+                'Protected lead has no follow-up history.'
             );
-
-            $followup->followed_by = $salesperson->id;
-
-            if ($useAssignmentTime) {
-                $followup->next_followup_date = $assignedAt;
-            }
-
-            $followup->save();
-
-            return $followup;
         }
 
-        return LeadFollowup::create([
-            'id' => (string) Str::uuid(),
-            'lead_id' => $lead->id,
-            'next_followup_date' => $assignedAt,
-            'followup_note' => 'Lead assigned to ' . $salesperson->name . '.',
-            'followed_by' => $salesperson->id,
-            'status' => LeadFollowup::STATUS_ACTIVE,
-        ]);
+        return $latest;
     }
+
+    // An already Active lead must not get duplicate
+    // activation rows during reassignment.
+    if (
+        $businessStatus === LeadFollowup::STATUS_ACTIVE
+        && $latest
+    ) {
+        if (
+            (int) $latest->status
+            === LeadFollowup::STATUS_ACTIVE
+        ) {
+            if ($this->shouldUseAssignmentTime($latest, $assignedAt)) {
+                $latest->next_followup_date = $assignedAt;
+            }
+            if (empty($latest->followed_by)) {
+                $latest->followed_by = $salesperson->id;
+            }
+            if ($latest->isDirty()) {
+                $latest->save();
+            }
+        }
+
+        return $latest;
+    }
+
+    // Preserve the original Initiated source note.
+    // Add a separate Active activity for assignment.
+    return LeadFollowup::create([
+        'id' => (string) Str::uuid(),
+        'lead_id' => $lead->id,
+        'next_followup_date' => $assignedAt,
+        'followup_note' =>
+            'Lead assigned to ' . $salesperson->name . '.',
+        'followed_by' => $salesperson->id,
+        'status' => LeadFollowup::STATUS_ACTIVE,
+    ]);
+}
 
     private function shouldUseAssignmentTime(
         LeadFollowup $followup,

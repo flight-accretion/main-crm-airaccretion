@@ -237,6 +237,21 @@ class LeadStatusPreservationTest extends KpiFeatureTestCase
         $this->assertStringNotContainsString('value="keep" selected', $html);
     }
 
+    public function test_paid_sales_form_hides_disallowed_statuses_even_if_supplied(): void
+    {
+        [, $lead] = $this->fixture(UserType::SALES_EXECUTIVE);
+        $this->request([]);
+        $html = view('admin.pages.follow-ups.partials.status-select', [
+            'followups' => $lead->leadFollowups()->get(),
+            'allowedStatusOptions' => [1, 2, 4, 10, 11],
+            'isSalesUser' => true,
+            'hasApprovedPayment' => true,
+        ])->render();
+
+        $this->assertDoesNotMatchRegularExpression('/<option\s+value="[12]"/', $html);
+        $this->assertMatchesRegularExpression('/<option\s+value="10"/', $html);
+    }
+
     public function test_operations_case_status_does_not_replace_lead_status(): void
     {
         [$actor, $lead] = $this->fixture(UserType::OPERATIONS_EXECUTIVE);

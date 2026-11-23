@@ -382,7 +382,11 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
             if ($vp->vendor) $vendorNames[] = $vp->vendor->name;
         }
 
-        $financial = $profitLossService->forFollowup($latest);
+        // Booking price from the latest valid pricing snapshot, as in
+        // ProfitLossSummaryService::forPeriod.
+        $financial = $profitLossService->forFollowup(
+            LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
+        );
         $clientReceivedAmount = $financial['cash_received'];
         $totalVendorAmount = $financial['vendor_cost'];
         $vendorNames = $financial['vendor_names'];

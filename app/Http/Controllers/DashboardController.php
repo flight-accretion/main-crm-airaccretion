@@ -27,7 +27,7 @@ class DashboardController extends Controller
 
     private function resolveRepresentativeIds(User $currentUser, ?string $userId = null)
     {
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
 
         if ($userId) {
             $targetUser = User::with('userType')->find($userId);
@@ -133,99 +133,18 @@ class DashboardController extends Controller
      */
     public function calculateAchievedAmountForRepIds(array $repIds, int $year, int $month, ?Carbon $paidDate = null): float
     {
-        $repIds = array_values(array_filter(array_unique($repIds)));
-        if (empty($repIds)) {
-            return 0.0;
-        }
-
-        $paidFollowupQuery = PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->whereYear('paid_date', $year)
-            ->whereMonth('paid_date', $month);
+        // Authoritative sales-target achievement: first-approved-payment
+        // cohort (reversals keep the original month), final amount after
+        // customer discounts, no internal fees, cancellation settlements.
+        $achievement = app(\App\Services\Sales\SalesAchievementService::class);
 
         if ($paidDate) {
-            $paidFollowupQuery->whereDate('paid_date', $paidDate->toDateString());
+            $day = $paidDate->copy()->startOfDay();
+
+            return $achievement->amountForPeriod($day, $day->copy()->endOfDay(), $repIds);
         }
 
-        $paidFollowupIds = $paidFollowupQuery->pluck('lead_followup_id')->unique();
-        if ($paidFollowupIds->isEmpty()) {
-            return 0.0;
-        }
-
-        $candidateLeadIds = LeadFollowup::whereIn('id', $paidFollowupIds)
-            ->whereHas('enquiry', function ($query) use ($repIds) {
-                $query->whereIn('representative_user_id', $repIds);
-            })
-            ->pluck('lead_id')
-            ->unique();
-
-        if ($candidateLeadIds->isEmpty()) {
-            return 0.0;
-        }
-
-        $allFollowupIdsByLead = LeadFollowup::whereIn('lead_id', $candidateLeadIds)
-            ->get(['id', 'lead_id'])
-            ->groupBy('lead_id')
-            ->map(fn($group) => $group->pluck('id'));
-
-        $allFollowupIdsFlat = $allFollowupIdsByLead->flatten()->unique();
-        if ($allFollowupIdsFlat->isEmpty()) {
-            return 0.0;
-        }
-
-        $firstPaymentPerLead = PaymentAuditTrail::whereIn('lead_followup_id', $allFollowupIdsFlat)
-            ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->orderBy('paid_date')
-            ->get()
-            ->groupBy(function ($payment) use ($allFollowupIdsByLead) {
-                foreach ($allFollowupIdsByLead as $leadId => $followupIds) {
-                    if ($followupIds->contains($payment->lead_followup_id)) {
-                        return $leadId;
-                    }
-                }
-                return null;
-            })
-            ->map(fn($payments) => $payments->sortBy('paid_date')->first());
-
-        $paidLeadIds = $firstPaymentPerLead->filter(function ($firstPayment) use ($year, $month, $paidDate) {
-            if (!$firstPayment || empty($firstPayment->paid_date)) {
-                return false;
-            }
-
-            $date = Carbon::parse($firstPayment->paid_date);
-            if ($paidDate) {
-                return $date->isSameDay($paidDate);
-            }
-
-            return (int) $date->year === $year && (int) $date->month === $month;
-        })->keys();
-
-        if ($paidLeadIds->isEmpty()) {
-            return 0.0;
-        }
-
-        $allFollowups = LeadFollowup::whereIn('lead_id', $paidLeadIds)
-            ->whereHas('enquiry', function ($query) use ($repIds) {
-                $query->whereIn('representative_user_id', $repIds);
-            })
-            ->get();
-
-        $refundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIdsFlat)
-            ->whereIn('status', [1, 2])->select('lead_followup_id')
-            ->selectRaw('SUM(refund_amount) AS total_refund')
-            ->groupBy('lead_followup_id')->pluck('total_refund', 'lead_followup_id');
-
-        return (float) $allFollowups->groupBy('lead_id')->map(function ($group) {
-            $qualifying = $group->filter(function ($followup) {
-                return in_array((int) $followup->status, LeadFollowup::salesAmountStatuses(), true);
-            });
-
-            return $qualifying->sortByDesc('created_at')->first();
-        })->filter()->sum(function ($followup) use ($allFollowupIdsByLead, $refundsByFollowup) {
-            $refund = $allFollowupIdsByLead->get($followup->lead_id, collect())
-                ->sum(fn ($id) => (float) $refundsByFollowup->get($id, 0));
-
-            return SalesAmountCalculator::salesAmountForFollowup($followup, (float) $refund);
-        });
+        return $achievement->amountForUsers($repIds, $year, $month);
     }
 
   /**
@@ -631,7 +550,7 @@ class DashboardController extends Controller
 
     private function managerDashboardScope(Request $request, User $viewer): ?array
     {
-        if (!in_array($viewer->userType?->user_type, [
+        if (!in_array($viewer->authorizationRole(), [
             UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER,
         ], true)) {
             return null;
@@ -666,7 +585,7 @@ class DashboardController extends Controller
     {
 
         $currentUser = auth()->user();
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
         $managerDashboardScope = $this->managerDashboardScope($request, $currentUser);
         $targetPeriod = $this->resolveTargetPeriod($request);
         $todayClosed = $this->resolveTodayClosed($request);
@@ -1012,7 +931,7 @@ class DashboardController extends Controller
             $salesPresenceRows = $salesPresenceRows
                 ->whereIn('user_id', $managerDashboardScope['ids'])->values();
         }
-        $canViewAllSalesPresence = ($currentUser->userType->user_type ?? null) === UserType::SUPER_ADMIN;
+        $canViewAllSalesPresence = ($currentUser->authorizationRole() ?? null) === UserType::SUPER_ADMIN;
 
         $dailyUpdate = null;
         $managerUpdates = collect();
@@ -1100,7 +1019,7 @@ class DashboardController extends Controller
     public function getProductSummaryData(Request $request)
     {
         $currentUser = auth()->user();
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
 
         $userId = $request->get('user_id');
 
@@ -1443,7 +1362,7 @@ class DashboardController extends Controller
     public function getTodayFollowUpsData(Request $request)
     {
         $currentUser = auth()->user();
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
         $userId = $request->get('user_id');
 
         // Resolve representative ids to include based on role and optional user_id
@@ -1794,7 +1713,7 @@ class DashboardController extends Controller
     public function getTargetProgressData(Request $request)
     {
         $currentUser = auth()->user();
-        $userType = $currentUser->userType->user_type;
+        $userType = $currentUser->authorizationRole();
 
         $userId = $request->get('user_id');
         $targetPeriod = $this->resolveTargetPeriod($request);

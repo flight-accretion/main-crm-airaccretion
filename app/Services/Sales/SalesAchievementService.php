@@ -6,7 +6,27 @@ use App\Models\LeadFollowup;
 use App\Models\LeadRefund;
 use App\Services\SalesAmountCalculator;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
+/**
+ * Authoritative SALES-TARGET achievement (owner-confirmed policy, Wave 4):
+ *
+ * - Cohort: month of the first approved positive customer payment
+ *   (SalesBookingCohortService). Later installments never add sales.
+ * - Value: the existing fee-deducted sales amount
+ *   (SalesAmountCalculator::salesAmountForFollowup), the same basis as the
+ *   incentive ledger. Fee rates and deduction rules are unchanged.
+ * - Approved customer refunds reduce the value; an assessed cancellation
+ *   settlement replaces it with the fee-adjusted final cancellation charge
+ *   (no double subtraction of the refund from that already-net charge).
+ * - A cancelled booking without an assessed settlement keeps its value and
+ *   is flagged pending_review; no charge is fabricated.
+ *
+ * Incentive eligibility/payout (TargetIncentiveService) is intentionally
+ * separate and unchanged. Booking Profit (ProfitLossSummaryService) never
+ * applies this fee deduction.
+ */
 class SalesAchievementService
 {
     public function __construct(
@@ -14,185 +34,102 @@ class SalesAchievementService
     ) {
     }
 
+    public function amountForUsers(array $representativeIds, int $year, int $month): float
+    {
+        $from = Carbon::create($year, $month, 1)->startOfMonth();
 
-    public function amountForUsers(
-        array $representativeIds,
-        int $year,
-        int $month
-    ): float {
-        $representativeIds =
-            array_values(
-                array_unique(
-                    array_filter(
-                        array_map(
-                            'strval',
-                            $representativeIds
-                        )
-                    )
-                )
-            );
+        return $this->amountForPeriod($from, $from->copy()->endOfMonth(), $representativeIds);
+    }
 
-        if (
-            empty(
-                $representativeIds
-            )
-        ) {
-            return 0.0;
+    public function amountForPeriod(Carbon $from, Carbon $to, array $representativeIds): float
+    {
+        return round((float) $this->breakdownForPeriod($from, $to, $representativeIds)->sum('amount'), 2);
+    }
+
+    /**
+     * Per-booking achievement rows: lead_id, amount, basis, pending_review.
+     */
+    public function breakdownForPeriod(Carbon $from, Carbon $to, array $representativeIds): Collection
+    {
+        $representativeIds = array_values(array_unique(array_filter(array_map('strval', $representativeIds))));
+
+        if (empty($representativeIds)) {
+            return collect();
         }
 
-        $from =
-            Carbon::create(
-                $year,
-                $month,
-                1
-            )
-            ->startOfMonth();
+        $leadIds = $this->cohort->leadIdsForPeriod($from, $to, $representativeIds);
 
-        $to =
-            $from
-                ->copy()
-                ->endOfMonth();
-
-        $leadIds =
-            $this
-                ->cohort
-                ->leadIdsForPeriod(
-                    $from,
-                    $to,
-                    $representativeIds
-                );
-
-        if (
-            $leadIds
-                ->isEmpty()
-        ) {
-            return 0.0;
+        if ($leadIds->isEmpty()) {
+            return collect();
         }
 
-        $allFollowups =
-            LeadFollowup::query()
-                ->whereIn(
-                    'lead_id',
-                    $leadIds
-                )
-                ->whereHas(
-                    'enquiry',
-                    function ($query) use (
-                        $representativeIds
-                    ) {
-                        $query->whereIn(
-                            'representative_user_id',
-                            $representativeIds
-                        );
-                    }
-                )
-                ->get();
+        $allFollowups = LeadFollowup::query()
+            ->whereIn('lead_id', $leadIds)
+            ->whereHas('enquiry', function ($query) use ($representativeIds) {
+                $query->whereIn('representative_user_id', $representativeIds);
+            })
+            ->get();
 
-        if (
-            $allFollowups
-                ->isEmpty()
-        ) {
-            return 0.0;
+        return $this->breakdownForFollowups($allFollowups);
+    }
+
+    /**
+     * @param Collection $allFollowups every follow-up of the cohort bookings
+     */
+    public function breakdownForFollowups(Collection $allFollowups): Collection
+    {
+        if ($allFollowups->isEmpty()) {
+            return collect();
         }
 
-        $followupIdsByLead =
-            $allFollowups
-                ->groupBy(
-                    'lead_id'
-                )
-                ->map(
-                    fn ($rows) =>
-                        $rows->pluck(
-                            'id'
-                        )
-                );
+        $leadIds = $allFollowups->pluck('lead_id')->unique()->values();
+        $followupIdsByLead = $allFollowups->groupBy('lead_id')->map(fn ($rows) => $rows->pluck('id'));
 
-        $allFollowupIds =
-            $followupIdsByLead
-                ->flatten()
-                ->unique();
+        $refundsByFollowup = LeadRefund::query()
+            ->whereIn('lead_followup_id', $followupIdsByLead->flatten()->unique())
+            ->whereIn('status', [1, 2])
+            ->select('lead_followup_id')
+            ->selectRaw('SUM(refund_amount) AS total_refund')
+            ->groupBy('lead_followup_id')
+            ->pluck('total_refund', 'lead_followup_id');
 
-        $refundsByFollowup =
-            LeadRefund::query()
-                ->whereIn(
-                    'lead_followup_id',
-                    $allFollowupIds
-                )
-                ->whereIn(
-                    'status',
-                    [
-                        1,
-                        2,
-                    ]
-                )
-                ->select(
-                    'lead_followup_id'
-                )
-                ->selectRaw(
-                    'SUM(refund_amount) AS total_refund'
-                )
-                ->groupBy(
-                    'lead_followup_id'
-                )
-                ->pluck(
-                    'total_refund',
-                    'lead_followup_id'
-                );
+        $cancellationCharges = Schema::hasTable('customer_refund_settlements')
+            ? \App\Models\CustomerRefundSettlement::query()
+                ->whereIn('lead_id', $leadIds)
+                ->pluck('cancellation_amount', 'lead_id')
+            : collect();
 
-        return (float)
-            $allFollowups
-                ->groupBy(
-                    'lead_id'
-                )
-                ->map(
-                    function (
-                        $group
-                    ) {
-                        return $group
-                            ->filter(
-                                fn ($followup) =>
-                                    in_array(
-                                        (int) $followup->status,
-                                        LeadFollowup::salesAmountStatuses(),
-                                        true
-                                    )
-                            )
-                            ->sortByDesc(
-                                'created_at'
-                            )
-                            ->first();
-                    }
-                )
-                ->filter()
-                ->sum(
-                    function (
-                        $followup
-                    ) use (
-                        $followupIdsByLead,
-                        $refundsByFollowup
-                    ) {
-                        $refund =
-                            $followupIdsByLead
-                                ->get(
-                                    $followup->lead_id,
-                                    collect()
-                                )
-                                ->sum(
-                                    fn ($id) =>
-                                        (float)
-                                        $refundsByFollowup
-                                            ->get(
-                                                $id,
-                                                0
-                                            )
-                                );
+        $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds);
 
-                        return SalesAmountCalculator
-                            ::salesAmountForFollowup(
-                                $followup,
-                                (float) $refund
-                            );
-                    }
-                );
+        return $allFollowups->groupBy('lead_id')->map(function ($group, $leadId) use (
+            $pricingSnapshots, $followupIdsByLead, $refundsByFollowup, $cancellationCharges
+        ) {
+            $ordered = $group->sortBy([['created_at', 'desc'], ['id', 'desc']]);
+            $qualifying = $ordered->filter(fn ($followup) => in_array(
+                (int) $followup->status, LeadFollowup::salesAmountStatuses(), true
+            ));
+
+            // Preserve existing eligibility; resolve pricing separately.
+            if ($qualifying->isEmpty()) {
+                return null;
+            }
+
+            $pricing = $pricingSnapshots->get($leadId) ?? $qualifying->first();
+            $refund = $followupIdsByLead->get($leadId, collect())
+                ->sum(fn ($id) => (float) $refundsByFollowup->get($id, 0));
+            $charge = $cancellationCharges->get($leadId);
+            $isCancelled = (int) $ordered->first()->status === LeadFollowup::STATUS_CANCELLED;
+
+            return [
+                'lead_id' => (string) $leadId,
+                'amount' => SalesAmountCalculator::targetAchievementAmount(
+                    $pricing,
+                    (float) $refund,
+                    $charge === null ? null : (float) $charge
+                ),
+                'basis' => $charge !== null ? 'cancellation_settlement' : 'booking',
+                'pending_review' => $isCancelled && $charge === null,
+            ];
+        })->filter()->values();
     }
 }

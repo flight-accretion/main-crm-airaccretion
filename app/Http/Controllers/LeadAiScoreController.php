@@ -408,9 +408,7 @@ class LeadAiScoreController extends Controller
     private function ensureSuperAdmin(): void
     {
         $role =
-            optional(
-                auth()->user()->userType
-            )->user_type;
+            auth()->user()?->authorizationRole();
 
         abort_unless(
             $role ===

@@ -296,6 +296,7 @@
                                         </td>
                                         <td>
                                             <div class="ms-actions">
+                                                @if(app(\App\Services\Auth\UserManagementAuthorizationService::class)->canManageUser(auth()->user(), $user))
                                                 <a aria-label="anchor" href="javascript:void(0);"
                                                     class="ms-icon-btn view-staff-btn"
                                                     data-id="{{ $user->id }}"
@@ -323,6 +324,7 @@
                                                     title="{{ $user->status ? 'Deactivate' : 'Activate' }}">
                                                     <i class="{{ $user->status ? 'ri-lock-line' : 'ri-check-line' }}"></i>
                                                 </a>
+                                                @endif
                                             </div>
                                         </td>
                                     </tr>

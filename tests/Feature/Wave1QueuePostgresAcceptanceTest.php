@@ -351,7 +351,7 @@ class Wave1QueuePostgresAcceptanceTest extends TestCase
             'vendor_page_count' => $vendorPage->viewData('vendorRefunds')->lastPage()];
     }
 
-    public function test_role_routes_and_approval_permissions_remain_unchanged(): void
+    public function test_role_routes_and_approval_permissions_include_owner_at_super_admin_tier(): void
     {
         $followup = LeadFollowup::where('status', 2)->firstOrFail()->replicate();
         $followup->forceFill(['id' => (string) Str::uuid(), 'lead_id' => $this->lead()->id])->saveQuietly();
@@ -373,7 +373,7 @@ class Wave1QueuePostgresAcceptanceTest extends TestCase
                 $this->get($route)->assertStatus($allowed ? 200 : 403);
                 $matrix[$role][$route] = $allowed ? 200 : 403;
             }
-            $canDecide = in_array($role, array_merge([UserType::SUPER_ADMIN], UserType::OPERATIONS_ROLES, UserType::ACCOUNTS_ROLES), true);
+            $canDecide = in_array($role, array_merge([UserType::SUPER_ADMIN, UserType::OWNER], UserType::OPERATIONS_ROLES, UserType::ACCOUNTS_ROLES), true);
             $before = $refund->fresh()->getAttributes();
             $this->postJson('/admin/refunds/'.$refund->id.'/approval', ['decision' => 'approve'])
                 ->assertStatus($canDecide ? 200 : 403);

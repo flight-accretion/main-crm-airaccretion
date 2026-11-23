@@ -231,6 +231,15 @@ class LeadFollowup extends Model
         return $this->hasMany(\App\Models\LeadRefund::class, 'lead_followup_id');
     }
 
+    public function delete()
+    {
+        if (!$this->exists) return null;
+        return \Illuminate\Support\Facades\DB::transaction(function () {
+            \Illuminate\Support\Facades\DB::table('leads')->where('id', $this->lead_id)->lockForUpdate()->first();
+            return parent::delete();
+        });
+    }
+
     protected static function boot()
     {
         parent::boot();
@@ -256,6 +265,7 @@ static::saving(function (LeadFollowup $followup) {
 });
 
         static::deleting(function ($followup) {
+            app(\App\Services\FinancialDeletionProtection::class)->assertLeadMayBeDeleted((string) $followup->lead_id);
             try {
                 // Delete child followups first to avoid orphan children
                 try {
@@ -360,6 +370,30 @@ public static function latestPricingSnapshot(
         ->orderByDesc('created_at')
         ->orderByDesc('id')
         ->first();
+}
+
+public static function latestPricingSnapshotsForLeads($leadIds)
+{
+    $ids = collect($leadIds)->filter()->unique()->values();
+
+    if ($ids->isEmpty()) {
+        return collect();
+    }
+
+    return static::query()
+        ->whereIn('lead_id', $ids)
+        ->whereNotNull('total_amount')
+        ->where('total_amount', '>=', 0)
+        ->where('status', '!=', self::STATUS_REJECTED)
+        ->where(function ($query) {
+            $query->whereNotNull('pricing_revision')
+                ->orWhere('total_amount', '>', 0);
+        })
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->get()
+        ->unique('lead_id')
+        ->keyBy('lead_id');
 }
 
 public function getServiceDetailsArrayAttribute()

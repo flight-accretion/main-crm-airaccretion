@@ -240,13 +240,23 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
         $filterMonth = !empty($this->filters['month']) ? $this->filters['month'] : null;
         $filterYear = !empty($this->filters['year']) ? $this->filters['year'] : null;
 
+            $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
+                $leadIds
+            );
+
         // Process sales data
-        $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments) {
+        $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
             $latest = $group->sortByDesc('created_at')->first();
+
+            $pricingFollowup = $pricingSnapshots->get($latest->lead_id)
+                ?? $latest;
+
             $client = $latest->enquiry->client ?? null;
             $ride = $latest->enquiry->rideSegments->first() ?? null;
-            // $totalAmount = (float) $latest->total_amount;
-            $totalAmount = SalesAmountCalculator::grossTotalForFollowup($latest);
+
+            $totalAmount = SalesAmountCalculator::grossTotalForFollowup(
+                $pricingFollowup
+            );
 
             // Get ALL followup IDs for this lead (not just current group)
             // This is important because payment might be in an earlier followup
@@ -265,7 +275,10 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
                 ->sum('refund_amount');
 
             // Sales Amount = Total Amount minus service fees and processed refunds.
-            $salesAmount = SalesAmountCalculator::salesAmountForFollowup($latest, (float) $refundAmount);
+            $salesAmount = SalesAmountCalculator::salesAmountForFollowup(
+            $pricingFollowup,
+            (float) $refundAmount
+           );
 
             // Get approved payments scoped to the filtered month/year
             // so paid_date shown matches the selected filter period

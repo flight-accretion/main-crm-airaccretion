@@ -14,7 +14,7 @@ class AccountsHomeService
         $nextMonth = $month->copy()->addMonth();
         $pendingReceipts = LeadFollowup::where('received_amount', '>', 0)
             ->whereIn('status', [LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED])
-            ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
+            ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
         $customer = LeadRefund::where('status', 1);
         $pending = [
             'payments' => (clone $pendingReceipts)->distinct()->count('lead_id'),
@@ -53,7 +53,7 @@ class AccountsHomeService
         $exceptions = DB::table('lead_followups as f')->select('f.lead_id')
             ->selectRaw('SUM(COALESCE(f.received_amount, 0)) as submitted')
             ->selectRaw('(select amount.total_amount from lead_followups as amount where amount.lead_id = f.lead_id and amount.total_amount > 0 order by amount.created_at desc, amount.id desc limit 1) as total')
-            ->selectRaw('(select SUM(a.paid_amount) from payment_audit_trail as a join lead_followups as paid_followup on paid_followup.id = a.lead_followup_id where paid_followup.lead_id = f.lead_id and a.payment_status = 1) as approved')
+            ->selectRaw('(select SUM(a.paid_amount) from payment_audit_trail as a join lead_followups as paid_followup on paid_followup.id = a.lead_followup_id where paid_followup.lead_id = f.lead_id and a.payment_status = 1 AND '.app(\App\Services\EffectiveCustomerPayments::class)->predicate('a').') as approved')
             ->groupBy('f.lead_id')->get()->filter(fn ($row) => (float) $row->total > 0 && ((float) $row->approved > 0 ? (float) $row->approved : (float) $row->submitted) > (float) $row->total);
         $pending['exceptional'] = $exceptions->count();
         $pending['exceptional_amount'] = $exceptions->sum(fn ($row) => ((float) $row->approved > 0 ? (float) $row->approved : (float) $row->submitted) - (float) $row->total);
@@ -83,7 +83,7 @@ class AccountsHomeService
             ->selectRaw('DATE(paid_date) as day, SUM(paid_amount) as amount')->groupByRaw('DATE(paid_date)')->pluck('amount', 'day');
         $chart = [];
         for ($day = $chartStart->copy(); $day->lte($chartEnd); $day->addDay()) {
-            $chart[] = ['date' => $day->toDateString(), 'label' => $day->format('j'), 'amount' => (float) ($daily[$day->toDateString()] ?? 0)];
+            $chart[] = ['date' => $day->toDateString(), 'label' => $day->format('j'), 'amount' => app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($day, $day->copy()->addDay())];
         }
         return compact('month', 'pending', 'invoices', 'approval', 'money', 'previous', 'chart', 'chartStart', 'chartEnd');
     }
@@ -91,8 +91,7 @@ class AccountsHomeService
     public function cashForMonth(Carbon $month): array
     {
         $next = $month->copy()->addMonth();
-        $collected = (float) PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->where('paid_date', '>=', $month)->where('paid_date', '<', $next)->sum('paid_amount');
+        $collected = app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($month, $next);
         $payments = VendorPayment::where('status', 1)->where('paid_date', '>=', $month->toDateString())->where('paid_date', '<', $next->toDateString());
         $vendorPaid = (float) (clone $payments)->sum('paid_amount');
         $customerRefunded = (float) LeadRefund::where('status', 2)->where('refund_date', '>=', $month)->where('refund_date', '<', $next)->sum('refund_amount');

@@ -23,6 +23,36 @@ class LeadVendorPayment extends Model
         'payment_status'
     ];
 
+    public static function duplicateParentVendorIds(string $voucherId): \Illuminate\Support\Collection
+    {
+        return static::where('voucher_id', $voucherId)
+            ->groupBy('vendor_id')
+            ->havingRaw('count(*) > 1')
+            ->pluck('vendor_id');
+    }
+
+    // Call inside a transaction, after locking the lead used by voucher saves.
+    public function lockForFinancialWrite(): self
+    {
+        if (!$this->voucher_id) {
+            return static::query()->lockForUpdate()->findOrFail($this->id);
+        }
+
+        $parents = static::where('voucher_id', $this->voucher_id);
+        $parents
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get(['id']);
+
+        return $parents->findOrFail($this->id);
+    }
+
+    public function hasDuplicateParentVendor(): bool
+    {
+        return $this->voucher_id
+            && static::duplicateParentVendorIds($this->voucher_id)->containsStrict($this->vendor_id);
+    }
+
     /**
      * Relationships
      */

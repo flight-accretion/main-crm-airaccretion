@@ -530,6 +530,22 @@
                                                     @enderror
                                                 </td>
                                                 <td>
+                                                    <div class="voucher-original-price-wrap" hidden>
+                                                        <label class="text-xs font-medium">
+                                                            Original Amount *
+                                                        </label>
+
+                                                        <input
+                                                            type="number"
+                                                            name="services[{{ $index }}][original_amount]"
+                                                            value="{{ old('services.' . $index . '.original_amount', '') }}"
+                                                            class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                                                            min="0"
+                                                            step="0.01"
+                                                            placeholder="Original Amount"
+                                                            disabled
+                                                        >
+                                                    </div>
                                                     <input type="number" name="services[{{ $index }}][amount]"
                                                         value="{{ $serviceAmount }}"
                                                         class="ti-form-input rounded-sm form-control-sm service-amount @error('services.' . $index . '.amount') border-red-500 @enderror"
@@ -598,6 +614,19 @@
                                                     @enderror
                                                 </td>
                                                 <td>
+                                                    <div class="voucher-original-price-wrap" hidden>
+                                                        <label class="text-xs font-medium">Original Amount *</label>
+                                                        <input
+                                                            type="number"
+                                                            name="services[{{ $index }}][original_amount]"
+                                                            value="{{ old('services.' . $index . '.original_amount', $service->voucher_original_amount ?? '') }}"
+                                                            class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                                                            min="0"
+                                                            step="0.01"
+                                                            placeholder="Original Amount"
+                                                            disabled
+                                                        >
+                                                    </div>
                                                     <input type="number" name="services[{{ $index }}][amount]"
                                                         value="{{ old('services.' . $index . '.amount', $service->amount ?? $service->service_amount) }}"
                                                         class="ti-form-input rounded-sm form-control-sm service-amount @error('services.' . $index . '.amount') border-red-500 @enderror"
@@ -723,6 +752,22 @@
                                                     @enderror
                                                 </td>
                                                 <td>
+                                                    <div class="voucher-original-price-wrap" hidden>
+                                                    <label class="text-xs font-medium">
+                                                        Original Amount *
+                                                    </label>
+
+                                                    <input
+                                                        type="number"
+                                                        name="extra_services[{{ $index }}][original_amount]"
+                                                        value="{{ old('extra_services.' . $index . '.original_amount', '') }}"
+                                                        class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                                                        min="0"
+                                                        step="0.01"
+                                                        placeholder="Original Amount"
+                                                        disabled
+                                                    >
+                                                </div>
                                                     <input type="number"
                                                         name="extra_services[{{ $index }}][amount]"
                                                         value="{{ $serviceAmount }}"
@@ -793,6 +838,19 @@
                                                     @enderror
                                                 </td>
                                                 <td>
+                                                    <div class="voucher-original-price-wrap" hidden>
+                                                    <label class="text-xs font-medium">Original Amount *</label>
+                                                    <input
+                                                        type="number"
+                                                        name="extra_services[{{ $index }}][original_amount]"
+                                                        value="{{ old('extra_services.' . $index . '.original_amount', $extraService->voucher_original_amount ?? '') }}"
+                                                        class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                                                        min="0"
+                                                        step="0.01"
+                                                        placeholder="Original Amount"
+                                                        disabled
+                                                    >
+                                                </div>
                                                     <input type="number"
                                                         name="extra_services[{{ $index }}][amount]"
                                                         value="{{ old('extra_services.' . $index . '.amount', $extraService->amount ?? $extraService->extra_service_amount) }}"
@@ -4603,6 +4661,64 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                 });
             }
+            document.getElementById('voucher-form').addEventListener(
+                'submit',
+                function(event) {
+                    const rows = this.querySelectorAll(
+                        '.service-vendor-item, .extra-service-vendor-item'
+                    );
+
+                    for (const row of rows) {
+                        const original = row.querySelector(
+                            '.voucher-original-price:not(:disabled)'
+                        );
+
+                        const final = row.querySelector(
+                            '.service-amount, .extra-service-amount'
+                        );
+
+                        if (!final) continue;
+
+                        const finalText = final.value.trim();
+                        const finalValue = Number(finalText);
+
+                        if (
+                            finalText === '' ||
+                            !Number.isFinite(finalValue) ||
+                            finalValue < 0
+                        ) {
+                            event.preventDefault();
+                            event.stopImmediatePropagation();
+                            alert('Enter a valid Final Amount.');
+                            final.focus();
+                            return;
+                        }
+
+                        if (original) {
+                            const originalText = original.value.trim();
+                            const originalValue = Number(originalText);
+
+                            if (
+                                originalText === '' ||
+                                !Number.isFinite(originalValue) ||
+                                originalValue < 0 ||
+                                finalValue > originalValue
+                            ) {
+                                event.preventDefault();
+                                event.stopImmediatePropagation();
+                                alert(
+                                    'Enter valid Original and Final Amounts. ' +
+                                    'Final cannot exceed Original.'
+                                );
+                                original.focus();
+                                return;
+                            }
+                        }
+                    }
+                },
+                true
+            );
+
             // Form validation before submission
             $('#voucher-form').on('submit', function(e) {
                 // Ensure passenger inputs present across all DataTable pages are included in the form submission.
@@ -5028,6 +5144,62 @@ document.addEventListener('DOMContentLoaded', function () {
                 $('input[name="contact_number"]').val(contactNumber);
             });
 
+
+function syncVoucherNullPricing(selectElement) {
+    const row = $(selectElement).closest('tr');
+    const selectedOption = $(selectElement).find(':selected');
+
+    const selectedId = String(selectedOption.val() || '');
+    const masterAmount = selectedOption.attr('data-amount');
+
+    const originalWrap = row.find('.voucher-original-price-wrap');
+    const originalInput = row.find('.voucher-original-price');
+
+    const finalInput = row.find(
+        '.service-amount, .extra-service-amount'
+    ).first();
+
+    const previousId = row.data('voucherPricingSelectedId');
+    const selectionChanged =
+        previousId !== undefined &&
+        String(previousId) !== selectedId;
+
+    const isMissingMaster =
+        selectedId !== '' &&
+        (masterAmount === undefined ||
+         masterAmount === null ||
+         String(masterAmount).trim() === '');
+
+    row.data('voucherPricingSelectedId', selectedId);
+
+    // Clear an old service's amounts when a different item is selected.
+    if (selectionChanged) {
+        originalInput.val('');
+        finalInput.val('');
+    }
+
+    originalWrap.prop('hidden', !isMissingMaster);
+    originalInput.prop('disabled', !isMissingMaster);
+    originalInput.prop('required', isMissingMaster);
+
+    if (isMissingMaster) {
+        // Never turn a NULL master price into numeric zero.
+        finalInput.attr('placeholder', 'Enter Final Amount');
+    } else if (selectedId !== '' && masterAmount !== undefined) {
+        // Preserve a saved amount on initial page load.
+        if (selectionChanged || finalInput.val() === '') {
+            finalInput.val(masterAmount);
+        }
+    }
+}
+
+        // Initialize already-rendered rows without changing saved customer amounts.
+        $(function () {
+            $('.service-select, .extra-service-select').each(function () {
+                syncVoucherNullPricing(this);
+            });
+        });
+
             // Service selection change handler
             $(document).on('change', '.service-select', function() {
                 const row = $(this).closest('tr');
@@ -5040,12 +5212,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 const serviceAmount = selectedOption.attr('data-amount') || '';
 
                 // Update service amount
-                if (serviceAmount) {
-                    serviceAmountInput.val(serviceAmount);
-                    // Only set vendor amount if the field is empty (preserve saved vendor_amount)
-                    if (!vendorAmountInput.val() || vendorAmountInput.val().toString().trim() === '') {
-                        vendorAmountInput.val(serviceAmount);
-                    }
+              // Handle NULL customer pricing without changing saved vendor amounts.
+                syncVoucherNullPricing(this);
+
+                if (
+                    serviceAmount !== '' &&
+                    String(vendorAmountInput.val() ?? '').trim() === ''
+                ) {
+                    vendorAmountInput.val(serviceAmount);
                 }
 
                 // Update vendor dropdown
@@ -5079,13 +5253,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 const serviceAmount = selectedOption.attr('data-amount') || '';
 
                 // Update service amount for extra service
-                if (serviceAmount) {
-                    serviceAmountInput.val(serviceAmount);
-                    // Only set extra vendor amount if the field is empty (preserve saved vendor_amount)
-                    if (!vendorAmountInput.val() || vendorAmountInput.val().toString().trim() === '') {
+                // Handle NULL extra-service customer pricing.
+                    syncVoucherNullPricing(this);
+
+                    if (
+                        serviceAmount !== '' &&
+                        String(vendorAmountInput.val() ?? '').trim() === ''
+                    ) {
                         vendorAmountInput.val(serviceAmount);
                     }
-                }
 
                 // Update vendor dropdown
                 const prevSelectedExtraVendor = vendorSelect.attr('data-selected-vendor') || vendorSelect
@@ -5205,8 +5381,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     </select>
                 </td>
                 <td>
-                    <input type="number" name="services[${serviceIndex}][amount]" 
-                           class="ti-form-input rounded-sm form-control-sm service-amount" step="0.01" required>
+                    <div class="voucher-original-price-wrap" hidden>
+                        <label class="text-xs font-medium">Original Amount *</label>
+                        <input type="number"
+                            name="services[${serviceIndex}][original_amount]"
+                            class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                            min="0" step="0.01" placeholder="Original Amount" disabled>
+                    </div>
+                    <input type="number" name="services[${serviceIndex}][amount]"
+                        class="ti-form-input rounded-sm form-control-sm service-amount"
+                        min="0" step="0.01" placeholder="Final Amount" required>
                 </td>
                 <td>
                     <select name="services[${serviceIndex}][vendor_id]" class="js-example-basic-single w-full form-control-sm vendor-select" required>
@@ -5262,8 +5446,31 @@ document.addEventListener('DOMContentLoaded', function () {
                     </select>
                 </td>
                 <td>
-                    <input type="number" name="extra_services[${extraServiceIndex}][amount]" 
-                           class="ti-form-input rounded-sm form-control-sm extra-service-amount" step="0.01" required>
+                    <div class="voucher-original-price-wrap" hidden>
+                        <label class="text-xs font-medium">
+                            Original Amount *
+                        </label>
+
+                        <input
+                            type="number"
+                            name="extra_services[${extraServiceIndex}][original_amount]"
+                            class="ti-form-input rounded-sm form-control-sm voucher-original-price"
+                            min="0"
+                            step="0.01"
+                            placeholder="Original Amount"
+                            disabled
+                        >
+                    </div>
+
+                    <input
+                        type="number"
+                        name="extra_services[${extraServiceIndex}][amount]"
+                        class="ti-form-input rounded-sm form-control-sm extra-service-amount"
+                        min="0"
+                        step="0.01"
+                        placeholder="Final Amount"
+                        required
+                    >
                 </td>
                 <td>
                     <select name="extra_services[${extraServiceIndex}][vendor_id]" class="js-example-basic-single w-full form-control-sm extra-vendor-select" required>

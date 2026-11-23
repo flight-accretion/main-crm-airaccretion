@@ -59,7 +59,8 @@ class EmailLeadFollowupService
             /*
              * Active
              */
-            'status' => 1,
+            'status' => app(LeadStatusTransitionService::class)
+    ->statusForIncomingActivity($lead),
         ]);
 
         $emailLog->followup_created_at =

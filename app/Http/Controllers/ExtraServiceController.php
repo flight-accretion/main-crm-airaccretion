@@ -232,7 +232,7 @@ class ExtraServiceController extends Controller
     public function destroy(ExtraService $extraService)
     {
         $user = auth()->user();
-        $userRole = optional($user?->userType)->user_type;
+        $userRole = $user?->authorizationRole();
 
         if (
             !$user ||

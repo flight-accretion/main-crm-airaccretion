@@ -24,7 +24,7 @@ public function index(
         ->load('userType');
 
     $role =
-        $user->userType->user_type
+        $user->authorizationRole()
         ?? '';
 
 

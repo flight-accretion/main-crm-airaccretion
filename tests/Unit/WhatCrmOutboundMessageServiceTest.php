@@ -45,6 +45,7 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
     public function test_sends_text_message_to_whatcrm_and_stores_outgoing_chat_message(): void
     {
         $agent = $this->createSalesUser('CRM Agent');
+        $this->openCustomerWindow('9876543215', 'Outbound Customer');
 
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
@@ -122,6 +123,7 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
     public function test_text_message_payload_does_not_include_assignment_metadata(): void
     {
         $agent = $this->createSalesUser('Assigned Agent');
+        $this->openCustomerWindow('9876543216', 'Assigned Customer');
 
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
@@ -171,6 +173,7 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
     public function test_sends_image_message_payload_to_whatcrm_and_stores_outgoing_chat_message(): void
     {
         $agent = $this->createSalesUser('Media Agent');
+        $this->openCustomerWindow('9876543217', 'Media Customer');
 
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
@@ -231,6 +234,9 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
     public function test_sends_video_audio_contact_and_location_payloads_to_whatcrm(): void
     {
         $agent = $this->createSalesUser('Multi Type Agent');
+        foreach (['9876543220', '9876543221', '9876543222', '9876543223'] as $number) {
+            $this->openCustomerWindow($number, 'Media Customer');
+        }
 
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
@@ -368,6 +374,22 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
         });
     }
 
+    private function openCustomerWindow(string $number, string $name): void
+    {
+        $contactId = (string) Str::uuid();
+        $conversationId = (string) Str::uuid();
+        DB::table('whatsapp_contacts')->insert([
+            'id' => $contactId, 'name' => $name, 'normalized_phone' => $number, 'raw_phone' => $number,
+        ]);
+        DB::table('whatsapp_conversations')->insert([
+            'id' => $conversationId, 'contact_id' => $contactId, 'channel' => 'sales',
+        ]);
+        DB::table('whatsapp_messages')->insert([
+            'id' => (string) Str::uuid(), 'conversation_id' => $conversationId,
+            'direction' => 'incoming', 'sender_type' => 'customer', 'message_at' => now()->subMinute(),
+        ]);
+    }
+
     private function createSalesUser(string $name): User
     {
         $type = UserType::query()
@@ -428,6 +450,7 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
         Schema::create('whatsapp_conversations', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->uuid('contact_id');
+            $table->string('channel', 20)->default('sales');
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();

@@ -37,7 +37,8 @@ class IvrFollowupService
             'next_followup_date' => $nextFollowup,
             'followup_note' => $this->buildNote($callLog, $repeat),
             'followed_by' => $lead->representative_user_id ?: null,
-            'status' => 1,
+            'status' => app(LeadStatusTransitionService::class)
+             ->statusForIncomingActivity($lead),
         ]);
 
         $callLog->initial_followup_created_at = now();

@@ -68,7 +68,7 @@ class SalespersonPresenceService
 
     private function visibleUsers(User $viewer): Collection
     {
-        $role = $viewer->userType->user_type ?? null;
+        $role = $viewer->authorizationRole();
 
         if ($role === UserType::SUPER_ADMIN) {
             return User::query()

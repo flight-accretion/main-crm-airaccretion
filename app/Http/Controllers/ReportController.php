@@ -121,7 +121,7 @@ class ReportController extends Controller
 
     private function abortIfSalesRoleForSensitiveExport(): void
     {
-        $role = optional(auth()->user()?->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
 
         if (in_array($role, UserType::SALES_ROLES, true)) {
             abort(403, 'Sales roles are not allowed to export sensitive reports.');
@@ -130,7 +130,7 @@ class ReportController extends Controller
 
     private function abortIfSalesRoleForSensitiveReport(): void
     {
-        $role = optional(auth()->user()?->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
 
         if (in_array($role, UserType::SALES_ROLES, true)) {
             abort(403, 'Sales roles are not allowed to access sensitive reports.');
@@ -879,12 +879,22 @@ class ReportController extends Controller
             $filterMonth = $request->filled('month') ? $request->month : null;
             $filterYear = $request->filled('year') ? $request->year : null;
 
+
+            $pricingSnapshots = \App\Models\LeadFollowup
+          ::latestPricingSnapshotsForLeads($leadIds);
+
             // Process sales data
-            $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments) {
+            $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
                 $latest = $group->sortByDesc('created_at')->first();
+
+                $pricingFollowup = $pricingSnapshots->get($latest->lead_id)
+                    ?? $latest;
+
                 $client = $latest->enquiry->client ?? null;
                 $ride = $latest->enquiry->rideSegments->first() ?? null;
-                $totalAmount = (float) $latest->total_amount;
+
+                $totalAmount = \App\Services\SalesAmountCalculator
+                    ::grossTotalForFollowup($pricingFollowup);
 
                 // Get ALL followup IDs for this lead (not just current group)
                 // This is important because payment might be in an earlier followup (status 3)
@@ -904,7 +914,10 @@ class ReportController extends Controller
                     ->sum('refund_amount');
 
                 // Sales Amount = Total Amount minus service fees and processed refunds.
-                $salesAmount = SalesAmountCalculator::salesAmountForFollowup($latest, (float) $refundAmount);
+                $salesAmount = SalesAmountCalculator::salesAmountForFollowup(
+                $pricingFollowup,
+                (float) $refundAmount
+               );
 
                 // Get approved payments scoped to the filtered month/year
                 // so paid_date shown matches the selected filter period
@@ -1480,6 +1493,18 @@ class ReportController extends Controller
     {
         $this->abortIfSalesRoleForSensitiveReport();
 
+        $request->validate([
+        'from_payment_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+        ],
+        'to_payment_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+            'after_or_equal:from_payment_date',
+        ],
+    ]);
+
         if (!auth()->check()) {
             return redirect()->route('login');
         }
@@ -1719,7 +1744,11 @@ class ReportController extends Controller
 
             // Keep cash received separate from chargeable booking revenue used
             // for booking profit; refunds reduce the chargeable amount.
-            $financial = $profitLossService->forFollowup($latest);
+            // Booking price from the latest valid pricing snapshot, as in
+            // ProfitLossSummaryService::forPeriod.
+            $financial = $profitLossService->forFollowup(
+                LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
+            );
             $clientReceivedAmount = $financial['cash_received'];
             $totalVendorAmount = $financial['vendor_cost'];
             $vendorNames = $financial['vendor_names'];
@@ -2106,6 +2135,18 @@ class ReportController extends Controller
     {
         $this->abortIfSalesRoleForSensitiveReport();
         $this->abortIfSalesRoleForSensitiveExport();
+
+        $request->validate([
+        'from_payment_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+        ],
+        'to_payment_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+            'after_or_equal:from_payment_date',
+        ],
+     ]);
 
         try {
             if ($response = $this->abortLargeUnfilteredExport($request)) {

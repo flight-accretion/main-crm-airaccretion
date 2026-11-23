@@ -103,7 +103,7 @@
     if (operationsIndex > 0) remaining.unshift(remaining.splice(operationsIndex, 1)[0]);
     menu.replaceChildren(...primary, ...remaining);
     if (remaining.length && primary.length) remaining[0].classList.add('crm-nav-secondary-start');
-    const navigationRole = menu.dataset.navigationRole;
+    const navigationRole = menu.dataset.navigationAuthorizationRole || menu.dataset.navigationRole;
     const isOperations = ['Senior Operations Manager', 'Operations Manager', 'Operations Executive'].includes(navigationRole);
     const isSuperAdmin = navigationRole === 'Super Admin';
     const workspaceNames = {all: 'All tools', hr: 'HR', operations: 'Operations', sales: 'Sales', accounts: 'Accounts'};
@@ -182,7 +182,8 @@
         if (isSuperAdmin) {
             // All tools retains every allowed link; this view contains Operations tools only.
             menu.querySelectorAll('a[href]').forEach(anchor => {
-                if (!/^\/admin\/(operations(?:\/|$)|whatsapp(?:\/|$)|ai-agents?(?:\/|$)|booking-email(?:\/|$)|kpi-history)/.test(pathOf(anchor))) anchor.closest('li').remove();
+                const path = pathOf(anchor);
+                if (path !== '/owner/dashboard' && !/^\/admin\/(operations(?:\/|$)|whatsapp(?:\/|$)|ai-agents?(?:\/|$)|booking-email(?:\/|$)|kpi-history)/.test(path)) anchor.closest('li').remove();
             });
         }
         const rest = Array.from(menu.children).map(normalize).filter(Boolean);
@@ -190,6 +191,8 @@
         menu.replaceChildren(...ordered.map(normalize).filter(Boolean), ...(extras ? [extras] : []));
     }
     function workspaceAccepts(path, view) {
+        if (path === '/owner/dashboard') return true;
+
         const shared = /^\/admin\/(lead(?:\/|$)|dnp-leads|kpi(?:\/|$)|kpi-history|kpi-management)/.test(path);
         if (view === 'hr') return shared || /^\/admin\/(hr(?:\/|$)|attendance|targets)/.test(path) || path === '/admin/operations';
         if (view === 'sales') return shared || /^\/admin\/(sales-dashboard|upcoming-follow-up|targets|client(?:\/|$))/.test(path);

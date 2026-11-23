@@ -9,7 +9,7 @@
 @endphp
 <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/attendance/import.css') }}">
 <div class="attendance-import" id="attendanceImportPage" data-preview-url="{{ route('admin.attendance.import.preview') }}">
-    <header class="ai-heading"><h1>Attendance Import</h1>@if(in_array(auth()->user()?->userType?->user_type, \App\Models\UserType::ATTENDANCE_IMPORT_ROLES, true))<a class="ti-btn" href="{{ route('admin.attendance.corrections.index') }}">Edit Attendance / Corrections</a>@endif</header>
+    <header class="ai-heading"><h1>Attendance Import</h1>@if(in_array(auth()->user()?->authorizationRole(), \App\Models\UserType::ATTENDANCE_IMPORT_ROLES, true))<a class="ti-btn" href="{{ route('admin.attendance.corrections.index') }}">Edit Attendance / Corrections</a>@endif</header>
     @if($errors->any())<div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>@endif
     @foreach(['success', 'error'] as $messageType)
         @if(session($messageType))

@@ -113,7 +113,7 @@ class AttendanceSettingsController extends Controller
                 ->orderByDesc('audit.created_at')->limit(50)
                 ->get(['audit.*', 'actor.name as actor_name', 'employee.name as employee_name']);
         }
-        $canManageCalendar = in_array(optional(optional(auth()->user())->userType)->user_type,
+        $canManageCalendar = in_array(auth()->user()?->authorizationRole(),
             [UserType::HR, UserType::SUPER_ADMIN], true);
 
         return view(

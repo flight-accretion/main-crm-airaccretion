@@ -18,7 +18,7 @@ class RefundApproval
 
     public static function canDecide(?User $user): bool
     {
-        return $user && in_array($user->userType?->user_type,
+        return $user && in_array($user->authorizationRole(),
             array_merge([UserType::SUPER_ADMIN], UserType::ACCOUNTS_ROLES, UserType::OPERATIONS_ROLES), true);
     }
 

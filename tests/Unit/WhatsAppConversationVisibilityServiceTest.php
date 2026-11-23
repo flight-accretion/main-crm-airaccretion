@@ -226,6 +226,7 @@ class WhatsAppConversationVisibilityServiceTest extends TestCase
         Schema::create('whatsapp_conversations', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->uuid('contact_id');
+            $table->string('channel', 20)->default('sales');
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();
@@ -239,6 +240,7 @@ class WhatsAppConversationVisibilityServiceTest extends TestCase
         Schema::create('whatsapp_messages', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->uuid('conversation_id');
+            $table->string('direction')->default('incoming');
             $table->timestamp('crm_read_at')->nullable();
             $table->timestamps();
         });

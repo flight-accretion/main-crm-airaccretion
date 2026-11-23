@@ -72,10 +72,16 @@ class WhatCrmSendMessageController extends Controller
         }
 
         try {
+           
+            $result = $service->sendMessage(
+                $validator->validated()
+            );
+
             return response()->json(
-                $service->sendMessage(
-                    $validator->validated()
-                )
+                $result,
+                ($result['code'] ?? null) === 'CUSTOMER_WINDOW_CLOSED'
+                    ? 422
+                    : 200
             );
         } catch (InvalidArgumentException $exception) {
             return response()->json([
@@ -86,7 +92,7 @@ class WhatCrmSendMessageController extends Controller
             Log::error(
                 'WhatCRM outbound message send failed',
                 [
-                    'error' => $exception->getMessage(),
+                    'exception_type' => get_class($exception),
                     'number_present' =>
                         $request->filled('number')
                         || $request->filled('to'),

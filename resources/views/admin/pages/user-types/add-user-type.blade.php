@@ -133,6 +133,7 @@
                                         </td>
                                         <td>
                                             <div class="hstack gap-3">
+                                                @if(app(\App\Services\Auth\UserManagementAuthorizationService::class)->canManageRoleDefinition(auth()->user(), $objUserType->user_type))
                                                 <a href="{{ route('admin.user-types.edit', $objUserType->id) }}"
                                                     class="ti-btn ti-btn-icon ti-btn-sm ti-btn-info-full edit-user-type-btn"
                                                     data-id="{{ $objUserType->id }}"
@@ -149,6 +150,7 @@
                                                     <i
                                                         class="{{ $objUserType->status ? 'ri-lock-line' : 'ri-check-line' }}"></i>
                                                 </button>
+                                                @endif
                                             </div>
                                         </td>
                                     </tr>

@@ -63,6 +63,11 @@ class UserType extends Model
         self::HR,
     ];
 
+    public static function authorizationRole(?string $role): ?string
+    {
+        return $role === self::OWNER ? self::SUPER_ADMIN : $role;
+    }
+
     protected $fillable = [
         'id',
         'user_type',

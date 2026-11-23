@@ -59,7 +59,7 @@ class ExistingCrmLeadCancellation
 
     public function assertMayCancel(Authenticatable $actor, Lead $lead): void
     {
-        $role = $actor->userType->user_type ?? null;
+        $role = UserType::authorizationRole($actor->userType->user_type ?? null);
 
         if (in_array($role, UserType::ADMIN_ROLES, true)) {
             return;

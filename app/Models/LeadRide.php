@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Support\Facades\DB;
 
 class LeadRide extends Model
 {
@@ -44,12 +45,25 @@ class LeadRide extends Model
     public function scopeWhereLeadNotCancelled($query)
     {
         return $query->whereHas('enquiry', function ($lead) {
-            $leads = $lead->getModel()->getTable();
-            $lead->whereRaw(
-                "coalesce((select lf.status from lead_followups lf where lf.lead_id = {$leads}.id order by lf.created_at desc, lf.id desc limit 1), -1) <> ?",
-                [LeadFollowup::STATUS_CANCELLED]
-            );
+            $status = self::latestBusinessStatusSql($lead->getModel()->getTable());
+            $lead->whereRaw("coalesce({$status}, -1) <> ?", [LeadFollowup::STATUS_CANCELLED]);
         });
+    }
+
+    public function scopeWhereLeadBusinessStatusIn($query, array $statuses)
+    {
+        return $query->whereHas('enquiry', function ($lead) use ($statuses) {
+            $status = self::latestBusinessStatusSql($lead->getModel()->getTable());
+            $lead->whereIn(DB::raw($status), $statuses);
+        });
+    }
+
+    private static function latestBusinessStatusSql(string $leads): string
+    {
+        $activityStatuses = implode(',', array_map('intval', LeadFollowup::FOLLOWUP_ONLY_STATUSES));
+
+        return "(select lf.status from lead_followups lf where lf.lead_id = {$leads}.id
+            and lf.status not in ({$activityStatuses}) order by lf.created_at desc, lf.id desc limit 1)";
     }
 
      public function enquiry()

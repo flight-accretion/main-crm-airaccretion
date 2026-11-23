@@ -31,7 +31,7 @@ class FollowupFileController extends Controller
         }
 
         $user = auth()->user();
-        $userType = optional($user?->userType)->user_type;
+        $userType = $user?->authorizationRole();
         $isPaymentReviewRole = in_array(
             $userType,
             array_merge(

@@ -243,9 +243,11 @@ class RefundController extends Controller
                     ->where('received_amount', '>', 0)
                     ->get();
 
-                $receivedAmount = $paymentHistory->sum(function ($followup) {
-                    return (float) $followup->received_amount;
-                });
+                // Approved, non-reversed customer cash only. Summing
+                // received_amount counted approval/rejection child rows and
+                // pending/rejected submissions as collected cash.
+                $receivedAmount = app(\App\Services\EffectiveCustomerPayments::class)
+                    ->approvedForLead((string) $lead->id);
 
                 // Check if refund already exists
                 $existingRefund = LeadRefund::where('lead_followup_id', $ride->id)->first();
@@ -507,9 +509,10 @@ class RefundController extends Controller
                     ];
                 });
 
-            $receivedAmount = $paymentHistory->sum(function ($payment) {
-                return (float) $payment['amount'];
-            });
+            // Approved, non-reversed customer cash only (history rows include
+            // approval/rejection children and unapproved submissions).
+            $receivedAmount = app(\App\Services\EffectiveCustomerPayments::class)
+                ->approvedForLead((string) $lead->id);
 
             
 
@@ -581,7 +584,7 @@ class RefundController extends Controller
         }
         try {
             // Determine user role and build role-specific validation rules
-            $currentRole = optional(auth()->user()->userType)->user_type;
+            $currentRole = auth()->user()?->authorizationRole();
             $isAdmin = in_array($currentRole, UserType::ADMIN_ROLES ?? []);
             $isAccounts = in_array($currentRole, UserType::ACCOUNTS_ROLES ?? []);
             $isOperations = in_array($currentRole, UserType::OPERATIONS_ROLES ?? []);
@@ -985,7 +988,7 @@ private function closeOperationsRefundCase(LeadRefund $refund): void
             $refund = LeadRefund::findOrFail($refundId);
 
             // Check role
-            $currentRole = optional(auth()->user()->userType)->user_type;
+            $currentRole = auth()->user()?->authorizationRole();
             $isAdmin = in_array($currentRole, UserType::ADMIN_ROLES ?? []);
             $isAccounts = in_array($currentRole, UserType::ACCOUNTS_ROLES ?? []);
 

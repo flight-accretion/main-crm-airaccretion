@@ -16,7 +16,7 @@
         <div><strong>{{ $invoiceStats['awaiting'] }}</strong><span>Awaiting generation</span><small>No invoice created yet</small></div>
         <div><strong>{{ $invoiceStats['finalized'] }}</strong><span>Finalized invoices</span><small>Locked against further changes</small></div>
         @php($pageProfit = $invoicesData->sum('profit_loss'))
-        <div><strong class="{{ $pageProfit < 0 ? 'ai-loss' : 'ai-profit' }}">{{ $pageProfit < 0 ? '-' : '' }}&#8377;{{ number_format(abs($pageProfit), 2) }}</strong><span>Profit / loss</span><small>Invoices on the current page</small></div>
+        <div><strong class="{{ $pageProfit < 0 ? 'ai-loss' : 'ai-profit' }}">{{ $pageProfit < 0 ? '-' : '' }}&#8377;{{ number_format(abs($pageProfit), 2) }}</strong><span>Profit / loss</span><small>{{ $invoicesData->contains('invoice_sync_status', 'financial_review_required') ? 'Excludes invoices under financial review' : 'Invoices on the current page' }}</small></div>
     </section>
     <nav class="ai-tabs" aria-label="Invoice queues">
         @foreach (['1' => ['Needs action', $invoiceStats['awaiting'] + $invoiceStats['generated']], 'all' => ['All', $invoiceStats['total']], 'awaiting' => ['Awaiting generation', $invoiceStats['awaiting']], 'generated' => ['Generated', $invoiceStats['generated']], '2' => ['Finalized', $invoiceStats['finalized']]] as $key => [$label, $count])
@@ -43,22 +43,75 @@
             <thead><tr><th scope="col">#</th><th scope="col">Client / billing</th><th scope="col">Product / sales</th><th scope="col">Service date</th><th scope="col">Invoice created</th><th scope="col">Invoice finalize date</th><th scope="col">Amount / P&amp;L</th><th scope="col">Actions</th></tr></thead>
             <tbody>@forelse($invoicesData as $index => $invoice)
                 @php($finalized = $invoice['invoice_status'] === 2)
+                @php($requiresReview = $invoice['invoice_sync_status'] === 'financial_review_required')
                 @php($voucher = $vouchers->firstWhere('id', $invoice['id']))
                 @php($canRegenerateInvoice = auth()->check() && (in_array(optional(auth()->user()->userType)->user_type, array_merge(\App\Models\UserType::ADMIN_ROLES, \App\Models\UserType::ACCOUNTS_ROLES, \App\Models\UserType::OWNER_ROLES), true)))
                 <tr class="ai-invoice-row" data-invoice-id="{{ $invoice['id'] }}" tabindex="0" aria-label="View invoice details for {{ $invoice['client']['name'] }}">
                     <td data-label="#">{{ ($vouchers->firstItem() ?: 1) + $index }}</td>
-                    <td data-label="Client / billing"><div><strong>{{ $invoice['client']['name'] }}</strong><a class="ai-phone" href="tel:{{ $invoice['client']['phone'] }}">{{ $invoice['client']['phone'] }}</a><small>{{ $invoice['invoice_company_name'] !== 'N/A' ? $invoice['invoice_company_name'] : 'Individual customer' }}</small>@if($invoice['invoice_gst_number'] !== 'N/A')<small>GSTIN {{ $invoice['invoice_gst_number'] }}</small>@endif<small class="ai-number">{{ $invoice['existing_invoice_id'] ?: 'Not generated' }}</small></div></td>
+                    <td data-label="Client / billing"><div><strong>{{ $invoice['client']['name'] }}</strong><a class="ai-phone" href="tel:{{ $invoice['client']['phone'] }}">{{ $invoice['client']['phone'] }}</a><small>{{ $invoice['invoice_company_name'] !== 'N/A' ? $invoice['invoice_company_name'] : 'Individual customer' }}</small>@if($invoice['invoice_gst_number'] !== 'N/A')<small>GSTIN {{ $invoice['invoice_gst_number'] }}</small>@endif
+                <small class="ai-number">
+                    {{ $invoice['existing_invoice_id'] ?: 'Not generated' }}
+                </small>
+
+                @if($requiresReview)
+                    <small class="ai-loss">Financial Review Required</small>
+                    @if($invoice['latest_invoice_version'] !== null)
+                        <small>Saved V{{ $invoice['latest_invoice_version'] }}: ₹{{ number_format($invoice['saved_invoice_amount'], 2) }}</small>
+                    @endif
+                @elseif(($invoice['invoice_sync_status'] ?? '') === 'regeneration_required')
+                    <small
+                        class="ai-loss"
+                        style="font-weight:600; display:block;"
+                        title="Saved PDF amount differs from current voucher amount"
+                    >
+                        <i class="ri-error-warning-line"></i>
+                        Regeneration Required
+                    </small>
+
+                    <small>
+                        Saved: ₹{{ number_format(
+                            (float) $invoice['saved_invoice_amount'],
+                            2
+                        ) }}
+                        |
+                        Current: ₹{{ number_format(
+                            (float) $invoice['payment']['total_amount'],
+                            2
+                        ) }}
+                    </small>
+
+                @elseif(($invoice['invoice_sync_status'] ?? '') === 'amount_matched')
+                    <small style="color:#059509; font-weight:600; display:block;">
+                        <i class="ri-checkbox-circle-line"></i>
+                        PDF Amount Matched
+                    </small>
+
+                @elseif(($invoice['invoice_sync_status'] ?? '') === 'legacy_unverified')
+                    <small style="color:#a16207; font-weight:600; display:block;">
+                        <i class="ri-information-line"></i>
+                        Legacy PDF — Not Verified
+                    </small>
+                @endif
+                </div></td>
                     <td data-label="Product / sales"><div><strong>{{ ($tableProductNames[$voucher?->lead_id] ?? '') ?: 'Not specified' }}</strong><small>Sales: {{ $invoice['sales_person_name'] }}</small></div></td>
                     <td data-label="Service date">{{ $invoice['ride']['from_date'] ? \Carbon\Carbon::parse($invoice['ride']['from_date'])->format('d M Y') : 'Not set' }}</td>
                     <td data-label="Invoice created">{{ $invoice['invoice_created_at']?->format('d M Y') ?: '--' }}</td>
                     <td data-label="Invoice finalize date">{{ $invoice['finalized_date']?->format('d M Y') ?: ($finalized ? 'Not recorded' : '--') }}</td>
-                    <td data-label="Amount / P&L"><div><strong>&#8377;{{ number_format($invoice['payment']['total_amount'], 2) }}</strong><small class="{{ $invoice['profit_loss'] < 0 ? 'ai-loss' : 'ai-profit' }}">P/L {{ $invoice['profit_loss'] < 0 ? '-' : '+' }}&#8377;{{ number_format(abs($invoice['profit_loss']), 2) }}</small></div></td>
+                    <td data-label="Amount / P&L">
+                        @if($requiresReview)
+                            <small>Pending review</small>
+                        @else
+                            <div><strong>&#8377;{{ number_format($invoice['payment']['total_amount'], 2) }}</strong><small class="{{ $invoice['profit_loss'] < 0 ? 'ai-loss' : 'ai-profit' }}">P/L {{ $invoice['profit_loss'] < 0 ? '-' : '+' }}&#8377;{{ number_format(abs($invoice['profit_loss']), 2) }}</small></div>
+                        @endif
+                    </td>
                     <td data-label="Actions"><div class="ai-actions">
+                        @if(!$requiresReview)
                         @if(!$invoice['existing_invoice'])<button type="button" class="ai-button primary generate-invoice-btn" data-invoice-id="{{ $invoice['id'] }}" data-client-name="{{ $invoice['client']['name'] }}" data-company-name="{{ $invoice['client']['company_name'] }}" data-gst-number="{{ $invoice['client']['gst_number'] }}">Generate</button>
                         @elseif(!$finalized)<button type="button" class="ai-button primary finalize-invoice-btn" data-invoice-id="{{ $invoice['id'] }}" data-client-name="{{ $invoice['client']['name'] }}">Finalize</button>@endif
                         @if($invoice['existing_invoice'] && $canRegenerateInvoice)<button type="button" class="ai-button regenerate-invoice-btn" data-invoice-id="{{ $invoice['id'] }}">Regenerate</button>@endif
                         @if(!$finalized)<button type="button" class="ai-button ai-gst-btn" data-invoice-id="{{ $invoice['id'] }}" title="Optional GST and billing details">GST details</button>@endif
                         @if($invoice['existing_invoice'])<a class="ai-button ai-icon" href="{{ route('admin.account.invoices.pdf', $invoice['id']) }}" target="_blank" rel="noopener" aria-label="Preview invoice PDF" title="Preview PDF"><i class="ri-file-pdf-2-line" aria-hidden="true"></i></a><a class="ai-button ai-icon" href="{{ route('admin.account.invoices.download', $invoice['id']) }}" aria-label="Download invoice" title="Download invoice"><i class="ri-download-2-line" aria-hidden="true"></i></a>@endif
+                        @endif
                     </div></td>
                 </tr>
             @empty<tr class="ai-empty"><td colspan="8">No invoices match these filters.</td></tr>@endforelse</tbody>

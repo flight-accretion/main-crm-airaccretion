@@ -35,7 +35,8 @@ class RoleMiddleware
 
         $userRole = optional($user->userType)->user_type;
 
-        if (!$userRole || !in_array($userRole, $roles, true)) {
+        if (!$userRole || (!in_array($userRole, $roles, true)
+            && !in_array($user->authorizationRole(), $roles, true))) {
             abort(403, 'Unauthorized.');
         }
 

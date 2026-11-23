@@ -336,18 +336,6 @@ class Wave2PostgresAcceptanceTest extends TestCase
             'representative_user_id' => $actor->id, 'number_of_passengers' => 1,
             'trips' => [['id' => $ride->id, 'from_date' => '2041-03-10 10:00:00',
                 'to_date' => '2041-03-10 12:00:00', 'from_place' => 'Delhi', 'to_place' => 'Mumbai']]];
-        if ($role === 'Owner') {
-            foreach (['client-details-editor', 'travel-details-editor', null] as $section) {
-                $this->actingAs($actor)->putJson(route('admin.leads.update', $lead),
-                    array_replace($payload, ['workspace_section' => $section]))->assertForbidden();
-            }
-            // The same form includes other fields. Forging these must not grant other writes.
-            $payload['name'] = 'Forbidden client change';
-            $payload['requirement_description'] = 'Forbidden note change';
-            $payload['representative_user_id'] = null;
-            $payload['number_of_passengers'] = 99;
-            $payload['trips'] = [];
-        }
         $response = $this->actingAs($actor)->put(route('admin.leads.update', $lead), $payload)->assertStatus($expectedStatus);
         if ($expectedStatus === 302) {
             $response->assertSessionHasNoErrors();
@@ -367,9 +355,6 @@ class Wave2PostgresAcceptanceTest extends TestCase
             $this->assertSame($actor->id, $lead->fresh()->representative_user_id);
             $this->assertEquals(1, $lead->fresh()->number_of_passengers);
             $this->assertNull($lead->fresh()->description);
-            $this->putJson(route('admin.leads.extra-services.update', $lead),
-                ['selection_submitted' => 1, 'quote_version' => hash('sha256', ''), 'extra_service_ids' => []])
-                ->assertForbidden();
         }
         $this->assertSame($auditBefore, $audit->fresh()->getAttributes());
         $this->assertSame($followupBefore, $followup->fresh()->getAttributes());
@@ -1194,15 +1179,17 @@ class Wave2PostgresAcceptanceTest extends TestCase
         $payload['quote_version'] = hash('sha256', $lead->fresh()->extra_service_quote);
         $payload['extra_service_ids'] = $selected;
         $this->putJson($url, $payload)->assertOk();
-        $details = [['type' => 'service', 'id' => $service->id, 'original_amount' => 30000, 'discount_amount' => 100]];
+        $details = [['type' => 'service', 'id' => $service->id, 'original_amount' => 30000,
+            'discount_amount' => 100, 'final_amount' => 29900]];
         foreach ($selected as $index => $id) {
+            $amount = $index === 0 ? 950 : 0;
             $details[] = ['type' => 'extra_service', 'id' => $id, 'parent_service_id' => $service->id,
-                'original_amount' => $index === 0 ? 950 : 0, 'discount_amount' => 0];
+                'original_amount' => $amount, 'discount_amount' => 0, 'final_amount' => $amount];
         }
         $this->postJson(route('admin.leads.follow-up.store', $lead), [
             'status' => 4, 'notes' => 'Synthetic first payment', 'pricing_action' => 'revise',
             'services' => [$service->id], 'extra_services' => $selected, 'service_details' => json_encode($details),
-            'total_amount' => 30850, 'received_amount' => 10000, 'paid_date' => now()->toDateString(),
+            'service_amount' => 30950, 'total_amount' => 30850, 'received_amount' => 10000, 'paid_date' => now()->toDateString(),
             'payment_method' => 'Bank Transfer', 'image' => \Illuminate\Http\UploadedFile::fake()->image('qa-receipt.png'),
         ])->assertOk();
         $saved = $lead->leadFollowups()->sole();

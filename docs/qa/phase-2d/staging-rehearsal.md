@@ -1,0 +1,31 @@
+# Isolated staging backup, restore and migration rehearsal
+
+**Status: NOT RUN.** Use a separate approved environment. Rehearse with the confirmed previous and candidate image digests and production-like routing, storage, PostgreSQL version, ingress fence and runtime ownership. Use a synthetic snapshot or a production-derived snapshot explicitly approved for this environment.
+
+## Isolation and artifact verification
+
+- [ ] Record staging namespace, DB host alias, database name, role, volume IDs, Compose project and ingress URLs. A second operator confirms none target production. Use empty dedicated DB and document destinations for every restore. Set staging-only secrets and queues.
+- [ ] Deny network paths to production DB, provider endpoints and production object stores. Disable scheduler, workers and incoming webhooks by default. Replace WhatsApp/MSG91, email, Google Chat, webhooks, external AI and customer-facing sends with sinks or stubs. Use a staging-only backup destination and credential. Prove blocked egress and verify the staging DB identity from the application before allowing any writes.
+- [ ] Record the approved baseline backup cutoff, encrypted artifacts and manifest, provenance and checksums. Retrieve the recovery key through the approved operator process. Verify every archive on the staging runtime. Confirm a wrong key and tampered archive are rejected on copies. Stage extraction with restricted permissions and validate archive entries stay in the target tree.
+- [ ] Build and inspect the exact candidate image. Check that environment files, dumps, QA reports, logs and private runtime documents are absent. Verify AES ZIP encryption and decryption in the intended runtime. Pin the prior and candidate release digests and inventory the application data mounts and asset revisions.
+
+## Backup and restore execution
+
+- [ ] Boot the previous release from the isolated baseline and capture its ledger, financial aggregate totals and matching document inventory. Stop writes using the proposed release fence, record the write cutoff, then run the designed release backup with staging credentials. Exercise the scheduled CRM backup separately if it supplies operational recovery. Confirm all expected objects exist off-host with matching sizes and checksums.
+- [ ] Download the full set into a fresh recovery sandbox. Run the archive verifier for all ZIPs and inspect database content in its documented format. Restore plain SQL with `psql -X -v ON_ERROR_STOP=1 -f <extracted-sql>` or a custom dump with the agreed `pg_restore --exit-on-error` invocation against the verified empty staging DB. Restore files to the new document root with the intended ownership and permissions. Reapply separately recorded external mount mappings.
+- [ ] Compare row counts and approved/recorded payment and refund sums before and after restore for leads, follow-ups, vouchers, vendor liabilities/payments/refunds, invoices, invoice versions, reversals and WhatsApp tables present in the starting ledger. Capture duplicate-parent and orphan counts. Compare hashes for saved invoice PDFs and a representative set of customer/vendor receipts, refund proofs and other documents. Open samples through staging and verify access restrictions. Capture difference counts rather than customer details in the evidence bundle.
+- [ ] Verify business-document coverage with a storage root that contains each required file class and any actual external or legacy roots. Verify download and restore by a second operator. Record peak bytes/inodes, archive sizes, backup/download/extraction/restore and service recovery durations, actual recovery point, and agreed RPO/RTO targets.
+
+## Schema and application acceptance
+
+- [ ] Reconcile the restored ledger and schema with the candidate migration files. Record the exact ordered expected names, DDL review and acceptable lock/elapsed bounds. Run `php artisan migrate:status`, inspect `php artisan migrate --pretend`, then apply the approved set in the candidate one-off runner against staging. Verify the final ledger, column types/defaults, WhatsApp index and financial triggers. Confirm no unexpected changes to pre-existing counts and document hashes.
+- [ ] Exercise candidate and previous app on isolated copies of the migrated state. Test Sales channel isolation before and after creating synthetic Operations conversations, payment reversals and protections, versioned invoice access, and reply request idempotency using a blocked provider stub. Record precisely which prior-image uses can recover on the migrated state and which call for a forward fix.
+- [ ] Run Finance/Accounts vendor payment and refund checks, Operations settlement and Sales completed-ride follow-ups, Admin/Owner permissions, and the previously outstanding HR/system acceptance. Exercise duplicate holds, the payable cap, repeat and concurrent actions, audit records and preserved note-only activity with synthetic fixtures. Confirm no real outbound delivery or cross-environment writes.
+
+## Cutover and failure drills
+
+- [ ] Rehearse writer fence, worker drain, scheduler stop, backup gate, migration-before-web, inactive asset staging, ingress switch and staged health. Verify the asset pointer or blue-green route from inside the actual serving namespace, including prior versioned assets and storage-backed files. Gate the reopen on application, DB, assets and role probes.
+- [ ] Inject a failed backup verification, a blocked/failed migration, a failed asset or web health gate, and a worker/scheduler restart problem. Confirm each stops at the intended step, records evidence and leaves a viable recovery path while writes stay fenced. Exercise application rollback only for combinations proven compatible above.
+- [ ] Recover from the matching encrypted DB and document set into another empty staging target. Reconcile data and replay behavior after synthetic post-cutoff writes using the rehearsed procedure. Confirm one scheduler and the agreed worker ownership after reopening. Record timestamps, issues, recovery timings and sign-off.
+
+Pass only when the operator and Owner accept restored data integrity, migration compatibility, release health, failure handling and measured recovery against agreed limits. [Migration findings](migration-ledger.md) · [Safe release runbook](safe-release.md)

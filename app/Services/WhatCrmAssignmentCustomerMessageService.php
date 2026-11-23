@@ -208,7 +208,7 @@ class WhatCrmAssignmentCustomerMessageService
             if ($integration) {
                 $this->storeError(
                     $integration,
-                    $exception->getMessage(),
+                    \App\Support\SecretRedactor::message($exception),
                     true
                 );
             }
@@ -218,7 +218,7 @@ class WhatCrmAssignmentCustomerMessageService
                 [
                     'integration_id' => optional($integration)->id,
                     'lead_id' => $lead->id,
-                    'error' => $exception->getMessage(),
+                    'error' => \App\Support\SecretRedactor::message($exception),
                 ]
             );
 

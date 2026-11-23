@@ -1,6 +1,6 @@
 @extends('admin.layouts.header')
 @section('content')
-<link rel="stylesheet" href="{{ asset('assets/admin/css/crm/dashboards/sales-dashboard.css') }}?v=1">
+<link rel="stylesheet" href="{{ asset('assets/admin/css/crm/dashboards/sales-dashboard.css') }}?v=2">
 @php
     $tableProductNames = app(\App\Services\LeadTableProducts::class)->forLeads(
         collect($todayFollowUps)->pluck('enquiry')->merge($nextWeekDnpLeads)
@@ -36,7 +36,7 @@
 </div>
 @php
     $salesUser = auth()->user();
-    $salesRole = $salesUser?->userType?->user_type;
+    $salesRole = $salesUser?->authorizationRole();
     $salesTeamScope = in_array($salesRole, [
         \App\Models\UserType::SALES_MANAGER,
         \App\Models\UserType::SENIOR_SALES_MANAGER,
@@ -96,54 +96,26 @@
             <h1>Sales Dashboard</h1>
             <p>Today's priorities, sales progress and customer follow-ups.</p>
         </div>
-        <div class="sd-heading-tools">
+       <div class="sd-heading-tools sd-heading-layout">
 
-    <span class="sd-date">
-        {{ now()->format('d M Y') }}
-    </span>
-    @if(isset($managerDashboardScope))
-        <form method="GET" action="{{ route('admin.sales-dashboard') }}"
-              id="manager-dashboard-filter" class="sd-heading-tools">
-            @foreach(['target_year', 'target_month', 'today_closed', 'from_date'] as $periodKey)
-                @if(request()->filled($periodKey) && is_scalar(request($periodKey)))
-                    <input type="hidden" name="{{ $periodKey }}" value="{{ request($periodKey) }}">
-                @endif
-            @endforeach
-            <label>Team
-                <select name="dashboard_view" id="manager-dashboard-view" class="sd-select">
-                    <option value="self" {{ $managerDashboardScope['view'] === 'self' ? 'selected' : '' }}>My Individual Dashboard</option>
-                    <option value="team" {{ $managerDashboardScope['view'] === 'team' ? 'selected' : '' }}>My Team</option>
-                </select>
-            </label>
-            <label>Team Member
-                <select name="dashboard_member" id="manager-dashboard-member" class="sd-select"
-                    {{ $managerDashboardScope['view'] !== 'team' ? 'disabled' : '' }}>
-                    <option value="">All Assigned Active Members</option>
-                    @foreach($managerDashboardScope['members'] as $member)
-                        <option value="{{ $member->id }}"
-                            {{ $managerDashboardScope['member_id'] === (string) $member->id ? 'selected' : '' }}>{{ $member->name }}</option>
-                    @endforeach
-                </select>
-            </label>
-            <button type="submit" class="sd-select">Apply</button>
-        </form>
-    @endif
 
-@if(in_array($salesRole, [
-    \App\Models\UserType::SALES_MANAGER,
-    \App\Models\UserType::SENIOR_SALES_MANAGER,
-], true))
-    @php
-        $sender = app(
-            \App\Services\WhatsApp\Msg91\Msg91CampaignAccess::class
-        )->senderFor($salesUser);
-    @endphp
-
-    <span class="sd-pill">
-        WhatsApp Sender:
-        {{ $sender?->isVerifiedActive() ? 'Verified' : 'Not Verified / Inactive' }}
-    </span>
-@endif
+        @if(in_array($salesRole, [
+            \App\Models\UserType::SALES_MANAGER,
+            \App\Models\UserType::SENIOR_SALES_MANAGER,
+        ], true))
+            @php
+                $sender = app(
+                    \App\Services\WhatsApp\Msg91\Msg91CampaignAccess::class
+                )->senderFor($salesUser);
+            @endphp
+        <span class="sd-date">
+                {{ now()->format('d M Y') }}
+            </span>
+            <span class="sd-pill">
+                WhatsApp Sender:
+                {{ $sender?->isVerifiedActive() ? 'Verified' : 'Not Verified / Inactive' }}
+            </span>
+        @endif
 
     <form
         method="POST"
@@ -220,6 +192,34 @@
     </form>
 
 </div>
+
+   @if(isset($managerDashboardScope))
+       <form method="GET" action="{{ route('admin.sales-dashboard') }}"
+      id="manager-dashboard-filter" class="sd-manager-filter">
+            @foreach(['target_year', 'target_month', 'today_closed', 'from_date'] as $periodKey)
+                @if(request()->filled($periodKey) && is_scalar(request($periodKey)))
+                    <input type="hidden" name="{{ $periodKey }}" value="{{ request($periodKey) }}">
+                @endif
+            @endforeach
+            <label>Team
+                <select name="dashboard_view" id="manager-dashboard-view" class="sd-select">
+                    <option value="self" {{ $managerDashboardScope['view'] === 'self' ? 'selected' : '' }}>My Individual Dashboard</option>
+                    <option value="team" {{ $managerDashboardScope['view'] === 'team' ? 'selected' : '' }}>My Team</option>
+                </select>
+            </label>
+            <label>Team Member
+                <select name="dashboard_member" id="manager-dashboard-member" class="sd-select"
+                    {{ $managerDashboardScope['view'] !== 'team' ? 'disabled' : '' }}>
+                    <option value="">All Assigned Active Members</option>
+                    @foreach($managerDashboardScope['members'] as $member)
+                        <option value="{{ $member->id }}"
+                            {{ $managerDashboardScope['member_id'] === (string) $member->id ? 'selected' : '' }}>{{ $member->name }}</option>
+                    @endforeach
+                </select>
+            </label>
+            <!-- <button type="submit" class="sd-select">Apply</button> -->
+        </form>
+    @endif
     </header>
 
     @if(session('success'))
@@ -702,7 +702,7 @@
 
         {{-- Target Progress Section for Sales Managers (team view + filter) --}}
         @if(
-                in_array(Auth::user()->userType->user_type, [
+                in_array(Auth::user()->authorizationRole(), [
                     \App\Models\UserType::SALES_MANAGER,
                     \App\Models\UserType::SENIOR_SALES_MANAGER,
                     \App\Models\UserType::ADMIN,
@@ -739,7 +739,7 @@
                                     class="appearance-none form-control-sm py-2 pr-8 pl-2 border rounded-md text-sm">
                                     <option value="">Team (All)</option>
                                     @if(
-                                            in_array(Auth::user()->userType->user_type, [
+                                            in_array(Auth::user()->authorizationRole(), [
                                                 \App\Models\UserType::SALES_MANAGER,
                                                 \App\Models\UserType::SENIOR_SALES_MANAGER
                                             ])

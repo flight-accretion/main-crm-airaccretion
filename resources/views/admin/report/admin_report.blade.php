@@ -2,7 +2,7 @@
 @section('content')
 @php
     $currentUserType =
-        optional(auth()->user()->userType)->user_type;
+        auth()->user()?->authorizationRole();
 
     $canRequestLeads =
         in_array(

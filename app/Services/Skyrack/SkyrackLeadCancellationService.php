@@ -145,7 +145,7 @@ class SkyrackLeadCancellationService
                 ]);
             });
 
-        $role = $actor->userType->user_type ?? null;
+        $role = UserType::authorizationRole($actor->userType->user_type ?? null);
         if (!in_array($role, UserType::ADMIN_ROLES, true)) {
             $query->where('representative_user_id', $actor->getAuthIdentifier());
         }

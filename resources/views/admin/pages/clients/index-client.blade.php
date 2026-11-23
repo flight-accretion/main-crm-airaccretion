@@ -372,7 +372,7 @@
                             <i class="ri-edit-line" aria-hidden="true"></i>
                         </button>
 
-                        @if(auth()->check() && in_array(optional(auth()->user()->userType)->user_type, \App\Models\UserType::ADMIN_ROLES))
+                        @if(auth()->check() && in_array(auth()->user()?->authorizationRole(), \App\Models\UserType::ADMIN_ROLES))
                             <button type="button"
                                 class="crm-client-icon-btn crm-client-icon-btn--status toggle-client-status"
                                 data-id="{{ $client->id }}"

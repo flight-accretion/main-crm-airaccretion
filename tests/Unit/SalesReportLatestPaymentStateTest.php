@@ -120,6 +120,196 @@ class SalesReportLatestPaymentStateTest extends TestCase
         $this->assertSame(14000.0, (float) $target->fresh()->achieved_amount);
     }
 
+
+public function test_zero_received_correction_preserves_approved_payments(): void
+{
+    $salesperson = $this->createUser(
+        UserType::SALES_EXECUTIVE,
+        'Correction Receipt QA'
+    );
+
+    $lead = $this->createZeroReceivedCorrectionScenario($salesperson);
+
+    $followupIds = LeadFollowup::where('lead_id', $lead->id)
+        ->pluck('id');
+
+    $approved = PaymentAuditTrail::whereIn(
+        'lead_followup_id',
+        $followupIds
+    )
+        ->where('payment_status', 1)
+        ->sum('paid_amount');
+
+    $this->assertEqualsWithDelta(14000, $approved, 0.001);
+
+    // Correction and Ride Completed must not create payments.
+    $this->assertSame(
+        2,
+        PaymentAuditTrail::whereIn(
+            'lead_followup_id',
+            $followupIds
+        )->count()
+    );
+
+    $snapshot = LeadFollowup::latestPricingSnapshot($lead->id);
+
+    $this->assertNotNull($snapshot);
+    $this->assertEqualsWithDelta(
+        12000,
+        (float) $snapshot->total_amount,
+        0.001
+    );
+
+    $this->assertSame(10, (int) $snapshot->status);
+
+    $latestStatus = LeadFollowup::where('lead_id', $lead->id)
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->first();
+
+    $this->assertSame(5, (int) $latestStatus->status);
+}
+
+public function test_zero_received_correction_updates_target_and_incentive_sales(): void
+{
+    $salesperson = $this->createUser(
+        UserType::SALES_EXECUTIVE,
+        'Correction Target QA'
+    );
+
+    $lead = $this->createZeroReceivedCorrectionScenario($salesperson);
+
+    $target = $this->createTarget($salesperson, 50000);
+
+    $achieved = $target->updateAchievedAmount();
+
+    $this->assertEqualsWithDelta(
+        12000,
+        (float) $achieved,
+        0.001,
+        'Target must use corrected booking pricing.'
+    );
+
+    $ledger = app(
+        \App\Services\TargetIncentiveService::class
+    )->ledger(2026, 8);
+
+    $entry = $ledger->firstWhere('lead_id', $lead->id);
+
+    $this->assertNotNull($entry);
+
+    $this->assertEqualsWithDelta(
+        12000,
+        (float) $entry['amount'],
+        0.001,
+        'Incentive sales basis must use corrected pricing.'
+    );
+}
+
+public function test_zero_received_correction_reconciles_sales_report_and_export(): void
+{
+    $admin = $this->createUser(
+        UserType::SUPER_ADMIN,
+        'Correction Report Admin'
+    );
+
+    $salesperson = $this->createUser(
+        UserType::SALES_EXECUTIVE,
+        'Correction Report QA'
+    );
+
+    $this->createZeroReceivedCorrectionScenario($salesperson);
+
+    $this->actingAs($admin);
+
+    $filters = [
+        'month' => 8,
+        'year' => 2026,
+        'representative_user_id' => $salesperson->id,
+    ];
+
+    $response = app(ReportController::class)
+        ->salesReport(
+            Request::create('/admin/report/sales', 'GET', $filters)
+        );
+
+    $row = $response->getData()['salesData']->first();
+
+    $this->assertNotNull($row);
+    $this->assertEqualsWithDelta(14000, (float) $row->received_amount, 0.001);
+    $this->assertEqualsWithDelta(12000, (float) $row->total_amount, 0.001);
+
+    $export = (new SalesReportExport($filters))
+        ->collection()
+        ->first();
+
+    $this->assertNotNull($export);
+    $this->assertEqualsWithDelta(
+        14000,
+        (float) $export->received_amount,
+        0.001
+    );
+    $this->assertEqualsWithDelta(
+        12000,
+        (float) $export->total_amount,
+        0.001
+    );
+}
+
+private function createZeroReceivedCorrectionScenario(User $salesperson): Lead
+{
+    // Reuse the existing fixture: two approved payments,
+    // combined approved amount = 14000.
+    $this->createDiscountRemovedScenario($salesperson);
+
+    $lead = Lead::where(
+        'representative_user_id',
+        $salesperson->id
+    )->firstOrFail();
+
+    // Operations corrects booking price, but receives no new money.
+    LeadFollowup::forceCreate([
+        'id' => (string) Str::uuid(),
+        'lead_id' => $lead->id,
+        'status' => 10,
+        'followup_note' => 'Operations corrected booking total',
+        'service_amount' => 14000,
+        'discount_amount' => 2000,
+        'total_amount' => 12000,
+        'pricing_revision' => true,
+        'received_amount' => 0,
+        'service_ids' => [],
+        'extra_service_ids' => [],
+        'service_details' => [
+            [
+                'type' => 'service',
+                'name' => 'QA correction service',
+                'original_amount' => 14000,
+                'discount_amount' => 2000,
+                'final_amount' => 12000,
+            ],
+        ],
+        'created_at' => '2026-08-24 10:00:00',
+        'updated_at' => '2026-08-24 10:00:00',
+    ]);
+
+    // Later status-only note must not erase the corrected pricing.
+    LeadFollowup::forceCreate([
+        'id' => (string) Str::uuid(),
+        'lead_id' => $lead->id,
+        'status' => 5,
+        'followup_note' => 'Ride Completed',
+        'service_amount' => null,
+        'discount_amount' => null,
+        'total_amount' => null,
+        'received_amount' => null,
+        'created_at' => '2026-08-25 15:00:00',
+        'updated_at' => '2026-08-25 15:00:00',
+    ]);
+
+    return $lead;
+}
+
     private function createDiscountRemovedScenario(User $salesperson): void
     {
         $client = Client::forceCreate([
@@ -338,6 +528,7 @@ class SalesReportLatestPaymentStateTest extends TestCase
             $table->decimal('discount_amount', 15, 2)->nullable();
             $table->decimal('service_amount', 15, 2)->nullable();
             $table->json('service_details')->nullable();
+            $table->boolean('pricing_revision')->nullable();
             $table->decimal('received_amount', 15, 2)->nullable();
             $table->string('payment_method')->nullable();
             $table->date('paid_date')->nullable();

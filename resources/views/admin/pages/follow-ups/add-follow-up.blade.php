@@ -490,23 +490,6 @@
                     $pendingAmount = max(0, $lastTotalAmountForPending - $approvedPaidSum);
                 @endphp
 
-                @if(auth()->user()?->userType?->user_type === \App\Models\UserType::OWNER)
-                    <form method="POST" action="{{ route('admin.leads.status.update', $lead) }}" class="box-body">
-                        @csrf
-                        <label class="ti-form-label" for="owner-lead-status">Lead status action</label>
-                        <select id="owner-lead-status" name="status" class="ti-form-select" required>
-                            <option value="">Select action</option>
-                            @foreach($allowedStatusOptions as $value)
-                                <option value="{{ $value }}" {{ (string) old('status') === (string) $value ? 'selected' : '' }}>{{ \App\Models\LeadFollowup::statusLabels()[$value] }}</option>
-                            @endforeach
-                        </select>
-                        <label class="ti-form-label" for="owner-status-note">Notes</label>
-                        <textarea id="owner-status-note" name="notes" class="ti-form-input" maxlength="1000" required>{{ old('notes') }}</textarea>
-                        <label class="ti-form-label" for="owner-status-date">Next follow-up date</label>
-                        <input id="owner-status-date" type="datetime-local" name="next_followup_date" class="ti-form-input" value="{{ old('next_followup_date') }}">
-                        <button class="ti-btn ti-btn-primary-full" type="submit">Save status action</button>
-                    </form>
-                @else
                 <form id="followup-form" class="ti-custom-validation" method="POST"
                     action="{{ $followupFormAction }}"
                     enctype="multipart/form-data" novalidate>
@@ -691,7 +674,7 @@
                                                 <th class="text-end" id="total_discount_amount">₹0.00</th>
                                                 <th class="text-end">
                                                     <span id="total_final_amount_display">₹0.00</span>
-                                                    <input type="number" step="0.01" min="0"
+                                                    <input type="number" step="0.01" min="0" required
                                                         class="form-control form-control-sm d-none"
                                                         id="total_final_amount_edit" style="display:none"
                                                         placeholder="Enter total">
@@ -871,7 +854,6 @@
                     </div>
                 </div>
                 </form>
-                @endif
             </div>
         </div>
         @unless($operationsMode)
@@ -917,7 +899,7 @@
                                 <select id="services-editor-services" name="service_ids[]" {{ $selectedWorkspaceProductId ? '' : 'disabled' }}><option value="">Select a service</option>@foreach($workspaceServices as $service)<option value="{{ $service->id }}" {{ (string) $service->id === (string) $selectedWorkspaceServiceId ? 'selected' : '' }}>{{ $service->service }}</option>@endforeach</select>
                             </div>
                         </div>
-                        <div class="lw-field"><label for="services-editor-requirement">Requirement / call note</label><textarea id="services-editor-requirement" name="requirement_description" rows="3" @if(auth()->user()?->userType?->user_type === \App\Models\UserType::OWNER) readonly @endif>{{ $lead->description }}</textarea></div>
+                        <div class="lw-field"><label for="services-editor-requirement">Requirement / call note</label><textarea id="services-editor-requirement" name="requirement_description" rows="3">{{ $lead->description }}</textarea></div>
                         <div class="lw-edit-actions">
                             <button type="submit" class="lw-btn lw-btn--primary">Save Services</button>
                             <button type="button" class="lw-btn" data-close-workspace-editor="services-details-editor">Cancel</button>
@@ -2838,6 +2820,9 @@
         let isManualTotalEdited = false;
         // Store service breakdown data
         let serviceBreakdownData = {};
+        // Rows whose Final Amount the user typed explicitly. Other rows follow
+        // their Original Amount until the user edits Final (auto-fill).
+        const userEditedFinalKeys = new Set();
         let originalExtraServiceOptions = null;
         // Existing follow-ups can contain selected extras that were saved before the
         // workspace selector was introduced.  Keep those rows through the first
@@ -3004,7 +2989,14 @@
             selectedServices.forEach(serviceId => {
                 const service = servicesData.find(s => s.id == serviceId);
                 if (service) {
-                    const originalAmount = parseFloat(servicePrices[serviceId] || 0);
+                    const rawServicePrice = servicePrices[serviceId];
+
+                    const originalAmount =
+                        rawServicePrice === null ||
+                        rawServicePrice === undefined ||
+                        rawServicePrice === ''
+                            ? null
+                            : Number(rawServicePrice);
 
                     // Check if we have previous values for this service (original amount or discount)
                     let previousDiscount = 0;
@@ -3034,7 +3026,9 @@
                     }
 
                     const serviceOriginalAmount = previousOriginal !== null ? previousOriginal : originalAmount;
-                    const serviceFinalAmount = Math.max(0, serviceOriginalAmount - previousDiscount);
+                    const serviceFinalAmount = serviceOriginalAmount === null
+                    ? null
+                    : Math.max(0, serviceOriginalAmount - previousDiscount);
                     serviceBreakdownData[`service_${serviceId}`] = {
                         id: serviceId,
                         type: 'service',
@@ -3064,11 +3058,17 @@
                         extra_service: selectedOption.dataset.extraServiceName || selectedOption.textContent.trim(),
                     } : null);
                 if (extraService) {
-                    const originalAmount = parseFloat(
-                        extraServicePrices[extraServiceId] ??
-                        (selectedOption ? selectedOption.dataset.extraServiceAmount : 0) ??
-                        0
-                    ) || 0;
+                    const rawExtraPrice =
+                    extraServicePrices[extraServiceId] ??
+                    selectedOption?.dataset.extraServiceAmount ??
+                    null;
+
+                const originalAmount =
+                    rawExtraPrice === null ||
+                    rawExtraPrice === undefined ||
+                    rawExtraPrice === ''
+                        ? null
+                        : Number(rawExtraPrice);
 
                     // Check if we have previous values for this extra service
                     let previousDiscount = 0;
@@ -3100,7 +3100,9 @@
                     }
 
                     const extraOriginalAmount = previousOriginal !== null ? previousOriginal : originalAmount;
-                    const extraFinalAmount = Math.max(0, extraOriginalAmount - previousDiscount);
+                    const extraFinalAmount = extraOriginalAmount === null
+                    ? null
+                    : Math.max(0, extraOriginalAmount - previousDiscount);
                     serviceBreakdownData[`extra_${extraServiceId}`] = {
                         id: extraServiceId,
                         type: 'extra_service',
@@ -3119,25 +3121,34 @@
             // Render table rows
             Object.keys(serviceBreakdownData).forEach(key => {
                 const item = serviceBreakdownData[key];
-                const finalAmount = item.original_amount - item.discount_amount;
+                const finalAmount = item.final_amount;
 
                 const row = document.createElement('tr');
                 row.setAttribute('data-key', key);
 
                 // If original amount is zero, render an editable original amount input
-                const originalCellHtml = (item.original_amount === 0) ?
-                    `<input type="number" step="0.01" min="0" class="form-control form-control-sm original-input text-end" data-key="${key}" value="${item.original_amount.toFixed(2)}">` :
-                    `₹${item.original_amount.toFixed(2)}`;
+                const originalCellHtml =
+                (item.original_amount === null || item.original_amount === 0)
+                    ? `<input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        class="form-control form-control-sm original-input text-end"
+                        data-key="${key}"
+                        value="${item.original_amount === null ? '' : item.original_amount.toFixed(2)}"
+                        placeholder="Enter Original Amount">`
+                    : `₹${item.original_amount.toFixed(2)}`;
 
                 row.innerHTML = `
                     <td>${item.type === 'extra_service' ? 'Extra service · ' : ''}${item.name}</td>
                     <td class="text-end">${originalCellHtml}</td>
                         <td class="text-end discount-amount">₹${item.discount_amount.toFixed(2)}</td>
                         <td class="text-end">
-                            <input type="number" step="0.01" min="0"
+                            <input type="number" step="0.01" min="0" required
                                 class="form-control form-control-sm final-input text-end"
                                 data-key="${key}"
-                                value="${finalAmount.toFixed(2)}"
+                                value="${finalAmount === null ? '' : finalAmount.toFixed(2)}"
                                 placeholder="Final">
                         </td>
                     <td class="text-center">
@@ -3162,18 +3173,45 @@
                     // Any change to final should cancel manual override
                     isManualTotalEdited = false;
                     const key = this.getAttribute('data-key');
-                    let finalVal = parseFloat(this.value);
-                    if (isNaN(finalVal)) finalVal = 0;
+                    if (this.value.trim() === '') {
+                        userEditedFinalKeys.delete(key);
+                    } else {
+                        userEditedFinalKeys.add(key);
+                    }
+                    let finalVal = this.value.trim() === ''
+                    ? null
+                    : Number(this.value);
                     const originalAmount = serviceBreakdownData[key].original_amount;
 
                     // Ensure final amount is not negative
-                    if (finalVal < 0) {
-                        finalVal = 0;
-                        this.value = '0.00';
-                    }
+                   if (finalVal !== null && finalVal < 0) {
+                    this.setCustomValidity('Final Amount cannot be negative.');
+                    serviceBreakdownData[key].final_amount = null;
+                    updateBreakdownTotals();
+                    return;
+                }
+
+                this.setCustomValidity('');
 
                     // Compute discount = original - final
-                    const discount = parseFloat((originalAmount - finalVal).toFixed(2));
+                    if (
+                        finalVal === null ||
+                        originalAmount === null ||
+                        !Number.isFinite(finalVal) ||
+                        finalVal > originalAmount
+                    ) {
+                        serviceBreakdownData[key].final_amount = null;
+                        serviceBreakdownData[key].discount_amount = 0;
+
+                        updateBreakdownTotals();
+                        return;
+                    }
+
+                    const discount = parseFloat(
+                        (originalAmount - finalVal).toFixed(2)
+                    );
+
+                    serviceBreakdownData[key].final_amount = finalVal;
                     serviceBreakdownData[key].discount_amount = discount;
 
                     // Update discount cell text
@@ -3195,36 +3233,61 @@
                     // Changing original amount should cancel manual override
                     isManualTotalEdited = false;
                     const key = this.getAttribute('data-key');
-                    let newOriginal = parseFloat(this.value) || 0;
+                    let newOriginal = this.value.trim() === ''
+                    ? null
+                    : Number(this.value);
 
-                    if (newOriginal < 0) {
-                        newOriginal = 0;
-                        this.value = '0.00';
+                    if (newOriginal !== null && newOriginal < 0) {
+                    newOriginal = null;
+                    this.value = '';
                     }
 
                     // Update the data model
                     if (serviceBreakdownData[key]) {
-                        serviceBreakdownData[key].original_amount = newOriginal;
+                        const item = serviceBreakdownData[key];
+                        const priorOriginal = item.original_amount;
+                        // Manually priced row (no master price): Sales must enter
+                        // both amounts. A Final the user did not type (e.g. the 0
+                        // derived from a 0 master price) is cleared, never derived
+                        // from Original, so a stale 0 cannot become a silent discount.
+                        const finalNeedsEntry = item.final_amount === null || (
+                            !userEditedFinalKeys.has(key) &&
+                            item.final_amount === priorOriginal
+                        );
 
-                        // Ensure discount does not exceed new original
-                        if (serviceBreakdownData[key].discount_amount > newOriginal) {
-                            serviceBreakdownData[key].discount_amount = newOriginal;
-                        }
+                    item.original_amount = newOriginal;
 
-                        // Update final input value = original - discount
-                        const row = this.closest('tr');
-                        const finalVal = parseFloat((serviceBreakdownData[key].original_amount -
-                            serviceBreakdownData[key].discount_amount).toFixed(2));
-                        const finalInput = row.querySelector('.final-input');
-                        if (finalInput) finalInput.value = finalVal.toFixed(2);
+                    if (newOriginal === null || finalNeedsEntry) {
+                        item.final_amount = null;
+                        item.discount_amount = 0;
+                    } else if (item.final_amount !== null) {
+                        item.final_amount = Math.min(
+                            item.final_amount,
+                            newOriginal
+                        );
 
-                        // Update discount cell text
-                        const discountCell = row.querySelector('.discount-amount');
-                        if (discountCell) discountCell.textContent =
-                            `₹${serviceBreakdownData[key].discount_amount.toFixed(2)}`;
+                        item.discount_amount = parseFloat(
+                            (newOriginal - item.final_amount).toFixed(2)
+                        );
+                    }
 
-                        // Update totals
-                        updateBreakdownTotals();
+                    const row = this.closest('tr');
+                    const finalInput = row.querySelector('.final-input');
+
+                    if (finalInput) {
+                        finalInput.value = item.final_amount === null
+                            ? ''
+                            : item.final_amount.toFixed(2);
+                    }
+
+                    const discountCell = row.querySelector('.discount-amount');
+
+                    if (discountCell) {
+                        discountCell.textContent =
+                            `₹${item.discount_amount.toFixed(2)}`;
+                    }
+
+                    updateBreakdownTotals();
                     }
                 });
             });
@@ -3277,7 +3340,11 @@
                 if (!pendingAmountDisplay || !pendingAmountValueHidden) return;
 
                 // Use current total if available, otherwise fallback to initial pending calc
-                const currentTotal = parseFloat(totalAmountInput.value) || parseFloat(initialPendingAmount) || 0;
+                const enteredTotal = totalAmountInput.value.trim();
+
+                const currentTotal = enteredTotal === ''
+                    ? Number(initialPendingAmount) || 0
+                    : Number(enteredTotal);
                 const approved = parseFloat(approvedPaidSum) || 0;
                 let pending = currentTotal - approved;
                 if (isNaN(pending) || pending < 0) pending = 0;
@@ -3294,19 +3361,49 @@
             let totalOriginal = 0;
             let totalDiscount = 0;
             let totalFinal = 0;
+            let hasIncompletePricing = false;
 
             Object.values(serviceBreakdownData).forEach(item => {
+                if (
+                    item.original_amount === null ||
+                    item.final_amount === null ||
+                    !Number.isFinite(item.original_amount) ||
+                    !Number.isFinite(item.final_amount) ||
+                    item.original_amount < 0 ||
+                    item.final_amount < 0 ||
+                    item.final_amount > item.original_amount
+                ) {
+                    hasIncompletePricing = true;
+                    return;
+                }
+
+                const finalAmount = item.final_amount;
+
+                item.discount_amount = parseFloat(
+                    (item.original_amount - finalAmount).toFixed(2)
+                );
+
                 totalOriginal += item.original_amount;
                 totalDiscount += item.discount_amount;
-                const finalAmount = Math.max(0, item.original_amount - item.discount_amount);
-                item.final_amount = parseFloat(finalAmount.toFixed(2));
-                item.fees_percent = normalizeFeePercent(item.fees_percent ?? item.gst_percent ?? 0);
-                item.fees_amount = calculateFeeAmount(finalAmount, item.fees_percent);
-                item.amount_after_fees = calculateAmountAfterFees(finalAmount, item.fees_percent);
+                totalFinal += finalAmount;
+
+                item.fees_percent = normalizeFeePercent(
+                    item.fees_percent ?? item.gst_percent ?? 0
+                );
+
+                item.fees_amount = calculateFeeAmount(
+                    finalAmount,
+                    item.fees_percent
+                );
+
+                item.amount_after_fees = calculateAmountAfterFees(
+                    finalAmount,
+                    item.fees_percent
+                );
+
                 delete item.gst_percent;
                 delete item.gst_amount;
                 delete item.amount_after_gst;
-                totalFinal += finalAmount;
             });
 
             // Update footer totals
@@ -3331,12 +3428,22 @@
             }
 
             // Update hidden fields
-            serviceAmountInput.value = totalOriginal.toFixed(2);
-            discountAmountInput.value = totalDiscount.toFixed(2);
+            serviceAmountInput.value = hasIncompletePricing
+            ? ''
+            : totalOriginal.toFixed(2);
+
+        discountAmountInput.value = hasIncompletePricing
+            ? ''
+            : totalDiscount.toFixed(2);
 
             // Save service details as JSON
             const detailsArray = Object.values(serviceBreakdownData);
             serviceDetailsInput.value = JSON.stringify(detailsArray);
+
+            if (hasIncompletePricing) {
+            totalAmountInput.value = '';
+            totalFinalAmountDisplay.textContent = 'Complete pricing';
+           }
 
             // Update pending display whenever totals change
             try {
@@ -3364,7 +3471,7 @@
             const servicesSelect = document.getElementById('services');
             const extraServicesSelect = document.getElementById('extra_services');
 
-            // Owner uses the independent status-only form; the old extras picker
+            // The follow-up form may be absent in read-only workspaces; the old extras picker
             // is intentionally absent from every ordinary follow-up form.
             if (!statusSelect || !servicesSelect) return;
 
@@ -3435,6 +3542,100 @@
                 });
             }
 
+
+function reconcileManualBookingTotal(manualTotal) {
+    const rows = Object.values(serviceBreakdownData);
+    const toCents = value => Math.round(Number(value) * 100);
+
+    if (
+        rows.length === 0 ||
+        !Number.isFinite(manualTotal) ||
+        manualTotal < 0 ||
+        rows.some(row =>
+            row.original_amount === null ||
+            row.final_amount === null ||
+            !Number.isFinite(row.original_amount) ||
+            !Number.isFinite(row.final_amount)
+        )
+    ) {
+        alert('Complete Original and Final Amount for every service first.');
+        return false;
+    }
+
+    const target = toCents(manualTotal);
+    const current = rows.reduce(
+        (sum, row) => sum + toCents(row.final_amount), 0
+    );
+    const maximum = rows.reduce(
+        (sum, row) => sum + toCents(row.original_amount), 0
+    );
+
+    if (target > maximum) {
+        alert(
+            'Final Total cannot exceed Original Total. ' +
+            'Update the service Original Amount first.'
+        );
+        return false;
+    }
+
+    let difference = target - current;
+
+    // Work from the last selected row backward.
+    for (let index = rows.length - 1;
+         index >= 0 && difference !== 0;
+         index--) {
+
+        const row = rows[index];
+        let finalCents = toCents(row.final_amount);
+        const originalCents = toCents(row.original_amount);
+
+        if (difference < 0) {
+            const reduction = Math.min(finalCents, -difference);
+            finalCents -= reduction;
+            difference += reduction;
+        } else {
+            const increase = Math.min(
+                originalCents - finalCents,
+                difference
+            );
+            finalCents += increase;
+            difference -= increase;
+        }
+
+        row.final_amount = finalCents / 100;
+        row.discount_amount =
+            (originalCents - finalCents) / 100;
+    }
+
+    if (difference !== 0) {
+        alert('Unable to reconcile the selected booking total.');
+        return false;
+    }
+
+                // Rebuild the visible rows and saved pricing JSON.
+            buildServiceBreakdownTable();
+
+            // Verify the actual final amounts, not only the hidden total field.
+            const reconciledTotal = Object.values(serviceBreakdownData)
+                .reduce((sum, row) => {
+                    if (
+                        row.final_amount === null ||
+                        !Number.isFinite(row.final_amount)
+                    ) {
+                        return NaN;
+                    }
+
+                    return sum + toCents(row.final_amount);
+                }, 0);
+
+            if (!Number.isFinite(reconciledTotal) || reconciledTotal !== target) {
+                alert('Service Final Amounts do not match the booking total.');
+                return false;
+            }
+
+            return true;
+            }
+
             // Save Total button
             if (saveTotalBtn) {
                saveTotalBtn.addEventListener('click', function() {
@@ -3463,12 +3664,17 @@
                 return;
             }
 
+            if (!reconcileManualBookingTotal(manualTotal)) {
+            return;
+            }
+
             markPricingRevised();
 
-                    // Update display and mark manual override
-                    totalFinalAmountDisplay.textContent = `₹${manualTotal.toFixed(2)}`;
-                    totalAmountInput.value = manualTotal.toFixed(2);
-                    isManualTotalEdited = true;
+            // The edited total is now represented in individual rows.
+            isManualTotalEdited = false;
+            totalAmountInput.value = manualTotal.toFixed(2);
+            totalFinalAmountDisplay.textContent =
+                `₹${manualTotal.toFixed(2)}`;
                     // Recalculate pending based on manual total
                     try {
                         updatePendingDisplay();

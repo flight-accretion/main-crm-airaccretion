@@ -24,10 +24,12 @@ class WhatsAppInboxController extends Controller
         return view(
             'admin.pages.whatsapp.inbox',
             [
-                'agents' =>
-                    $visibility->agentFilterUsers(
-                        Auth::user()
-                    ),
+                'agents' => $visibility->agentFilterUsers(
+                Auth::user(),
+                $this->inboxChannel()
+            ),
+
+            'inboxChannel' => $this->inboxChannel(),
             ]
         );
     }
@@ -39,8 +41,10 @@ class WhatsAppInboxController extends Controller
         $this->ensureInboxUser();
 
         $user = Auth::user();
-        $query = $visibility
-            ->visibleConversationsQuery($user);
+        $query = $visibility->visibleConversationsQuery(
+        $user,
+        $this->inboxChannel()
+       );
 
         $search = trim((string) $request->query('search'));
 
@@ -65,6 +69,16 @@ class WhatsAppInboxController extends Controller
                 }
             );
         }
+
+        if (
+    $this->inboxChannel() === 'operations'
+        && $request->filled('agent_id')
+    ) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Agent filter is not available for Operations.',
+        ], 422);
+    }
 
         if ($request->filled('agent_id')) {
             $allowedAgentIds = $visibility
@@ -94,7 +108,13 @@ class WhatsAppInboxController extends Controller
             'on_case' => (clone $query)->whereHas('lead.operationCases', fn($case) => $case->whereNull('completed_at'))->count(),
             'old_unread' => (clone $query)->where('unread_count', '>', 0)->where('last_message_at', '<', now()->subDay())->count(),
         ] + app(\App\Services\WhatsApp\WhatsAppResponseTimeService::class)
-            ->summary($visibility->visibleConversationsQuery($user), (string) $user->id);
+            ->summary(
+            $visibility->visibleConversationsQuery(
+                $user,
+                $this->inboxChannel()
+            ),
+            (string) $user->id . ':' . $this->inboxChannel()
+        );
         if ($request->query('status') === 'unread') $query->where('unread_count', '>', 0);
         if ($request->query('status') === 'read') $query->where('unread_count', 0);
         if ($request->query('status') === 'on_case') $query->whereHas('lead.operationCases', fn($case) => $case->whereNull('completed_at'));
@@ -157,10 +177,11 @@ class WhatsAppInboxController extends Controller
         $this->ensureInboxUser();
 
         abort_unless(
-            $visibility->canAccessConversation(
-                Auth::user(),
-                $conversation
-            ),
+           $visibility->canAccessConversation(
+            Auth::user(),
+            $conversation,
+            $this->inboxChannel()
+          ),
             403
         );
 
@@ -194,7 +215,12 @@ class WhatsAppInboxController extends Controller
         $hasMore = $page->count() > $messageLimit;
         $messages = $page->take($messageLimit)->reverse()->values();
 
+        $customerWindow = app(
+        \App\Services\WhatsApp\CustomerServiceWindow::class
+    )->status($conversationModel);
+
         return response()->json([
+            'customer_window' => $customerWindow,
             'conversation' =>
                 $this->conversationPayload(
                     $conversationModel
@@ -238,12 +264,14 @@ class WhatsAppInboxController extends Controller
                             'body' => $message->body,
                             'message_type' => $message->message_type,
                             'media_url' =>
-                                $message->google_drive_file_id
-                                    ? route(
-                                        'admin.whatsapp.media.show',
-                                        $message->id
-                                    )
-                                    : null,
+                            $message->google_drive_file_id
+                                ? route(
+                                    $this->inboxChannel() === 'operations'
+                                        ? 'admin.operations-whatsapp.media.show'
+                                        : 'admin.whatsapp.media.show',
+                                    $message->id
+                                )
+                                : null,
                             'media_mime_type' =>
                                 $message->media_mime_type,
                             'provider_status' =>
@@ -265,9 +293,10 @@ class WhatsAppInboxController extends Controller
 
         abort_unless(
             $visibility->canAccessConversation(
-                Auth::user(),
-                $conversation
-            ),
+            Auth::user(),
+            $conversation,
+            $this->inboxChannel()
+        ),
             403
         );
 
@@ -276,7 +305,8 @@ class WhatsAppInboxController extends Controller
             'read_cleared' =>
                 $visibility->markReadForUser(
                     Auth::user(),
-                    $conversation
+                    $conversation,
+                    $this->inboxChannel()
                 ),
         ]);
     }
@@ -288,16 +318,19 @@ class WhatsAppInboxController extends Controller
         WhatCrmOutboundMessageService $outbound
     ) {
         $this->ensureInboxUser();
+        $isOperations = $this->inboxChannel() === 'operations';
 
         abort_unless(
             $visibility->canAccessConversation(
-                Auth::user(),
-                $conversation
-            ),
+            Auth::user(),
+            $conversation,
+            $this->inboxChannel()
+        ),
             403
         );
 
         $validated = $request->validate([
+            ...($isOperations ? ['request_id' => ['required', 'uuid']] : []),
             'message_type' => [
                 'nullable',
                 Rule::in([
@@ -368,18 +401,34 @@ class WhatsAppInboxController extends Controller
             ])
             ->findOrFail($conversation);
 
+            $window = app(
+                \App\Services\WhatsApp\CustomerServiceWindow::class
+            )->status($conversationModel);
+
+            if (!$isOperations && !$window['open']) {
+                return response()->json([
+                    'success' => false,
+                    'code' => 'CUSTOMER_WINDOW_CLOSED',
+                    'message' => '24-hour customer service window is closed. Ask the customer to message again or use an approved WhatsApp template through the existing template workflow.',
+                    'customer_window' => $window,
+                ], 422);
+            }
+
         try {
-            $result = $outbound->sendMessage(
+            $requestId = $validated['request_id'] ?? null;
+            unset($validated['request_id']);
+            $send = fn () => $outbound->sendMessage(
                 array_merge(
                     $validated,
                     [
-                        'number' =>
-                            optional(
+                        'number' => $isOperations
+                            ? app(\App\Services\WhatsApp\OperationsConversationAddress::class)->recipient($conversationModel)
+                            : (optional(
                                 $conversationModel->contact
                             )->normalized_phone
                             ?: optional(
                                 $conversationModel->contact
-                            )->raw_phone,
+                            )->raw_phone),
                         'name' =>
                             optional(
                                 $conversationModel->contact
@@ -390,9 +439,21 @@ class WhatsAppInboxController extends Controller
                         'assigned_agent_user_id' =>
                             $conversationModel->assigned_user_id
                             ?: Auth::id(),
+                            'conversation_id' => $conversationModel->id,
                     ]
-                )
+                ),
+                $this->inboxChannel()
             );
+
+            if ($isOperations) {
+                $result = app(\App\Services\WhatsApp\OperationsReplyAttempts::class)->send(
+                    $requestId, $conversationModel->id, Auth::id(), $validated, $send
+                );
+
+                return response()->json($result, $result['http_status']);
+            }
+
+            $result = $send();
         } catch (InvalidArgumentException $exception) {
             return response()->json([
                 'success' => false,
@@ -403,7 +464,7 @@ class WhatsAppInboxController extends Controller
                 'CRM inbox WhatCRM send failed',
                 [
                     'conversation_id' => $conversation,
-                    'error' => $exception->getMessage(),
+                    'exception_type' => get_class($exception),
                 ]
             );
 
@@ -426,14 +487,15 @@ class WhatsAppInboxController extends Controller
             ->with('conversation')
             ->findOrFail($message);
 
-        abort_unless(
-            $messageModel->conversation
-            && $visibility->canAccessConversation(
-                Auth::user(),
-                $messageModel->conversation_id
-            ),
-            403
-        );
+            abort_unless(
+                $messageModel->conversation
+                && $visibility->canAccessConversation(
+                    Auth::user(),
+                    $messageModel->conversation_id,
+                    $this->inboxChannel()
+                ),
+                403
+            );
 
         abort_unless($messageModel->google_drive_file_id, 404);
         abort_unless(app(WhatsAppHistoryRetentionService::class)
@@ -521,29 +583,38 @@ class WhatsAppInboxController extends Controller
         ];
     }
 
-    private function ensureInboxUser(): void
-    {
-        $role = optional(Auth::user()->userType)->user_type;
+        private function ensureInboxUser(): void
+        {
+            $role = optional(Auth::user()->userType)->user_type;
 
-        abort_unless(
-            $role === UserType::SUPER_ADMIN
-            || in_array(
-                $role,
-                UserType::ADMIN_ROLES,
-                true
-            )
-            || in_array(
+            $isPrivileged =
+                $role === UserType::SUPER_ADMIN
+                || $role === UserType::OWNER
+                || in_array($role, UserType::ADMIN_ROLES, true);
+
+            $isSales = in_array(
                 $role,
                 UserType::SALES_ROLES,
                 true
-            )
-            || in_array(
+            );
+
+            $isOperations = in_array(
                 $role,
                 UserType::OPERATIONS_ROLES,
                 true
-            )
-            || $role === UserType::OWNER,
-            403
-        );
-    }
+            );
+
+            $allowed = $this->inboxChannel() === 'operations'
+                ? ($isPrivileged || $isOperations)
+                : ($isPrivileged || $isSales);
+
+            abort_unless($allowed, 403);
+        }
+
+      private function inboxChannel(): string
+        {
+            return request()->routeIs('admin.operations-whatsapp.*')
+                ? 'operations'
+                : 'sales';
+        }
 }

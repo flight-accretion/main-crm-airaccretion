@@ -47,6 +47,11 @@ class WhatCrmMessageIngestionServiceTest extends TestCase
         DB::reconnect('sqlite');
 
         $this->createSchema();
+        (require database_path('migrations/2026_09_23_160200_create_review_conversations_table.php'))->up();
+        require_once database_path('migrations/2026_09_07_155628_create_lead_ai_scoring_settings_table.php');
+        require_once database_path('migrations/2026_09_09_150100_create_kpi_outreach_tables.php');
+        (new \CreateLeadAiScoringSettingsTable())->up();
+        (new \CreateKpiOutreachTables())->up();
     }
 
     protected function tearDown(): void
@@ -908,6 +913,7 @@ class WhatCrmMessageIngestionServiceTest extends TestCase
         Schema::create('whatsapp_conversations', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->uuid('contact_id');
+            $table->string('channel', 20)->default('sales');
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();

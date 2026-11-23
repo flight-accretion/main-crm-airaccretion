@@ -15,6 +15,7 @@ use App\Exports\PaymentReportExport;
 use App\Services\ActivityAuditService;
 use Illuminate\Support\Facades\Storage;
 use Maatwebsite\Excel\Facades\Excel;
+use App\Models\Lead;
 
 class PaymentReviewController extends Controller
 {
@@ -36,9 +37,141 @@ class PaymentReviewController extends Controller
         return null;
     }
 
+    private function lockPaymentForDecision($followupId): array
+{
+    // Read the lead ID first; no write is performed here.
+    $reference = LeadFollowup::findOrFail($followupId);
+
+    // Same first lock as CustomerPaymentReversalService.
+    Lead::whereKey($reference->lead_id)
+        ->lockForUpdate()
+        ->firstOrFail();
+
+    $followup = LeadFollowup::whereKey($followupId)
+        ->lockForUpdate()
+        ->firstOrFail();
+
+    // Historical audits must remain visible after reversal.
+    $audits = PaymentAuditTrail::withReversed()
+        ->where('lead_followup_id', $followup->id)
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->lockForUpdate()
+        ->get();
+
+    $finalized = $audits->contains(function ($audit) {
+        return in_array(
+            (int) $audit->payment_status,
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES,
+            true
+        );
+    });
+
+    return [$followup, $audits->first(), $finalized];
+}
+
+    /**
+     * Decision guard, evaluated after lockPaymentForDecision().
+     * The canonical decision target is the submitted payment follow-up:
+     * it carries a submitted audit (3/4), or legacy-style no audit while the
+     * follow-up itself is a full/partial payment with a positive amount.
+     * Approval/rejection children (status 8/9) copy received_amount but are
+     * never decision targets, so they can never mint a second approved audit.
+     */
+    private function paymentDecisionConflict(LeadFollowup $followup, ?PaymentAuditTrail $latestAudit, bool $finalized)
+    {
+        if ($finalized) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This payment has already been approved or rejected.',
+            ], 409);
+        }
+
+        $isSubmission = $latestAudit
+            ? in_array((int) $latestAudit->payment_status, [
+                PaymentAuditTrail::STATUS_FULL_PAYMENT_RECEIVED_SUBMITTED,
+                PaymentAuditTrail::STATUS_PARTIAL_PAYMENT_RECEIVED_SUBMITTED,
+            ], true)
+            : (in_array((int) $followup->status, [
+                LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+                LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+            ], true) && (float) $followup->received_amount > 0);
+
+        if (!$isSubmission) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only a submitted customer payment can be approved or rejected.',
+            ], 422);
+        }
+
+        return null;
+    }
+
+    /**
+     * Finalize the submitted payment's own audit as approved. Same fields as the
+     * existing individual approval; when no audit exists the row is created on the
+     * submitted follow-up exactly like approveAll(), so approval is never a no-op.
+     */
+    private function approveSubmittedPayment(LeadFollowup $followup, ?PaymentAuditTrail $latestAudit, string $paidDate, Request $request, string $defaultNarration): PaymentAuditTrail
+    {
+        if ($latestAudit) {
+            PaymentAuditTrail::where('lead_followup_id', $followup->id)
+                ->update([
+                    'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
+                    'payment_method' => $request->payment_method,
+                    'paid_date' => $paidDate,
+                    'narration' => $request->narration,
+                    'updated_at' => now()
+                ]);
+
+            return PaymentAuditTrail::where('lead_followup_id', $followup->id)->firstOrFail();
+        }
+
+        return PaymentAuditTrail::create([
+            'id' => Str::uuid(),
+            'lead_followup_id' => $followup->id,
+            'paid_amount' => $followup->received_amount,
+            'paid_date' => $paidDate,
+            'payment_method' => $request->payment_method,
+            'narration' => $request->narration ?? $defaultNarration,
+            'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
+            'created_by' => auth()->id(),
+        ]);
+    }
+
+    /**
+     * Finalize the submitted payment's own audit as rejected (same as rejectAll()):
+     * submitted amount, date and method stay intact. A later customer resubmission
+     * is a new follow-up with its own submitted audit and is unaffected.
+     */
+    private function rejectSubmittedPayment(LeadFollowup $followup, ?PaymentAuditTrail $latestAudit, Request $request, string $defaultNarration): PaymentAuditTrail
+    {
+        if ($latestAudit) {
+            PaymentAuditTrail::where('lead_followup_id', $followup->id)
+                ->update([
+                    'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
+                    'narration' => $request->narration ?? $defaultNarration,
+                    'updated_at' => now()
+                ]);
+
+            return PaymentAuditTrail::where('lead_followup_id', $followup->id)->firstOrFail();
+        }
+
+        return PaymentAuditTrail::create([
+            'id' => Str::uuid(),
+            'lead_followup_id' => $followup->id,
+            'paid_amount' => $followup->received_amount,
+            'paid_date' => now(),
+            'payment_method' => $request->payment_method ?? 'Manual Rejection',
+            'narration' => $request->narration ?? $defaultNarration,
+            'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
+            'created_by' => auth()->id(),
+        ]);
+    }
+
     private function paymentAuditAlreadyFinalized($followupId): bool
     {
-        return PaymentAuditTrail::query()
+        return PaymentAuditTrail::withReversed()
             ->where('lead_followup_id', $followupId)
             ->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES)
             ->exists();
@@ -154,7 +287,7 @@ class PaymentReviewController extends Controller
             // Pending chip count: leads with an unreviewed payment under the current filters
             // (these leads are never hidden by the "all reviewed" rule below, so the count matches the list).
             $pendingLeadCount = (clone $query)->setEagerLoads([])
-                ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES))
+                ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES))
                 ->distinct()->count('lead_id');
 
             // Apply payment status filter (approval status from audit trail)
@@ -167,17 +300,21 @@ class PaymentReviewController extends Controller
                     $query->whereHas('paymentAuditTrail', function ($q) {
                         $q->where('payment_status', 2);
                     });
-                } elseif ($paymentStatus === 'pending') {
-                    $query->whereDoesntHave('paymentAuditTrail', function ($q) {
-                        $q->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES);
-                    });
-                }
+               } elseif ($paymentStatus === 'pending') {
+    $query->whereDoesntHave('paymentAuditTrail', function ($q) {
+        $q->withReversed()
+            ->whereIn(
+                'payment_status',
+                PaymentAuditTrail::FINAL_REVIEW_STATUSES
+            );
+    });
+}
             }
 
             // Apply the existing reviewed-lead visibility rule before counting or slicing pages.
             if ($status !== 'all' && $status !== 3 && $status !== 4) {
                 $visibleLeadIds = (clone $query)->setEagerLoads([])->select('lead_id')
-                    ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
+                    ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
                 $query->whereIn('lead_id', $visibleLeadIds);
             }
 
@@ -206,23 +343,32 @@ class PaymentReviewController extends Controller
             $auditsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $allPayments->pluck('id'))
                 ->orderBy('created_at', 'desc')->get()->groupBy('lead_followup_id');
 
+            // Filters select bookings, not which installments contribute to their balance.
+            // PaymentAuditTrail's effective scope excludes audited reversals, as in
+            // EffectiveCustomerPayments. Batch both readers for the current page.
+            $approvedByLead = PaymentAuditTrail::query()
+                ->join('lead_followups as paid_followup', 'paid_followup.id', '=', 'payment_audit_trail.lead_followup_id')
+                ->whereIn('paid_followup.lead_id', $pageLeadIds)
+                ->where('payment_audit_trail.payment_status', PaymentAuditTrail::STATUS_APPROVED)
+                ->groupBy('paid_followup.lead_id')
+                ->selectRaw('paid_followup.lead_id, SUM(payment_audit_trail.paid_amount) AS approved_amount')
+                ->pluck('approved_amount', 'paid_followup.lead_id');
+            $pricingByLead = LeadFollowup::latestPricingSnapshotsForLeads($pageLeadIds);
+
             // Group by lead_id and process
             $mappedPayments = $allPayments
                 ->groupBy('lead_id')
-                ->map(function ($group) use ($auditsByFollowup) {
+                ->map(function ($group) use ($auditsByFollowup, $approvedByLead, $pricingByLead) {
                     // Get the latest followup entry
                     $latest = $group->sortByDesc('created_at')->first();
                     $client = $latest->enquiry->client ?? null;
                     $ride = $latest->enquiry->rideSegments->first() ?? null;
-                    $totalAmount = (float) $latest->total_amount;
+                    $totalAmount = (float) ($pricingByLead->get($latest->lead_id)?->total_amount ?? 0);
 
                     // Calculate received amount only from approved payments (audit trail status = 1)
                     $groupAudits = $group->pluck('id')
                         ->flatMap(fn ($id) => $auditsByFollowup->get($id, collect()));
-                    $approvedPayments = $groupAudits
-                        ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED);
-
-                    $totalReceivedApproved = $approvedPayments->sum('paid_amount');
+                    $totalReceivedApproved = round((float) $approvedByLead->get($latest->lead_id, 0), 2);
 
                     // Also calculate total received as the sum of received_amount fields on followup records
                     // This represents the receipts submitted by users (may be unreviewed)
@@ -242,11 +388,11 @@ class PaymentReviewController extends Controller
 
                     $allFollowupsReviewed = count($followupIds) > 0 && $reviewedFollowupCount >= count($followupIds);
 
-                    // Determine payment status based on followup receipts (what's been received regardless of audit)
+                    // Current payment state uses effective approved cash, not submitted attempts.
                     $paymentStatus = 'Unpaid';
-                    if ($totalReceivedFromFollowups >= $totalAmount && $totalAmount > 0) {
+                    if ($totalReceivedApproved >= $totalAmount && $totalAmount > 0) {
                         $paymentStatus = 'Full Paid';
-                    } elseif ($totalReceivedFromFollowups > 0) {
+                    } elseif ($totalReceivedApproved > 0) {
                         $paymentStatus = 'Partial Paid';
                     }
 
@@ -278,7 +424,8 @@ class PaymentReviewController extends Controller
                         'total_amount' => $totalAmount,
                         'received_amount' => $totalReceivedFromFollowups, // Sum of submitted receipts (may be unreviewed)
                         'received_amount_approved' => $totalReceivedApproved,
-                        'balance' => $totalAmount - $totalReceivedFromFollowups,
+                        'balance' => max(0, round($totalAmount - $totalReceivedApproved, 2)),
+                        'excess' => max(0, round($totalReceivedApproved - $totalAmount, 2)),
                         'status' => $latest->status ?? 'pending',
                         'created_at' => $latest->created_at,
                         'payment_status' => $paymentStatus,
@@ -317,7 +464,7 @@ class PaymentReviewController extends Controller
         $pending = LeadFollowup::query()
             ->whereNotNull('received_amount')->where('received_amount', '>', 0)
             ->whereIn('status', [LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED])
-            ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
+            ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
         $stale = (clone $pending)->where('created_at', '<', now()->subHours(72));
         $oldestStale = (clone $stale)->with('enquiry.client')->orderBy('created_at')->first();
         $oldest = (clone $pending)->min('created_at');
@@ -366,8 +513,24 @@ class PaymentReviewController extends Controller
             $id
         );
 
+        // Current agreed booking price, separate from historical payment price.
+        $currentPricing = LeadFollowup::latestPricingSnapshot(
+            (string) $followup->lead_id
+        );
+
+        $currentBookingAmount = $currentPricing !== null
+            ? (float) $currentPricing->total_amount
+            : (float) ($followup->total_amount ?? 0);
+
+        $currentApprovedReceived = (float) PaymentAuditTrail::query()
+            ->whereHas('leadFollowup', function ($query) use ($followup) {
+                $query->where('lead_id', $followup->lead_id);
+            })
+            ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
+            ->sum('paid_amount');
+
         // Get payment history for this lead from PaymentAuditTrail (to avoid duplicates)
-        $paymentHistory = PaymentAuditTrail::with(['leadFollowup.followedBy'])
+        $paymentHistory = PaymentAuditTrail::withReversed()->with(['leadFollowup.followedBy'])->when(app(\App\Services\EffectiveCustomerPayments::class)->available(), fn ($q) => $q->with('reversal'))
             ->whereHas('leadFollowup', function ($query) use ($followup) {
                 $query->where('lead_id', $followup->lead_id);
             })
@@ -375,6 +538,7 @@ class PaymentReviewController extends Controller
             ->get()
             ->map(function ($auditTrail) {
                 $followupRecord = $auditTrail->leadFollowup;
+                $reversal = app(\App\Services\EffectiveCustomerPayments::class)->available() ? $auditTrail->reversal : null;
 
                 // Determine status text based on audit trail payment_status
                 $statusText = '';
@@ -397,7 +561,13 @@ class PaymentReviewController extends Controller
 
                 return [
                     'id' => $followupRecord ? $followupRecord->id : $auditTrail->id,
-                    'amount' => $auditTrail->paid_amount,
+                     'amount' => $auditTrail->paid_amount,
+                    'payment_audit_id' => $auditTrail->id,
+                    'reversed' => $reversal !== null,
+                    'reversal' => $reversal,
+                    'can_reverse' => app(\App\Services\EffectiveCustomerPayments::class)->available()
+                        && $reversal === null && (int) $auditTrail->payment_status === 1 && (float) $auditTrail->paid_amount > 0
+                        && in_array(auth()->user()?->userType?->user_type, [\App\Models\UserType::SUPER_ADMIN, \App\Models\UserType::OWNER], true),
                     'total_amount' => $followupRecord ? $followupRecord->total_amount : 0,
                     'status' => $auditTrail->payment_status,
                     'status_text' => $statusText,
@@ -446,6 +616,11 @@ return response()->json([
 
     'followup' =>
         $followup,
+
+        'current_booking_amount' => $currentBookingAmount,
+        'current_approved_received' => $currentApprovedReceived,
+        'current_balance' => max(0, $currentBookingAmount - $currentApprovedReceived),
+        'current_excess' => max(0, $currentApprovedReceived - $currentBookingAmount),
 
     'client' =>
         $followup
@@ -507,7 +682,7 @@ return response()->json([
             ], 422);
         }
 
-        $isSuperAdmin = (auth()->user()->userType->user_type ?? '') === \App\Models\UserType::SUPER_ADMIN;
+        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
         if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
@@ -515,32 +690,32 @@ return response()->json([
             ], 403);
         }
 
-        $originalFollowup = LeadFollowup::findOrFail($id);
+        LeadFollowup::findOrFail($id);
 
-        if ($response = $this->rejectIfPaymentAuditFinalized($originalFollowup->id)) {
-            return $response;
+        // Parse received_date to Y-m-d format (start of day) before opening the transaction.
+        try {
+            $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)->startOfDay()->format('Y-m-d H:i:s');
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid date format. Please select a valid date.'
+            ], 422);
         }
 
         DB::beginTransaction();
         try {
-            // Parse received_date to Y-m-d format (start of day)
-            $parsedPaidDate = null;
-            try {
-                $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)->startOfDay()->format('Y-m-d H:i:s');
-            } catch (\Exception $e) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Invalid date format. Please select a valid date.'
-                ], 422);
+            // Lead -> follow-up -> audit locks, then re-check under the lock.
+            [$originalFollowup, $latestAudit, $finalized] = $this->lockPaymentForDecision($id);
+
+            if ($response = $this->paymentDecisionConflict($originalFollowup, $latestAudit, $finalized)) {
+                DB::rollBack();
+                return $response;
             }
 
             // Get latest followup for this lead
             $latestFollowup = LeadFollowup::where('lead_id', $originalFollowup->lead_id)
                 ->orderBy('created_at', 'desc')
                 ->first();
-
-            // Determine payment status based on amount comparison
-            $isFullPayment = $originalFollowup->received_amount >= $originalFollowup->total_amount;
 
             // Create NEW followup for approval with correct status codes
             $newFollowup = LeadFollowup::create([
@@ -562,19 +737,9 @@ return response()->json([
                 'next_followup_date' => $latestFollowup->next_followup_date,
             ]);
 
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
-            $oldPaymentStatus = $paymentAudit?->payment_status;
+            $oldPaymentStatus = $latestAudit?->payment_status;
+            $paymentAudit = $this->approveSubmittedPayment($originalFollowup, $latestAudit, $parsedPaidDate, $request, 'Payment approved');
 
-            PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)
-                ->update([
-                    'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
-                    'payment_method' => $request->payment_method,
-                    'paid_date' => $parsedPaidDate,
-                    'narration' => $request->narration,
-                    'updated_at' => now()
-                ]);
-
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
             app(ActivityAuditService::class)->record(
                 'payment',
                 'approved',
@@ -628,14 +793,18 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
-        $originalFollowup = LeadFollowup::findOrFail($id);
-
-        if ($response = $this->rejectIfPaymentAuditFinalized($originalFollowup->id)) {
-            return $response;
-        }
+        LeadFollowup::findOrFail($id);
 
         DB::beginTransaction();
         try {
+            // Lead -> follow-up -> audit locks, then re-check under the lock.
+            [$originalFollowup, $latestAudit, $finalized] = $this->lockPaymentForDecision($id);
+
+            if ($response = $this->paymentDecisionConflict($originalFollowup, $latestAudit, $finalized)) {
+                DB::rollBack();
+                return $response;
+            }
+
             // Get latest followup for this lead
             $latestFollowup = LeadFollowup::where('lead_id', $originalFollowup->lead_id)
                 ->orderBy('created_at', 'desc')
@@ -661,23 +830,17 @@ return response()->json([
                 'next_followup_date' => $latestFollowup->next_followup_date,
             ]);
 
-            // Create audit trail with correct status codes
-            $paymentAudit = PaymentAuditTrail::create([
-                'id' => Str::uuid(),
-                'lead_followup_id' => $newFollowup->id,
-                'paid_amount' => $originalFollowup->received_amount,
-                'paid_date' => now(),
-                'payment_method' => $request->payment_method ?? 'Manual Rejection',
-                'narration' => $request->narration ?? 'Payment rejected',
-                'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
-                'created_by' => auth()->id()
-            ]);
+            // Finalize the submitted payment's own audit (canonical target), as
+            // rejectAll() and rejectHistory() do, so it leaves the pending queue
+            // and can no longer be approved afterwards.
+            $oldPaymentStatus = $latestAudit?->payment_status;
+            $paymentAudit = $this->rejectSubmittedPayment($originalFollowup, $latestAudit, $request, 'Payment rejected');
 
             app(ActivityAuditService::class)->record(
                 'payment',
                 'rejected',
                 $paymentAudit,
-                ['payment_status' => null],
+                ['payment_status' => $oldPaymentStatus],
                 [
                     'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
                     'rejection_reason' => $request->narration ?? null,
@@ -685,7 +848,7 @@ return response()->json([
                 [
                     'lead_id' => $originalFollowup->lead_id,
                     'client_id' => $originalFollowup->enquiry?->client_id,
-                    'followup_id' => $newFollowup->id,
+                    'followup_id' => $originalFollowup->id,
                     'amount' => $originalFollowup->received_amount,
                 ]
             );
@@ -719,7 +882,7 @@ return response()->json([
         ]);
 
         // Only Super Admin can select a past date
-        $isSuperAdmin = (auth()->user()->userType->user_type ?? '') === \App\Models\UserType::SUPER_ADMIN;
+        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
         if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
@@ -727,23 +890,24 @@ return response()->json([
             ], 403);
         }
 
+        LeadFollowup::findOrFail($id);
+
+        // Parse received_date to Y-m-d format (start of day) before opening the transaction.
+        try {
+            $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)->startOfDay()->format('Y-m-d H:i:s');
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid date format. Please select a valid date.'
+            ], 422);
+        }
+
         DB::beginTransaction();
         try {
-            // Parse received_date to Y-m-d format (start of day)
-            $parsedPaidDate = null;
-            try {
-                $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)->startOfDay()->format('Y-m-d H:i:s');
-            } catch (\Exception $e) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Invalid date format. Please select a valid date.'
-                ], 422);
-            }
+            // Lead -> follow-up -> audit locks, then re-check under the lock.
+            [$originalFollowup, $latestAudit, $finalized] = $this->lockPaymentForDecision($id);
 
-            // Find the original payment followup entry
-            $originalFollowup = LeadFollowup::findOrFail($id);
-
-            if ($response = $this->rejectIfPaymentAuditFinalized($originalFollowup->id)) {
+            if ($response = $this->paymentDecisionConflict($originalFollowup, $latestAudit, $finalized)) {
                 DB::rollBack();
                 return $response;
             }
@@ -773,19 +937,9 @@ return response()->json([
                 'next_followup_date' => $latestFollowup->next_followup_date,
             ]);
 
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
-            $oldPaymentStatus = $paymentAudit?->payment_status;
+            $oldPaymentStatus = $latestAudit?->payment_status;
+            $paymentAudit = $this->approveSubmittedPayment($originalFollowup, $latestAudit, $parsedPaidDate, $request, 'Payment approved (from history)');
 
-            PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)
-                ->update([
-                    'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
-                    'payment_method' => $request->payment_method,
-                    'paid_date' => $parsedPaidDate,
-                    'narration' => $request->narration,
-                    'updated_at' => now()
-                ]);
-
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
             app(ActivityAuditService::class)->record(
                 'payment',
                 'approved',
@@ -829,12 +983,14 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
+        LeadFollowup::findOrFail($id);
+
         DB::beginTransaction();
         try {
-            // Find the original payment followup entry
-            $originalFollowup = LeadFollowup::findOrFail($id);
+            // Lead -> follow-up -> audit locks, then re-check under the lock.
+            [$originalFollowup, $latestAudit, $finalized] = $this->lockPaymentForDecision($id);
 
-            if ($response = $this->rejectIfPaymentAuditFinalized($originalFollowup->id)) {
+            if ($response = $this->paymentDecisionConflict($originalFollowup, $latestAudit, $finalized)) {
                 DB::rollBack();
                 return $response;
             }
@@ -864,21 +1020,15 @@ return response()->json([
                 'next_followup_date' => $latestFollowup->next_followup_date,
             ]);
 
-            // Create new audit trail entry for the new followup
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
-            $oldPaymentStatus = $paymentAudit?->payment_status;
+            // Finalize the submitted payment's own audit (existing history-rejection fields).
+            $oldPaymentStatus = $latestAudit?->payment_status;
 
-            PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)
-                ->update([
-                    'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
-                    'paid_amount' => $originalFollowup->received_amount,
-                    'paid_date' => now(),
-                    'payment_method' => $request->payment_method ?? 'Manual Rejection',
-                    'narration' => $request->narration ?? 'Payment rejected',
-                    'updated_at' => now()
-                ]);
-
-            $paymentAudit = PaymentAuditTrail::where('lead_followup_id', $originalFollowup->id)->first();
+            $paymentAudit = $this->rejectSubmittedPayment(
+                $originalFollowup,
+                $latestAudit,
+                $request,
+                'Payment rejected'
+            );
             app(ActivityAuditService::class)->record(
                 'payment',
                 'rejected',
@@ -924,7 +1074,7 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
-        $isSuperAdmin = (auth()->user()->userType->user_type ?? '') === \App\Models\UserType::SUPER_ADMIN;
+        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
         if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
@@ -932,19 +1082,28 @@ return response()->json([
             ], 403);
         }
 
-        DB::beginTransaction();
         try {
-            $parsedPaidDate = null;
-            try {
-                $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)->startOfDay()->format('Y-m-d H:i:s');
-            } catch (\Exception $e) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Invalid date format. Please select a valid date.'
-                ], 422);
-            }
+            $parsedPaidDate = \Carbon\Carbon::createFromFormat('Y-m-d', $request->received_date)
+                ->startOfDay()
+                ->format('Y-m-d H:i:s');
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid date format. Please select a valid date.'
+            ], 422);
+        }
+
+       DB::beginTransaction();
+
+try {
+    $processedCount = 0;
 
             $originalFollowup = LeadFollowup::findOrFail($id);
+
+            // Serialize payment decisions and reversals for this lead.
+\App\Models\Lead::whereKey($originalFollowup->lead_id)
+    ->lockForUpdate()
+    ->firstOrFail();
 
             // Get all payment-related followups for this lead that have partial/full payment status
             $paymentFollowups = LeadFollowup::where('lead_id', $originalFollowup->lead_id)
@@ -957,21 +1116,47 @@ return response()->json([
                 ->get();
 
             // Filter to only include followups that don't have approved/rejected audit trails
-            $followupsToProcess = $paymentFollowups->filter(function ($followup) {
-                $auditTrail = PaymentAuditTrail::where('lead_followup_id', $followup->id)->first();
-                // Only process if no audit trail exists OR audit trail is not approved (1) or rejected (2)
-                return !$auditTrail || !in_array($auditTrail->payment_status, PaymentAuditTrail::FINAL_REVIEW_STATUSES, true);
-            });
+           $followupsToProcess = $paymentFollowups->filter(function ($followup) {
+    // Include reversed audits when checking whether this payment
+    // was already finalized. Reversal does not reopen an installment.
+    $alreadyFinalized = PaymentAuditTrail::withReversed()
+        ->where('lead_followup_id', $followup->id)
+        ->whereIn(
+            'payment_status',
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES
+        )
+        ->exists();
 
-            $processedCount = 0;
-            foreach ($followupsToProcess as $followup) {
+    return !$alreadyFinalized;
+});
+
+          foreach ($followupsToProcess as $followup) {
+
+    $followup = LeadFollowup::whereKey($followup->id)
+        ->lockForUpdate()
+        ->firstOrFail();
+
+    $existingFinalAudit = PaymentAuditTrail::withReversed()
+        ->where('lead_followup_id', $followup->id)
+        ->whereIn(
+            'payment_status',
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES
+        )
+        ->exists();
+
+    if ($existingFinalAudit) {
+        continue;
+    }
                 // Update follow-up status to approve (8 = Approve)
                 $followup->status = 8;
                 $followup->followup_note = 'Payment Approved (Approve All)';
                 $followup->save();
 
                 // Find and update existing audit trail entry or create new one
-                $auditTrail = PaymentAuditTrail::where('lead_followup_id', $followup->id)->first();
+                $auditTrail = PaymentAuditTrail::withReversed()
+    ->where('lead_followup_id', $followup->id)
+    ->lockForUpdate()
+    ->first();
                 $oldPaymentStatus = $auditTrail?->payment_status;
 
                 if ($auditTrail) {
@@ -1038,9 +1223,16 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
-        DB::beginTransaction();
-        try {
+       DB::beginTransaction();
+
+try {
+    $processedCount = 0;
+
             $originalFollowup = LeadFollowup::findOrFail($id);
+            // Serialize payment decisions and reversals for this lead.
+\App\Models\Lead::whereKey($originalFollowup->lead_id)
+    ->lockForUpdate()
+    ->firstOrFail();
 
             // Get all payment-related followups for this lead that have partial/full payment status
             $paymentFollowups = LeadFollowup::where('lead_id', $originalFollowup->lead_id)
@@ -1053,21 +1245,47 @@ return response()->json([
                 ->get();
 
             // Filter to only include followups that don't have approved/rejected audit trails
-            $followupsToProcess = $paymentFollowups->filter(function ($followup) {
-                $auditTrail = PaymentAuditTrail::where('lead_followup_id', $followup->id)->first();
-                // Only process if no audit trail exists OR audit trail is not approved (1) or rejected (2)
-                return !$auditTrail || !in_array($auditTrail->payment_status, PaymentAuditTrail::FINAL_REVIEW_STATUSES, true);
-            });
+           $followupsToProcess = $paymentFollowups->filter(function ($followup) {
+    // Include reversed audits when checking whether this payment
+    // was already finalized. Reversal does not reopen an installment.
+    $alreadyFinalized = PaymentAuditTrail::withReversed()
+        ->where('lead_followup_id', $followup->id)
+        ->whereIn(
+            'payment_status',
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES
+        )
+        ->exists();
 
-            $processedCount = 0;
-            foreach ($followupsToProcess as $followup) {
+    return !$alreadyFinalized;
+});
+
+           foreach ($followupsToProcess as $followup) {
+
+    $followup = LeadFollowup::whereKey($followup->id)
+        ->lockForUpdate()
+        ->firstOrFail();
+
+    $existingFinalAudit = PaymentAuditTrail::withReversed()
+        ->where('lead_followup_id', $followup->id)
+        ->whereIn(
+            'payment_status',
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES
+        )
+        ->exists();
+
+    if ($existingFinalAudit) {
+        continue;
+    }
                 // Update follow-up status to reject (9 = Reject)
                 $followup->status = 9;
                 $followup->followup_note = 'Payment Rejected (Reject All)';
                 $followup->save();
 
                 // Find and update existing audit trail entry or create new one
-                $auditTrail = PaymentAuditTrail::where('lead_followup_id', $followup->id)->first();
+               $auditTrail = PaymentAuditTrail::withReversed()
+    ->where('lead_followup_id', $followup->id)
+    ->lockForUpdate()
+    ->first();
                 $oldPaymentStatus = $auditTrail?->payment_status;
 
                 if ($auditTrail) {

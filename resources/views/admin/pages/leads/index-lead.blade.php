@@ -153,7 +153,7 @@
 <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/leads-list.css') }}?v=5">
 <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/responsive/leads-list-mobile.css') }}?v=1">
 @php
-    $listRole = optional(auth()->user()->userType)->user_type;
+    $listRole = auth()->user()?->authorizationRole();
     $canWriteLeads = in_array($listRole, array_merge(\App\Models\UserType::ADMIN_ROLES, \App\Models\UserType::SALES_ROLES, \App\Models\UserType::OPERATIONS_ROLES), true);
     $canDownloadLeads = in_array($listRole, [\App\Models\UserType::SUPER_ADMIN, \App\Models\UserType::HR], true);
     $canRequestLeads = $listRole === \App\Models\UserType::SUPER_ADMIN || in_array($listRole, \App\Models\UserType::SALES_ROLES, true);

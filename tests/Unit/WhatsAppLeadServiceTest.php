@@ -54,6 +54,8 @@ class WhatsAppLeadServiceTest extends TestCase
         DB::reconnect('sqlite');
 
         $this->createSchema();
+        require_once database_path('migrations/2025_07_23_164430_create_payment_audit_trail_table.php');
+        (new \CreatePaymentAuditTrailTable())->up();
     }
 
     protected function tearDown(): void
@@ -923,6 +925,15 @@ class WhatsAppLeadServiceTest extends TestCase
                 'Text Agent',
                 '9000011130'
             );
+
+        $contact = WhatsAppContact::create([
+            'name' => 'Text Customer',
+            'normalized_phone' => '9876543267',
+        ]);
+        $conversation = WhatsAppConversation::create(['contact_id' => $contact->id, 'channel' => 'sales']);
+        $conversation->messages()->create([
+            'direction' => 'incoming', 'sender_type' => 'customer', 'message_at' => now()->subMinute(),
+        ]);
 
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
@@ -1941,6 +1952,7 @@ class WhatsAppLeadServiceTest extends TestCase
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();
+            $table->string('channel', 20)->default('sales');
             $table->string('status', 30)->default('open');
             $table->text('last_message')->nullable();
             $table->timestamp('last_message_at')->nullable();

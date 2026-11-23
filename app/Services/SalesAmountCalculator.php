@@ -30,7 +30,16 @@ class SalesAmountCalculator
     {
         $storedTotal = max(0, (float) ($followup->total_amount ?? 0));
 
-        if ($storedTotal > 0) {
+        if (
+            $storedTotal > 0
+            || (
+                // true = explicit revision, false = preserved copy of a
+                // snapshot; both carry an authoritative total (incl. 0),
+                // matching LeadFollowup::latestPricingSnapshot().
+                $followup->pricing_revision !== null
+                && $followup->total_amount !== null
+            )
+        ) {
             return round($storedTotal, 2);
         }
 
@@ -51,6 +60,27 @@ class SalesAmountCalculator
         $netBeforeRefund = self::netAmountForFollowup($followup, $grossTotal);
 
         return max(0, round($netBeforeRefund - max(0, $refundAmount), 2));
+    }
+
+    /**
+     * Sales-target achievement value. Uses the existing fee-deducted sales
+     * amount (same basis as the incentive ledger): salesAmountForFollowup().
+     * An assessed cancellation charge is already net of the refund, so it is
+     * not reduced by the refund again; the same applicable fee ratio is
+     * applied to it via netAmountForFollowup().
+     */
+    public static function targetAchievementAmount(
+        LeadFollowup $followup,
+        float $approvedRefunds = 0,
+        ?float $cancellationCharge = null
+    ): float {
+        if ($cancellationCharge !== null) {
+            $charge = max(0, round($cancellationCharge, 2));
+
+            return $charge > 0 ? self::netAmountForFollowup($followup, $charge) : 0.0;
+        }
+
+        return self::salesAmountForFollowup($followup, $approvedRefunds);
     }
 
     public static function netAmountForFollowup(LeadFollowup $followup, ?float $grossTotal = null): float

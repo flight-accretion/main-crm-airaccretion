@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Services\Backup\BackupArchiveProtector;
 use App\Services\Backup\GoogleDriveBackupUploader;
 use Illuminate\Console\Command;
 use RuntimeException;
@@ -40,6 +41,7 @@ class BackupCrm extends Command
         }
 
 
+        $runId = bin2hex(random_bytes(8));
         if (!$this->acquireLock()) {
 
             $this->warn(
@@ -59,6 +61,7 @@ class BackupCrm extends Command
             )->format(
                 'Y-m-d_H-i-s'
             );
+        $artifactStamp = $timestamp.'-'.$runId;
 
 
         $tempRoot =
@@ -74,26 +77,26 @@ class BackupCrm extends Command
         $workDir =
             $tempRoot
             . '/'
-            . $timestamp;
+            . $artifactStamp;
 
 
         $dbSqlFile =
             $workDir
             . '/accretion_crm_database_'
-            . $timestamp
+            . $artifactStamp
             . '.sql';
 
         $dbFile =
             $workDir
             . '/accretion_crm_database_'
-            . $timestamp
+            . $artifactStamp
             . '.zip';
 
 
         $codeFile =
             $workDir
             . '/accretion_crm_code_'
-            . $timestamp
+            . $artifactStamp
             . '.zip';
 
 
@@ -101,7 +104,28 @@ class BackupCrm extends Command
             false;
 
 
+        $storageFile = null;
+        $manifestFile = $workDir . '/accretion_crm_manifest_' . $artifactStamp . '.json';
+        $dbSqlSha = null;
+
         try {
+            $protector = app(BackupArchiveProtector::class);
+            $passphrase = $protector->passphrase();
+
+            if (
+                $passphrase === ''
+                && filter_var(config('crm_backup.require_encryption', false), FILTER_VALIDATE_BOOLEAN)
+            ) {
+                throw new RuntimeException(
+                    'CRM_BACKUP_REQUIRE_ENCRYPTION is enabled but no encryption passphrase is configured. Nothing was created or uploaded.'
+                );
+            }
+
+            if ($passphrase === '') {
+                $this->warn('Backup archives are NOT encrypted. Set CRM_BACKUP_ENCRYPTION_PASSWORD (kept outside the archive).');
+            } elseif (!$protector->isEncryptionAvailable()) {
+                throw new RuntimeException('AES-256 ZIP encryption is not supported by this PHP build.');
+            }
 
             $this->makeDirectory(
                 $workDir
@@ -158,6 +182,8 @@ class BackupCrm extends Command
             );
 
 
+            $dbSqlSha = hash_file('sha256', $dbSqlFile);
+
             @unlink(
                 $dbSqlFile
             );
@@ -197,6 +223,63 @@ class BackupCrm extends Command
                     filesize($codeFile)
                 )
             );
+
+            /*
+             * BUSINESS DOCUMENTS (receipts, invoice PDFs and versions, uploads)
+             */
+            if (filter_var(config('crm_backup.include_storage', false), FILTER_VALIDATE_BOOLEAN)) {
+                $storageRoot = (string) (config('crm_backup.storage_root') ?: storage_path('app'));
+                $exclude = (array) config('crm_backup.storage_exclude', []);
+                $realStorage = realpath($storageRoot);
+                $realTemp = realpath($tempRoot);
+                if ($realStorage && $realTemp && str_starts_with($realTemp . DIRECTORY_SEPARATOR, $realStorage . DIRECTORY_SEPARATOR)) {
+                    $exclude[] = substr($realTemp, strlen($realStorage) + 1);
+                }
+
+                $storageFile = $workDir . '/accretion_crm_storage_' . $artifactStamp . '.zip';
+                $documents = $protector->createDirectoryZip($storageRoot, $storageFile, $exclude);
+                $this->assertValidFile($storageFile, 'Storage documents ZIP');
+                $this->info('Storage documents ZIP created: ' . $documents . ' files, ' . $this->humanSize(filesize($storageFile)));
+            } else {
+                $this->warn('Storage documents are NOT included (receipts, invoice PDFs). Set CRM_BACKUP_INCLUDE_STORAGE=true after confirming disk space.');
+            }
+
+            /*
+             * INTEGRITY + ENCRYPTION + MANIFEST
+             */
+            $manifest = [
+                'created_at' => now()->toIso8601String(),
+                'timestamp' => $timestamp,
+                'encrypted' => $passphrase !== '',
+                'encryption' => $passphrase !== '' ? 'zip-aes-256' : null,
+                'database_sql_sha256' => $dbSqlSha,
+                'archives' => [],
+            ];
+
+            foreach (array_filter(['database' => $dbFile, 'code' => $codeFile, 'storage' => $storageFile]) as $key => $archive) {
+                $plain = $protector->inspect($archive);
+
+                if ($passphrase !== '') {
+                    $protector->encrypt($archive, $passphrase);
+                    $decrypted = $protector->inspect($archive, $passphrase);
+                    if ($decrypted['sha256'] !== $plain['sha256']) {
+                        throw new RuntimeException('Encrypted ' . $key . ' archive failed verification.');
+                    }
+                }
+
+                clearstatcache(true, $archive);
+                $manifest['archives'][$key] = [
+                    'file' => basename($archive),
+                    'sha256' => hash_file('sha256', $archive),
+                    'bytes' => filesize($archive),
+                    'entries' => $plain['entries'],
+                    'entry_sha256' => $plain['sha256'],
+                ];
+            }
+
+            file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            $this->assertValidFile($manifestFile, 'Backup manifest');
+            $this->info('Backup archives verified' . ($passphrase !== '' ? ' and encrypted (AES-256).' : '.'));
 
 
             $dbFolderId =
@@ -280,6 +363,15 @@ class BackupCrm extends Command
                 . $remoteCode['id']
             );
 
+            if ($storageFile) {
+                $storageFolderId = trim((string) config('services.google_drive_backup.storage_folder_id')) ?: $dbFolderId;
+                $remoteStorage = $uploader->uploadAndVerify($storageFile, basename($storageFile), $storageFolderId, 'application/zip');
+                $this->info('Storage documents upload verified. File ID: ' . $remoteStorage['id']);
+            }
+
+            $remoteManifest = $uploader->uploadAndVerify($manifestFile, basename($manifestFile), $dbFolderId, 'application/json');
+            $this->info('Manifest upload verified. File ID: ' . $remoteManifest['id']);
+
 
             /*
              * Only now is cleanup permitted.
@@ -347,7 +439,7 @@ class BackupCrm extends Command
     }
 
 
-    private function createDatabaseDump(
+    protected function createDatabaseDump(
         string $target
     ): void {
 
@@ -550,7 +642,7 @@ $process =
 
         $root =
             realpath(
-                base_path()
+                config('crm_backup.code_root') ?: base_path()
             );
 
 
@@ -588,6 +680,12 @@ $process =
                 ),
                 FILTER_VALIDATE_BOOLEAN
             );
+
+        // Credentials never go into an unencrypted archive.
+        if ($includeEnv && app(BackupArchiveProtector::class)->passphrase() === '') {
+            $this->warn('CRM_BACKUP_INCLUDE_ENV is set but no encryption passphrase is configured: .env is excluded.');
+            $includeEnv = false;
+        }
 
 
         /*
@@ -812,16 +910,8 @@ $process =
         string $path
     ): void {
 
-        if (
-            !is_dir($path)
-            && !mkdir(
-                $path,
-                0700,
-                true
-            )
-            && !is_dir($path)
-        ) {
-
+        // The cleanup path must belong exclusively to this run.
+        if (!@mkdir($path, 0700, true)) {
             throw new RuntimeException(
                 'Unable to create backup directory: '
                 . $path
@@ -840,7 +930,7 @@ $process =
         string $path
     ): void {
 
-        if (!is_dir($path)) {
+        if (!is_dir($path) || is_link($path)) {
             return;
         }
 

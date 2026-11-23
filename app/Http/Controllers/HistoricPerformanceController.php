@@ -17,7 +17,7 @@ class HistoricPerformanceController extends Controller
 {
     private function filters(Request $request): array
     {
-        abort_unless(in_array($request->user()?->userType?->user_type, [UserType::SUPER_ADMIN, UserType::HR], true), 403);
+        abort_unless(in_array($request->user()?->authorizationRole(), [UserType::SUPER_ADMIN, UserType::HR], true), 403);
         $data = $request->validate([
             'department'=>'nullable|in:sales,operations,accounts', 'employee_id'=>'nullable|uuid',
             'from'=>'nullable|date_format:Y-m', 'to'=>'nullable|date_format:Y-m',

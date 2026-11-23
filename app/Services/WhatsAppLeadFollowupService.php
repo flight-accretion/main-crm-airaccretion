@@ -47,10 +47,8 @@ class WhatsAppLeadFollowupService
             return null;
         }
 
-        $statusResolver = app(LeadStatusTransitionService::class);
-        $status = $statusResolver->latestActivityStatus($lead) === LeadFollowup::STATUS_CLOSE_FOLLOW_UP
-            ? LeadFollowup::STATUS_SALES_FOLLOW_UP
-            : LeadFollowup::STATUS_ACTIVE;
+        $status = app(LeadStatusTransitionService::class)
+       ->statusForIncomingActivity($lead);
 
         $followup = LeadFollowup::create([
             'id' => (string) Str::uuid(),

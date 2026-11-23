@@ -85,7 +85,7 @@ class BookingEmailTemplateController extends Controller
 
     private function ensureAdminOrSuperAdmin(): void
     {
-        $role = optional(Auth::user()->userType)->user_type;
+        $role = Auth::user()?->authorizationRole();
 
         abort_unless(
             $role === UserType::SUPER_ADMIN

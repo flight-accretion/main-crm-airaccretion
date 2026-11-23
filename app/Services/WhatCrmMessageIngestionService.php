@@ -119,9 +119,10 @@ class WhatCrmMessageIngestionService
             }
 
             $conversation = WhatsAppConversation::query()
-                ->where('contact_id', $contact->id)
-                ->lockForUpdate()
-                ->first();
+            ->where('contact_id', $contact->id)
+            ->where('channel', 'sales')
+            ->lockForUpdate()
+            ->first();
 
             if (!$conversation) {
                 $conversation = WhatsAppConversation::create(
@@ -130,6 +131,7 @@ class WhatCrmMessageIngestionService
                     'whatcrm_chat_id' => $data['whatcrm_chat_id'],
                     'status' => 'open',
                     'unread_count' => 0,
+                    'channel' => 'sales',
                     ])
                 );
             }

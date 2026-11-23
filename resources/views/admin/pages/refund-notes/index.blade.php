@@ -324,7 +324,7 @@
                     <form id="refund-form">
                         <input type="hidden" id="followup-id" name="followup_id">
                         @php
-                        $currentRole = optional(auth()->user()->userType)->user_type;
+                        $currentRole = auth()->user()?->authorizationRole();
                         $isAdmin = in_array($currentRole, \App\Models\UserType::ADMIN_ROLES ?? []);
                         $isAccounts = in_array($currentRole, \App\Models\UserType::ACCOUNTS_ROLES ?? []);
                         $isOperations = in_array($currentRole, \App\Models\UserType::OPERATIONS_ROLES ?? []);

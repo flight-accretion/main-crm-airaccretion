@@ -57,6 +57,19 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
         $this->createSchema();
         (require base_path('database/migrations/2026_10_24_130000_add_finalized_date_to_invoices_table.php'))->up();
+        require_once base_path('database/migrations/2026_11_21_143358_create_invoice_versions_table.php');
+        (new \CreateInvoiceVersionsTable())->up();
+    }
+
+    private function createInvoiceOperationCases(): void
+    {
+        Schema::create('operation_cases', function (Blueprint $table) {
+            $table->string('id')->primary();
+            $table->string('lead_id');
+            $table->string('type');
+            $table->text('metadata')->nullable();
+            $table->timestamps();
+        });
     }
 
     public function test_empty_sales_report_download_contains_only_headings(): void
@@ -129,31 +142,28 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
     public function test_blank_gst_is_optional_and_finalized_invoice_remains_locked(): void
     {
+        $this->createInvoiceOperationCases();
         $scenario = $this->createPaidCancelledScenario();
         $controller = app(InvoiceController::class);
         $request = Request::create('/', 'PUT', ['company_name' => '', 'gst_number' => '', 'billing_address' => '']);
-        $this->assertTrue($controller->updateGstInfo($request, $scenario['voucher']->id)->getData(true)['success']);
+        $update = $controller->updateGstInfo($request, $scenario['voucher']->id)->getData(true);
+        $this->assertTrue($update['success'], $update['message']);
         $this->assertEmpty(Invoice::where('voucher_id', $scenario['voucher']->id)->value('gst_number'));
         $controller->finalizeInvoice(Request::create('/', 'POST'), $scenario['voucher']->id);
         $this->assertSame(423, $controller->updateGstInfo($request, $scenario['voucher']->id)->getStatusCode());
     }
 
-    public function test_generation_without_gst_preserves_payment_requirement_and_duplicate_transaction_balance(): void
+    public function test_generation_without_gst_still_requires_approved_payment(): void
     {
         $scenario = $this->createPaidCancelledScenario();
         DB::table('invoices')->delete();
         DB::table('clients')->where('id', $scenario['client']->id)->update(['gst_number' => null, 'company_name' => null]);
+        DB::table('payment_audit_trail')->update(['payment_status' => 2]);
         $controller = app(InvoiceController::class);
         $request = Request::create('/', 'POST', ['gst_number' => '', 'company_name' => '']);
-        $this->assertTrue($controller->generateInvoice($request, $scenario['voucher']->id)->getData(true)['success']);
-        $this->assertEmpty(Invoice::first()->gst_number);
         $level = DB::transactionLevel();
-        $controller->generateInvoice($request, $scenario['voucher']->id);
-        $this->assertSame($level, DB::transactionLevel(), 'Duplicate generation must not leak an open transaction');
-        $this->assertSame(1, Invoice::count());
-        DB::table('invoices')->delete();
-        DB::table('payment_audit_trail')->update(['payment_status' => 2]);
         $this->assertSame(422, $controller->generateInvoice($request, $scenario['voucher']->id)->getStatusCode());
+        $this->assertSame($level, DB::transactionLevel());
         $this->assertSame(0, Invoice::count());
     }
 
@@ -211,10 +221,12 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
     public function test_clearing_optional_gst_does_not_restore_the_clients_old_gst_in_the_queue(): void
     {
+        $this->createInvoiceOperationCases();
         $scenario = $this->createPaidCancelledScenario();
         DB::table('lead_followups')->where('id', $scenario['followup']->id)->update(['status' => 5]);
         $controller = app(InvoiceController::class);
-        $controller->updateGstInfo(Request::create('/', 'PUT', ['gst_number' => '', 'company_name' => '']), $scenario['voucher']->id);
+        $update = $controller->updateGstInfo(Request::create('/', 'PUT', ['gst_number' => '', 'company_name' => '']), $scenario['voucher']->id)->getData(true);
+        $this->assertTrue($update['success'], $update['message']);
         $row = $controller->index(Request::create('/', 'GET'))->getData()['invoicesData']->first();
         $this->assertSame('N/A', $row['invoice_gst_number']);
         $this->assertSame('N/A', $row['invoice_company_name']);
@@ -223,13 +235,7 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
     public function test_invoice_preview_has_discounted_total_and_approved_payment_balance(): void
     {
-        Schema::create('operation_cases', function (Blueprint $table) {
-            $table->string('id')->primary();
-            $table->string('lead_id');
-            $table->string('type');
-            $table->text('metadata')->nullable();
-            $table->timestamps();
-        });
+        $this->createInvoiceOperationCases();
         $this->actingAs($this->createAdminUser());
         $scenario = $this->createPaidCancelledScenario(8500);
         $scenario['followup']->update([

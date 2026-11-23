@@ -22,7 +22,7 @@
                 @elseif(
                     $canViewAllSalesPresence
                     || in_array(
-                        auth()->user()?->userType?->user_type,
+                        auth()->user()?->authorizationRole(),
                         [
                             \App\Models\UserType::SALES_MANAGER,
                             \App\Models\UserType::SENIOR_SALES_MANAGER,

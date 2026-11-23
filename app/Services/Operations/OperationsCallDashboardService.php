@@ -21,7 +21,7 @@ class OperationsCallDashboardService
     public function rows(User $viewer): Collection
     {
         $viewer->loadMissing('userType');
-        $role = optional($viewer->userType)->user_type;
+        $role = $viewer?->authorizationRole();
 
         $query = Lead::query()
             ->with([
@@ -66,8 +66,13 @@ class OperationsCallDashboardService
         $opsFollowups = LeadFollowup::query()
             ->with(['followedBy.userType'])
             ->whereIn('lead_id', $leadIds)
-            ->whereHas('followedBy.userType', function ($query) {
-                $query->whereIn('user_type', UserType::OPERATIONS_ROLES);
+            // lead_followups.followed_by is varchar and users.id is uuid on
+            // PostgreSQL, so compare as text instead of a column join.
+            ->whereIn('followed_by', function ($users) {
+                $users->selectRaw('CAST(users.id AS TEXT)')
+                    ->from('users')
+                    ->join('user_types', 'user_types.id', '=', 'users.user_type_id')
+                    ->whereIn('user_types.user_type', UserType::OPERATIONS_ROLES);
             })
             ->orderByDesc('created_at')
             ->get()

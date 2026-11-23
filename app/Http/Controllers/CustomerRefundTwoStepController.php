@@ -34,7 +34,7 @@ class CustomerRefundTwoStepController extends Controller
     private function authorizeCorrection(): void
     {
         $this->authorizeUser();
-        $role = optional(auth()->user()->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
         $allowed = array_merge(UserType::ADMIN_ROLES ?? [], UserType::ACCOUNTS_ROLES ?? []);
         abort_unless(in_array($role, $allowed, true), 403);
     }
@@ -80,7 +80,7 @@ class CustomerRefundTwoStepController extends Controller
             ->where('lead_id', $lead->id)->first();
         $paid = $workflow->approvedPaidForFollowups($lead->leadFollowups()->pluck('id'));
         $legacy = LeadRefund::whereIn('lead_followup_id', $lead->leadFollowups()->pluck('id'))->exists();
-        $role = optional(auth()->user()->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
         $canCorrectPayment = in_array($role, array_merge(UserType::ADMIN_ROLES ?? [], UserType::ACCOUNTS_ROLES ?? []), true);
 
         return response()->json([

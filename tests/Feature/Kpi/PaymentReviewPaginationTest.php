@@ -15,7 +15,7 @@ class PaymentReviewPaginationTest extends KpiFeatureTestCase
         config(['cache.default'=>'array','session.driver'=>'array']);
         $this->actor=$this->createUserWithRole('Payment reviewer',UserType::ACCOUNTS_EXECUTIVE);
         $this->actingAs($this->actor);
-        Schema::table('lead_followups',function(Blueprint $t){$t->text('service_ids')->nullable();$t->text('extra_service_ids')->nullable();});
+        Schema::table('lead_followups',function(Blueprint $t){$t->text('service_ids')->nullable();$t->text('extra_service_ids')->nullable();$t->boolean('pricing_revision')->nullable();});
         Schema::create('lead_rides',function(Blueprint $t){$t->uuid('id')->primary();$t->uuid('lead_id');$t->dateTime('from_date')->nullable();$t->dateTime('to_date')->nullable();});
         Schema::create('services',function(Blueprint $t){$t->uuid('id')->primary();$t->string('service');});
         foreach(['countries','cities'] as $table) Schema::create($table,function(Blueprint $t){$t->uuid('id')->primary();$t->string('name');});

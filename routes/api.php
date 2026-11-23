@@ -15,6 +15,8 @@ use App\Http\Middleware\VerifySkyrackToken;
 use App\Http\Controllers\Api\GoogleChatPubSubController;
 use App\Http\Controllers\Api\SkyrackLeadCancellationController;
 use App\Http\Controllers\Api\N8nAttendanceController;
+use App\Http\Controllers\Api\OperationsWhatCrmMessageController;
+use App\Http\Middleware\VerifyOperationsWhatCrmWebhook;
 
 require __DIR__ . '/msg91-webhooks.php';
 
@@ -106,6 +108,19 @@ Route::post(
 )
 ->middleware('whatcrm.auth')
 ->name('api.whatcrm.send-message.store');
+
+Route::post(
+    '/operations/whatcrm/messages',
+    [
+        OperationsWhatCrmMessageController::class,
+        'store',
+    ]
+)
+->middleware([
+    VerifyOperationsWhatCrmWebhook::class,
+    'throttle:120,1',
+])
+->name('api.operations.whatcrm.messages.store');
 
 Route::post(
     '/call-summaries',

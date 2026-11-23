@@ -38,6 +38,8 @@ class LeadAllocationRequiresTodayPresenceTest extends TestCase
         DB::reconnect('sqlite');
 
         $this->createSchema();
+        require_once database_path('migrations/2025_07_23_164430_create_payment_audit_trail_table.php');
+        (new \CreatePaymentAuditTrailTable())->up();
     }
 
     protected function tearDown(): void
@@ -122,6 +124,31 @@ class LeadAllocationRequiresTodayPresenceTest extends TestCase
             '2026-08-31 12:15:00',
             $followup->next_followup_date->format('Y-m-d H:i:s')
         );
+        $this->assertDatabaseCount('lead_followups', 1);
+    }
+
+    public function test_reassignment_keeps_a_future_followup_on_an_active_lead(): void
+    {
+        $currentSalesperson = $this->createSalesperson('Current QA salesperson');
+        $newSalesperson = $this->createSalesperson('New QA salesperson');
+        $lead = $this->createLead();
+        $scheduledAt = now()->addDay();
+        $followup = LeadFollowup::create([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $lead->id,
+            'next_followup_date' => $scheduledAt,
+            'followup_note' => 'Existing synthetic appointment',
+            'followed_by' => $currentSalesperson->id,
+            'status' => LeadFollowup::STATUS_ACTIVE,
+        ]);
+        $followup->forceFill(['created_at' => now()->subDay()])->save();
+
+        $assigned = app(\App\Services\LeadAssignmentFollowupService::class)
+            ->syncForAssignment($lead, $newSalesperson);
+
+        $this->assertSame($followup->id, $assigned->id);
+        $this->assertTrue($scheduledAt->equalTo($assigned->next_followup_date));
+        $this->assertSame($currentSalesperson->id, $assigned->followed_by);
         $this->assertDatabaseCount('lead_followups', 1);
     }
 

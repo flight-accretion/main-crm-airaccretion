@@ -24,7 +24,7 @@ class SafeLogContext
     public static function exception(Throwable $e, array $context = []): array
     {
         return self::httpFailure($context + [
-            'error' => substr($e->getMessage(), 0, 500),
+            'error' => substr(SecretRedactor::message($e), 0, 500),
             'exception' => class_basename($e),
         ]);
     }
@@ -86,6 +86,7 @@ class SafeLogContext
             return preg_replace('/(^.).*(@.*$)/', '$1***$2', $trimmed) ?: '***';
         }
 
-        return substr($trimmed, 0, 500);
+        // Exception messages can contain provider URLs with credentials.
+        return substr(SecretRedactor::string($trimmed), 0, 500);
     }
 }

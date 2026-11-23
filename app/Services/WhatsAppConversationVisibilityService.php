@@ -7,15 +7,28 @@ use App\Models\User;
 use App\Models\UserType;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
+use Illuminate\Support\Facades\DB;
 
 class WhatsAppConversationVisibilityService
 {
-    public function visibleConversationsQuery(User $user)
-    {
-        $visibleUserIds = $this->visibleUserIds($user);
+    public function visibleConversationsQuery(
+        User $user,
+        string $channel = 'sales'
+    ) {
+        if (!in_array($channel, ['sales', 'operations'], true)) {
+            return WhatsAppConversation::query()
+                ->whereRaw('1 = 0');
+        }
 
         $query = WhatsAppConversation::query()
+            ->where('channel', $channel)
             ->with(['contact', 'assignedUser']);
+
+        if ($channel === 'operations') {
+            return $query;
+        }
+
+        $visibleUserIds = $this->visibleUserIds($user);
 
         if ($visibleUserIds === null) {
             return $query;
@@ -31,23 +44,32 @@ class WhatsAppConversationVisibilityService
         );
     }
 
-    public function canAccessConversation(
-        User $user,
-        string $conversationId
-    ): bool {
-        return $this->visibleConversationsQuery($user)
-            ->where('id', $conversationId)
-            ->exists();
-    }
+  public function canAccessConversation(
+    User $user,
+    string $conversationId,
+    string $channel = 'sales'
+): bool {
+    return $this->visibleConversationsQuery($user, $channel)
+        ->where('id', $conversationId)
+        ->exists();
+}
 
     public function markReadForUser(
-        User $user,
-        string $conversationId
-    ): bool {
-        $conversation = $this->visibleConversationsQuery($user)
-            ->where('id', $conversationId)
-            ->first();
+    User $user,
+    string $conversationId,
+    string $channel = 'sales'
+): bool {
+        $query = $this->visibleConversationsQuery($user, $channel)->where('id', $conversationId);
 
+        if ($channel === 'operations') {
+            return DB::transaction(fn () => $this->markRead($query->lockForUpdate()->first()));
+        }
+
+        return $this->markRead($query->first());
+    }
+
+    private function markRead(?WhatsAppConversation $conversation): bool
+    {
         if (!$conversation) {
             return false;
         }
@@ -69,8 +91,13 @@ class WhatsAppConversationVisibilityService
         return $hadUnread;
     }
 
-    public function agentFilterUsers(User $user)
-    {
+  public function agentFilterUsers(
+    User $user,
+    string $channel = 'sales'
+) {
+    if ($channel === 'operations') {
+        return collect();
+    }
         $visibleUserIds = $this->visibleUserIds($user);
 
         if ($visibleUserIds === null) {

@@ -10,6 +10,9 @@ class VendorPayment extends Model
 {
     use HasFactory;
 
+    // These statuses already protect an agreed vendor amount from being changed.
+    public const PROCESSED_STATUSES = [1, 2];
+
     public $incrementing = false;
     protected $keyType = 'string';
 

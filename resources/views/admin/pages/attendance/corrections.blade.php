@@ -42,7 +42,7 @@
                 <p>Source import · {{ $correction->source_import_id ?: 'Individual action' }}</p>
                 <pre class="whitespace-pre-wrap break-words">Before {{ json_encode(json_decode($correction->before_values), JSON_PRETTY_PRINT) }}
 After {{ json_encode(json_decode($correction->after_values), JSON_PRETTY_PRINT) }}</pre>
-                @if($correction->status === 'pending' && auth()->user()->userType?->user_type === \App\Models\UserType::SUPER_ADMIN)
+                @if($correction->status === 'pending' && auth()->user()->authorizationRole() === \App\Models\UserType::SUPER_ADMIN)
                     <form method="POST" action="{{ route('admin.attendance.corrections.decide', $correction->id) }}">
                         @csrf
                         <label>Decision reason<input class="form-control" name="reason" required maxlength="2000"></label>
@@ -65,7 +65,7 @@ After {{ json_encode(json_decode($correction->after_values), JSON_PRETTY_PRINT) 
             <p>{{ $event->created_at }} · {{ $event->action }} · {{ $event->actor_id }} · {{ $event->details }}</p>
         @endforeach
     </section>
-    @if(auth()->user()->userType?->user_type === \App\Models\UserType::SUPER_ADMIN)
+    @if(auth()->user()->authorizationRole() === \App\Models\UserType::SUPER_ADMIN)
         <section class="ai-section">
             <h2>Explicit payroll closure</h2>
             <p>Closure applies to attendance corrections for every employee in the selected calendar month.</p>

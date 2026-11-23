@@ -79,12 +79,12 @@ class OwnerDashboardTest extends TestCase
             ->assertForbidden();
     }
 
-    public function test_owner_mutating_request_is_forbidden_by_readonly_guard(): void
+    public function test_owner_refund_submission_reaches_shared_validation(): void
     {
-        // The refunds group intentionally includes OWNER (view); the guard must still block POSTs.
         $this->actingAs($this->makeUser('Owner', UserType::OWNER))
-            ->post(route('admin.refunds.store'))
-            ->assertForbidden();
+            ->postJson(route('admin.refunds.store'))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('followup_id');
     }
 
     public function test_owner_can_open_a_sidebar_page_that_is_otherwise_limited_to_accounts(): void
@@ -95,7 +95,7 @@ class OwnerDashboardTest extends TestCase
             ->assertSee('Accounts Dashboard');
     }
 
-    public function test_owner_can_monitor_live_lead_chat_without_being_given_write_access(): void
+    public function test_owner_can_monitor_live_lead_chat(): void
     {
         $owner = $this->makeUser('Owner', UserType::OWNER);
         $clientId = (string) Str::uuid();
@@ -144,7 +144,8 @@ class OwnerDashboardTest extends TestCase
             ->assertSee('Owner Dashboard')
             ->assertSee('Owner Rahul ji')
             ->assertSee('Live executive snapshot')
-            ->assertSee('Booking Profit')
+            // T-048 (Tracker row 49): exact owner spelling "Commision earned".
+            ->assertSee('Commision earned')
             ->assertSee('Email lead fetch')
             ->assertSee('Lead AI scoring')
             ->assertSee('Exceptional Dashboard')
@@ -195,12 +196,32 @@ class OwnerDashboardTest extends TestCase
             'updated_at' => $month->copy()->addDay(),
         ]);
 
+        $instagramLeadId = (string) Str::uuid();
+
+        DB::table('leads')->insert([
+            'id' => $instagramLeadId,
+            'created_at' => $month->copy()->addDay(),
+            'updated_at' => $month->copy()->addDay(),
+        ]);
+
+        DB::table('whatsapp_lead_integrations')->insert([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $instagramLeadId,
+            'payload' => json_encode([
+                '_source' => 'instagram',
+                '_source_label' => 'Instagram',
+            ]),
+            'created_at' => $month->copy()->addDay(),
+            'updated_at' => $month->copy()->addDay(),
+        ]);
+
         $response = $this->actingAs($this->makeUser('Owner', UserType::OWNER))
             ->get(route('admin.owner.dashboard'));
         $sources = $response->viewData('sources');
         $buckets = collect($sources['buckets'])->keyBy('label');
 
-        $this->assertSame(5, $sources['total']);
+        $this->assertSame(6, $sources['total']);
+        $this->assertSame(1, $buckets['Instagram']['count']);
         $this->assertSame(2, $buckets['Email']['count']);
         $this->assertSame(1, $buckets['WhatsApp']['count']);
         $this->assertSame(1, $buckets['IVR calls']['count']);
@@ -250,6 +271,10 @@ class OwnerDashboardTest extends TestCase
 
     public function test_operations_rides_exclude_cancelled_leads(): void
     {
+
+    $this->travelTo(
+    Carbon::parse('2026-11-18 10:00:00')
+    );
         $this->stubHeavyCollaborators();
 
         foreach ([
@@ -277,6 +302,12 @@ class OwnerDashboardTest extends TestCase
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+            DB::table('vouchers')->insert([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $leadId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
         }
 
         $response = $this->actingAs($this->makeUser('Owner', UserType::OWNER))
@@ -285,6 +316,101 @@ class OwnerDashboardTest extends TestCase
 
         $this->assertSame(1, $operations['rides_today']);
         $this->assertSame(2, $operations['rides_48h']);
+
+        $this->travelBack();
+    }
+
+    /** T-057: reflect the Owner attendance calculation without altering application data. */
+    private function ownerAttendanceAt(string $day): array
+    {
+        $service = (new \ReflectionClass(\App\Services\Owner\OwnerDashboardService::class))
+            ->newInstanceWithoutConstructor();
+        $method = new \ReflectionMethod($service, 'attendanceToday');
+
+        return $method->invoke($service, Carbon::parse($day));
+    }
+
+    private function insertOwnerAttendance(
+        string $userId,
+        string $status,
+        ?string $inTime = null,
+        ?string $voidedAt = null,
+        string $updated = '2026-11-17 10:09:04'
+    ): void {
+        DB::table('attendance_records')->insert([
+            'id' => (string) Str::uuid(),
+            'user_id' => $userId,
+            'attendance_date' => '2026-11-16',
+            'raw_status' => $status,
+            'paycode' => null,
+            'in_time' => $inTime,
+            'correction_voided_at' => $voidedAt,
+            'created_at' => $updated,
+            'updated_at' => $updated,
+        ]);
+    }
+
+    public function test_t057_actual_november_16_attendance_is_four_present_one_absent(): void
+    {
+        foreach ([['P','10:30:00'], ['P','10:45:00'], ['P','10:35:00'], ['A', null], ['P','10:33:00']] as $row) {
+            $this->insertOwnerAttendance((string) Str::uuid(), $row[0], $row[1]);
+        }
+
+        $counts = $this->ownerAttendanceAt('2026-11-16');
+        $this->assertSame(4, $counts['present']);
+        $this->assertSame(1, $counts['absent']);
+        $this->assertSame(0, $counts['leave']);
+        $this->assertSame('available', $counts['state']);
+    }
+
+    public function test_t057_classifications_do_not_count_holidays_or_absent_with_in_time(): void
+    {
+        foreach ([
+            ['P', null], ['MIS', null], ['A', '10:30:00'],
+            ['CL', null], ['SL', null], ['WO', null], ['HLD', null],
+        ] as $row) {
+            $this->insertOwnerAttendance((string) Str::uuid(), $row[0], $row[1]);
+        }
+
+        $counts = $this->ownerAttendanceAt('2026-11-16');
+        $this->assertSame(2, $counts['present']);
+        $this->assertSame(1, $counts['absent']);
+        $this->assertSame(2, $counts['leave']);
+    }
+
+    public function test_t057_voided_correction_does_not_override_effective_attendance(): void
+    {
+        $userId = (string) Str::uuid();
+        $this->insertOwnerAttendance($userId, 'A', null, null, '2026-11-17 10:00:00');
+        $this->insertOwnerAttendance($userId, 'P', '10:30:00', '2026-11-17 11:00:00', '2026-11-17 11:00:00');
+
+        $counts = $this->ownerAttendanceAt('2026-11-16');
+        $this->assertSame(0, $counts['present']);
+        $this->assertSame(1, $counts['absent']);
+    }
+
+    public function test_t057_no_data_and_error_are_distinct_states(): void
+    {
+        $empty = $this->ownerAttendanceAt('2026-11-18');
+        $this->assertSame('no_data', $empty['state']);
+
+        Schema::drop('attendance_records');
+        $error = $this->ownerAttendanceAt('2026-11-18');
+        $this->assertSame('error', $error['state']);
+    }
+
+    public function test_t057_owner_view_shows_missing_attendance_instead_of_zero_counts(): void
+    {
+        $this->stubHeavyCollaborators();
+        $this->travelTo(Carbon::parse('2026-11-18 10:00:00'));
+        try {
+            $this->actingAs($this->makeUser('Owner', UserType::OWNER))
+                ->get(route('admin.owner.dashboard'))
+                ->assertOk()
+                ->assertSee('No attendance data', false);
+        } finally {
+            $this->travelBack();
+        }
     }
 
     public function test_invalid_month_is_rejected_and_dashboard_is_not_cached(): void
@@ -555,6 +681,7 @@ class OwnerDashboardTest extends TestCase
             $t->timestamp('attendance_date')->nullable();
             $t->timestamp('in_time')->nullable();
             $t->string('paycode')->nullable();
+            $t->string('raw_status')->nullable();
             $t->timestamps();
         });
 
@@ -585,13 +712,19 @@ class OwnerDashboardTest extends TestCase
             $t->timestamps();
         });
 
-        foreach (['whatsapp_lead_integrations', 'skyrack_lead_syncs'] as $table) {
-            Schema::create($table, function (Blueprint $t) {
-                $t->string('id')->primary();
-                $t->string('lead_id')->nullable();
-                $t->timestamps();
-            });
-        }
+       
+    foreach (['whatsapp_lead_integrations', 'skyrack_lead_syncs'] as $table) {
+        Schema::create($table, function (Blueprint $t) use ($table) {
+            $t->string('id')->primary();
+            $t->string('lead_id')->nullable();
+
+            if ($table === 'whatsapp_lead_integrations') {
+                $t->text('payload')->nullable();
+            }
+
+            $t->timestamps();
+        });
+    }
 
         Schema::create('lead_chat_conversations', function (Blueprint $t) {
             $t->string('id')->primary();
@@ -643,12 +776,14 @@ class OwnerDashboardTest extends TestCase
             $t->timestamps();
         });
 
-        Schema::create('failed_jobs', function (Blueprint $t) {
-            $t->bigIncrements('id');
-            $t->text('payload')->nullable();
-            $t->text('exception')->nullable();
-            $t->timestamp('failed_at')->nullable();
-        });
+       Schema::create('failed_jobs', function (Blueprint $t) {
+        $t->bigIncrements('id');
+        $t->string('connection')->nullable();
+        $t->string('queue')->nullable();
+        $t->text('payload')->nullable();
+        $t->text('exception')->nullable();
+        $t->timestamp('failed_at')->nullable();
+    });
 
         Schema::create('lead_refunds', function (Blueprint $t) {
             $t->string('id')->primary();

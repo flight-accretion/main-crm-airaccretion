@@ -344,11 +344,123 @@
                 grid-template-columns: 1fr;
             }
         }
+
+        /* Sales / Operations WhatsApp channel switch */
+
+        .wa-page-heading-switch {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+        }
+
+        .wa-page-heading-switch .wa-page-title {
+            margin: 0;
+        }
+
+        .wa-channel-switch {
+            display: inline-flex;
+            gap: 5px;
+            padding: 5px;
+            background: #e9eef5;
+            border: 1px solid #dbe3ee;
+            border-radius: 10px;
+        }
+
+        .wa-channel-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 10px 16px;
+            text-decoration: none;
+            color: #475569;
+            font-size: 13px;
+            font-weight: 600;
+            border-radius: 7px;
+            transition: background .15s ease;
+            white-space: nowrap;
+        }
+
+        .wa-channel-link:hover {
+            background: #ffffff;
+            color: #0f172a;
+        }
+
+        .wa-channel-link.is-active {
+            background: #ffffff;
+            color: #075e54;
+            box-shadow: 0 1px 5px rgba(0,0,0,.08);
+        }
+
+        .wa-channel-link:focus-visible {
+            outline: 2px solid #2563eb;
+            outline-offset: 2px;
+        }
+
+        @media (max-width: 767px) {
+            .wa-channel-switch {
+                width: 100%;
+            }
+
+            .wa-channel-link {
+                flex: 1;
+                padding: 9px 10px;
+                font-size: 12px;
+            }
+        }
     </style>
 
     <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/whatsapp-inbox.css') }}">
-    <div class="wa-inbox-page">
-        <h1 class="wa-page-title">WhatsApp Inbox</h1>
+   
+   <div class="wa-inbox-page">
+
+    @php
+        $currentWaChannel = ($inboxChannel ?? 'sales');
+
+        $waUserRole = optional(
+            auth()->user()->userType
+        )->user_type;
+
+        $canSwitchWhatsApp = in_array(
+            $waUserRole,
+            [
+                \App\Models\UserType::SUPER_ADMIN,
+                \App\Models\UserType::OWNER,
+            ],
+            true
+        );
+    @endphp
+
+    <div class="wa-page-heading-switch">
+        <h1 class="wa-page-title">
+            {{ $currentWaChannel === 'operations'
+                ? 'Operations WhatsApp Inbox'
+                : 'Sales WhatsApp Inbox' }}
+        </h1>
+
+        @if($canSwitchWhatsApp)
+            <div class="wa-channel-switch">
+                <a
+                    href="{{ route('admin.whatsapp.index') }}"
+                    class="wa-channel-link {{ $currentWaChannel === 'sales' ? 'is-active' : '' }}"
+                >
+                    <i class="ri-whatsapp-line"></i>
+                    Sales WhatsApp
+                </a>
+
+                <a
+                    href="{{ route('admin.operations-whatsapp.index') }}"
+                    class="wa-channel-link {{ $currentWaChannel === 'operations' ? 'is-active' : '' }}"
+                >
+                    <i class="ri-customer-service-2-line"></i>
+                    Operations WhatsApp
+                </a>
+            </div>
+        @endif
+    </div>
         <section class="wa-summary" aria-label="Inbox summary">
             <div><strong id="wa-summary-unread">--</strong><span>Unread chats</span><small id="wa-summary-old">&mdash;</small></div>
             <div><strong id="wa-summary-messages">--</strong><span>Unread messages</span><small>Customer messages not read</small></div>
@@ -386,6 +498,19 @@
             </div>
 
             <form class="wa-composer" id="wa-send-form">
+                <div
+                id="wa-window-notice"
+                role="status"
+                style="
+                    display:none;
+                    padding:10px 12px;
+                    border:1px solid #fcd34d;
+                    border-radius:8px;
+                    background:#fffbeb;
+                    color:#92400e;
+                    font-size:13px;
+                "
+            ></div>
                 <div class="wa-composer-grid">
                     <select
                         id="wa-message-type"
@@ -510,15 +635,29 @@
                     placeholder="Search number or name"
                     autocomplete="off"
                 >
+               
+            <div class="wa-filter-grid"
+                @if(($inboxChannel ?? 'sales') === 'operations')
+                    style="grid-template-columns: 1fr;"
+                @endif
+            >
+                <select id="wa-status-filter" class="ti-form-select">
+                    <option value="" selected>All chats</option>
+                    <option value="unread">Unread</option>
+                    <option value="read">Read</option>
 
-                <div class="wa-filter-grid">
-                    <select id="wa-status-filter" class="ti-form-select">
-                        <option value="">All chats</option>
-                        <option value="unread">Unread</option>
-                        <option value="read">Read</option>
+                    @if(($inboxChannel ?? 'sales') === 'operations')
+                       <option value="on_case">On case</option>
+                    @else
                         <option value="on_case">On case</option>
-                    </select>
+                    @endif
+                </select>
 
+                @if(($inboxChannel ?? 'sales') === 'operations')
+                    <select id="wa-agent-filter" hidden>
+                        <option value="">All agents</option>
+                    </select>
+                @else
                     <select id="wa-agent-filter" class="ti-form-select">
                         <option value="">All agents</option>
                         @foreach($agents as $agent)
@@ -527,7 +666,8 @@
                             </option>
                         @endforeach
                     </select>
-                </div>
+                @endif
+            </div>
                 <nav class="wa-status-chips" aria-label="Chat status">
                     <button type="button" data-wa-status="" aria-pressed="true">All</button>
                     <button type="button" data-wa-status="unread" aria-pressed="false">Unread</button>
@@ -548,15 +688,22 @@
         </div>
     </div>
 
+    @php
+    $waRoutePrefix = ($inboxChannel ?? 'sales') === 'operations'
+        ? 'admin.operations-whatsapp.'
+        : 'admin.whatsapp.';
+   @endphp
+
     <script>
         (() => {
             const endpoints = {
-                conversations: @json(route('admin.whatsapp.conversations')),
-                messages: @json(route('admin.whatsapp.messages', ['conversation' => '__CONVERSATION__'])),
-                send: @json(route('admin.whatsapp.send', ['conversation' => '__CONVERSATION__'])),
-                read: @json(route('admin.whatsapp.read', ['conversation' => '__CONVERSATION__'])),
-            };
-
+            conversations: @json(route($waRoutePrefix . 'conversations')),
+            messages: @json(route($waRoutePrefix . 'messages', ['conversation' => '__CONVERSATION__'])),
+            send: @json(route($waRoutePrefix . 'send', ['conversation' => '__CONVERSATION__'])),
+            read: @json(route($waRoutePrefix . 'read', ['conversation' => '__CONVERSATION__'])),
+          };
+        const isOperationsInbox =
+            @json(($inboxChannel ?? 'sales') === 'operations');
             const csrfToken = @json(csrf_token());
             const pollIntervalMs = 5000;
             const conversationsEl = document.getElementById('wa-conversations');
@@ -576,6 +723,41 @@
                 button.setAttribute('aria-pressed', String(button.dataset.waStatus === statusEl.value));
             }));
             const sendFormEl = document.getElementById('wa-send-form');
+            const windowNoticeEl =
+            document.getElementById('wa-window-notice');
+
+            let currentCustomerWindow = null;
+
+            const updateCustomerWindow = (windowStatus) => {
+                currentCustomerWindow = windowStatus || {
+                    open: false,
+                    expires_at: null,
+                    reason: 'no_customer_message',
+                };
+
+                const expiresAt = currentCustomerWindow.expires_at
+                    ? new Date(currentCustomerWindow.expires_at).getTime()
+                    : null;
+
+                const isOpen = Boolean(
+                    currentCustomerWindow.open
+                    && expiresAt
+                    && Number.isFinite(expiresAt)
+                    && Date.now() < expiresAt
+                );
+
+                setComposerEnabled(Boolean(state.selectedId) && isOpen);
+
+                if (isOpen) {
+                    windowNoticeEl.style.display = 'none';
+                    windowNoticeEl.textContent = '';
+                    return;
+                }
+
+                windowNoticeEl.style.display = 'block';
+                windowNoticeEl.textContent =
+                    '24-hour customer service window closed. Normal replies are unavailable. The customer must send a new message, or an approved template must be sent through the existing workflow.';
+            };
             const messageTypeEl = document.getElementById('wa-message-type');
             const messageBodyEl = document.getElementById('wa-message-body');
             const sendButtonEl = document.getElementById('wa-send-button');
@@ -683,7 +865,9 @@
                 const rows = state.conversations.map((conversation) => {
                     const activeClass = conversation.id === state.selectedId ? ' is-active' : '';
                     const unread = Number(conversation.unread_count || 0);
-                    const followups = Number(conversation.followups_count || 0);
+                    const followups = isOperationsInbox
+                    ? 0
+                    : Number(conversation.followups_count || 0);
                     const unreadBadge = unread > 0
                         ? `<span class="wa-unread-pill">${unread}</span>`
                         : '';
@@ -743,6 +927,9 @@
                 openLeadEl.removeAttribute('href');
                 messagesEl.innerHTML = '<div class="wa-empty-state">No conversation selected.</div>';
                 setComposerEnabled(false);
+                currentCustomerWindow = null;
+                windowNoticeEl.style.display = 'none';
+                windowNoticeEl.textContent = '';
             };
 
             const setStatus = (message, type = '') => {
@@ -768,7 +955,8 @@
 
             const renderComposerFields = () => {
                 const type = messageTypeEl.value;
-                const hasConversation = Boolean(state.selectedId);
+                const hasConversation =
+                Boolean(state.selectedId) && !messageTypeEl.disabled;
                 const isMedia = ['image', 'video', 'audio'].includes(type);
                 const isContact = type === 'contact';
                 const isLocation = type === 'location';
@@ -1022,11 +1210,13 @@
                     state.isLoadingHistory = false;
                     chatNameEl.textContent = conversationLabel(conversation);
                     chatMetaEl.textContent = conversation.number || conversation.raw_phone || '-';
-                    chatAgentEl.textContent = conversation.assigned_user_name || 'Unassigned';
+                    chatAgentEl.textContent = isOperationsInbox
+                    ? 'Shared Operations'
+                    : (conversation.assigned_user_name || 'Unassigned');
                     openLeadEl.hidden = !conversation.lead_view_url;
                     if (conversation.lead_view_url) openLeadEl.href = conversation.lead_view_url;
                     else openLeadEl.removeAttribute('href');
-                    setComposerEnabled(true);
+                    updateCustomerWindow(payload.customer_window);
                     if (!silent) {
                         setStatus('');
                     }
@@ -1079,6 +1269,9 @@
                 state.isLoadingHistory = false;
                 state.historyError = '';
                 setComposerEnabled(false);
+                currentCustomerWindow = null;
+                windowNoticeEl.style.display = 'none';
+                windowNoticeEl.textContent = '';
                 renderConversations();
                 loadMessages(conversationId);
             };
@@ -1128,41 +1321,110 @@
                 locationNameEl.value = '';
                 locationAddressEl.value = '';
             };
+           
+            const operationsReplyIds = new Map();
+            const sendingOperationsReplies = new Set();
 
             const sendCurrentMessage = async () => {
-                if (!state.selectedId) {
+                const conversationId = state.selectedId;
+
+                if (!conversationId || !currentCustomerWindow || sendingOperationsReplies.has(conversationId)) {
+                    return;
+                }
+
+                // Client-side validation; backend guard is authoritative.
+                const expiresAt = currentCustomerWindow.expires_at
+                    ? new Date(currentCustomerWindow.expires_at).getTime()
+                    : NaN;
+
+                if (
+                    !currentCustomerWindow.open ||
+                    !Number.isFinite(expiresAt) ||
+                    Date.now() >= expiresAt
+                ) {
+                    updateCustomerWindow({
+                        ...currentCustomerWindow,
+                        open: false,
+                        reason: 'expired',
+                    });
                     return;
                 }
 
                 setStatus('Sending...');
                 sendButtonEl.disabled = true;
+                if (isOperationsInbox) sendingOperationsReplies.add(conversationId);
 
-                const response = await fetch(endpointFor(endpoints.send, state.selectedId), {
-                    method: 'POST',
-                    headers: {
-                        'Accept': 'application/json',
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': csrfToken,
-                    },
-                    body: JSON.stringify(payloadForComposer()),
-                });
+                try {
+                    const body = payloadForComposer();
+                    const replyKey = isOperationsInbox ? conversationId + ':' + JSON.stringify(body) : null;
+                    if (replyKey) {
+                        if (!operationsReplyIds.has(replyKey)) operationsReplyIds.set(replyKey, crypto.randomUUID());
+                        body.request_id = operationsReplyIds.get(replyKey);
+                    }
 
-                const payload = await response.json().catch(() => ({}));
+                    const response = await fetch(
+                        endpointFor(endpoints.send, conversationId),
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Accept': 'application/json',
+                                'Content-Type': 'application/json',
+                                'X-CSRF-TOKEN': csrfToken,
+                            },
+                            body: JSON.stringify(body),
+                        }
+                    );
 
-                if (!response.ok || payload.success === false) {
-                    setStatus(payload.message || 'Unable to send message.', 'error');
-                    sendButtonEl.disabled = false;
-                    return;
+                    const payload = await response.json().catch(() => ({}));
+                    if (replyKey && (payload.success === true || response.status === 422)) {
+                        operationsReplyIds.delete(replyKey);
+                    }
+
+                    // Do not update another chat if user switched during sending.
+                    if (state.selectedId !== conversationId) {
+                        return;
+                    }
+
+                    if (!response.ok || payload.success === false || (replyKey && payload.success !== true)) {
+                        setStatus(
+                            payload.message || 'Unable to send message.',
+                            'error'
+                        );
+
+                        if (payload.code === 'CUSTOMER_WINDOW_CLOSED') {
+                            updateCustomerWindow(payload.customer_window);
+                        } else {
+                            updateCustomerWindow(currentCustomerWindow);
+                        }
+
+                        return;
+                    }
+
+                    resetComposer();
+                    setStatus('Sent', 'success');
+
+                    await loadMessages(conversationId);
+
+                    if (state.selectedId === conversationId) {
+                        await loadConversations({
+                            silent: true,
+                            preserveExisting: true,
+                        });
+
+                        updateCustomerWindow(currentCustomerWindow);
+                    }
+                } catch (error) {
+                    if (state.selectedId === conversationId) {
+                        setStatus(
+                            'Network error. Please check message delivery before retrying.',
+                            'error'
+                        );
+
+                        updateCustomerWindow(currentCustomerWindow);
+                    }
+                } finally {
+                    sendingOperationsReplies.delete(conversationId);
                 }
-
-                resetComposer();
-                setStatus('Sent', 'success');
-                await loadMessages(state.selectedId);
-                await loadConversations({
-                    silent: true,
-                    preserveExisting: true,
-                });
-                sendButtonEl.disabled = false;
             };
 
             const pollInbox = async () => {
@@ -1269,6 +1531,33 @@
             setComposerEnabled(false);
             loadConversations({ selectFirst: true });
             startPolling();
+
+            window.setInterval(() => {
+                if (
+                    !state.selectedId ||
+                    !currentCustomerWindow ||
+                    !currentCustomerWindow.expires_at
+                ) {
+                    return;
+                }
+
+                const expiresAt = new Date(
+                    currentCustomerWindow.expires_at
+                ).getTime();
+
+                if (
+                    currentCustomerWindow.open &&
+                    Number.isFinite(expiresAt) &&
+                    Date.now() >= expiresAt
+                ) {
+                    updateCustomerWindow({
+                        ...currentCustomerWindow,
+                        open: false,
+                        reason: 'expired',
+                    });
+                }
+            }, 1000);
+
         })();
     </script>
 @endsection

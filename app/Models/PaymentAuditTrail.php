@@ -41,6 +41,25 @@ class PaymentAuditTrail extends Model
         'paid_date' => 'datetime',
     ];
 
+    protected static function booted(): void
+    {
+        // Default financial readers see effective installments. Explicit history readers opt in below.
+        static::addGlobalScope('effective_customer_payments', function ($query) {
+            $query->whereRaw(app(\App\Services\EffectiveCustomerPayments::class)->predicate('payment_audit_trail'));
+        });
+        static::deleting(fn () => throw new \Symfony\Component\HttpKernel\Exception\ConflictHttpException('Payment audit history cannot be deleted.'));
+    }
+
+    public function scopeWithReversed($query)
+    {
+        return $query->withoutGlobalScope('effective_customer_payments');
+    }
+
+    public function reversal()
+    {
+        return $this->hasOne(CustomerPaymentReversal::class, 'payment_audit_id');
+    }
+
     // Relationships
     public function leadFollowup()
     {

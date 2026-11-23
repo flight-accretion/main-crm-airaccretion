@@ -38,14 +38,19 @@ class LeadSourceFollowupService
                 ->first();
 
         if ($openFollowup) {
-            if (
-                empty($openFollowup->followed_by)
-                && !empty($lead->representative_user_id)
-            ) {
-                $openFollowup->followed_by =
-                    $lead->representative_user_id;
-                $openFollowup->save();
-            }
+           if (
+            empty($openFollowup->followed_by)
+            && !empty($lead->representative_user_id)
+            && in_array((int) $openFollowup->status, [
+                LeadFollowup::STATUS_INITIATED,
+                LeadFollowup::STATUS_ACTIVE,
+            ], true)
+        ) {
+            $openFollowup->followed_by =
+                $lead->representative_user_id;
+
+            $openFollowup->save();
+        }
 
             return null;
         }
@@ -102,7 +107,8 @@ class LeadSourceFollowupService
 
             'followup_note' => $note,
 
-            'status' => 1,
+            'status' => app(LeadStatusTransitionService::class)
+             ->statusForIncomingActivity($lead),
         ]);
     }
 

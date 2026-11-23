@@ -466,7 +466,7 @@ public function index(Request $request)
     public function destroy(Service $service)
     {
         $user = auth()->user();
-        $userRole = optional($user?->userType)->user_type;
+        $userRole = $user?->authorizationRole();
 
         if (
             !$user ||

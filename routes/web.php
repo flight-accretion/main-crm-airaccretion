@@ -151,7 +151,7 @@ Route::middleware([
 
     /*
     |--------------------------------------------------------------------------
-    | OWNER DASHBOARD (read-only oversight)
+    | OWNER DASHBOARD
     |--------------------------------------------------------------------------
     */
     Route::get('/owner/dashboard', [\App\Http\Controllers\OwnerDashboardController::class, 'index'])
@@ -212,7 +212,7 @@ Route::get(
 
         /*
 |--------------------------------------------------------------------------
-| LEAD-WISE SALES ↔ OPERATIONS CHAT
+| LEAD-WISE SALES â†” OPERATIONS CHAT
 |--------------------------------------------------------------------------
 */
 
@@ -753,6 +753,44 @@ Route::get(
                 ->name('read');
         });
 
+        Route::prefix('admin/operations-whatsapp')
+        ->middleware(
+            'role:OPERATIONS_ROLES,ADMIN_ROLES,OWNER'
+        )
+        ->name('admin.operations-whatsapp.')
+        ->group(function () {
+
+            Route::get(
+                '/',
+                [WhatsAppInboxController::class, 'index']
+            )->name('index');
+
+            Route::get(
+                '/conversations',
+                [WhatsAppInboxController::class, 'conversations']
+            )->name('conversations');
+
+            Route::get(
+                '/conversations/{conversation}/messages',
+                [WhatsAppInboxController::class, 'messages']
+            )->name('messages');
+
+            Route::post(
+                '/conversations/{conversation}/send',
+                [WhatsAppInboxController::class, 'send']
+            )->name('send');
+
+            Route::post(
+                '/conversations/{conversation}/read',
+                [WhatsAppInboxController::class, 'read']
+            )->name('read');
+
+            Route::get(
+                '/media/{message}',
+                [WhatsAppInboxController::class, 'media']
+            )->name('media.show');
+        });
+
 
     Route::post('/admin/vendor-extra-services', [VendorExtraServiceController::class, 'store'])
         ->middleware('role:ADMIN_ROLES,OPERATIONS_ROLES')
@@ -1151,6 +1189,9 @@ Route::post(
     Route::get('admin/dnp-leads', [ClientController::class, 'getDnpLeads'])->middleware('role:ADMIN_ROLES,SALES_ROLES,OPERATIONS_ROLES,HR,OWNER')->name('admin.leads.dnp');
     Route::get('admin/dnp-leads/export', [ClientController::class, 'exportDnpLeads'])->middleware('role:ADMIN_ROLES,SALES_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.leads.dnp.export');
 
+    Route::post('admin/payments/{payment}/reverse', [\App\Http\Controllers\CustomerPaymentReversalController::class, 'store'])
+        ->whereUuid('payment')->middleware('role:SUPER_ADMIN,OWNER')->name('admin.customer-payments.reverse');
+
     // Separate follow-ups group
     Route::prefix('admin/followups')->group(function () {
         Route::get('files/{filename}', [FollowupFileController::class, 'show'])
@@ -1296,6 +1337,13 @@ Route::post(
             ->name('admin.account.vendor-payments.update-amount');
 
         // Invoice Routes
+        Route::get(
+        '/invoices/versions/{versionId}/download',
+        [InvoiceController::class, 'downloadVersion']
+        )
+        ->whereUuid('versionId')
+        ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')
+        ->name('admin.account.invoices.versions.download');
         Route::get('/invoices', [InvoiceController::class, 'index'])->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.account.invoices');
         Route::get('/invoices/{id}', [InvoiceController::class, 'show'])
             ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')

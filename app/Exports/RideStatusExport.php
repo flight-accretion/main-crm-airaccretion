@@ -19,6 +19,7 @@ use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use Carbon\Carbon;
+use App\Models\LeadFollowup;
 
 class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents
 {
@@ -151,6 +152,11 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
         // Get and group by lead_id (CRITICAL: group after query, not in DB)
         $rides = $ridesQuery->orderBy('created_at', 'desc')->get()->groupBy('lead_id');
 
+        // Batch-load authoritative current pricing revisions.
+            $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
+                $rides->keys()
+            );
+
         // Transform the grouped data (same as controller)
         $processedData = [];
         foreach ($rides as $leadId => $rideGroup) {
@@ -182,19 +188,12 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             }
 
             // Calculate total amount
-            $totalAmount = 0;
-            if ($latestFollowup && $latestFollowup->total_amount && $latestFollowup->total_amount > 0) {
-                $totalAmount = (float) $latestFollowup->total_amount;
-            } else {
-                $previousFollowupWithAmount = $lead->leadFollowups->filter(function ($f) {
-                    return $f->total_amount && $f->total_amount > 0;
-                })->first();
-                if ($previousFollowupWithAmount) {
-                    $totalAmount = (float) $previousFollowupWithAmount->total_amount;
-                } elseif ($lead && isset($lead->total_amount) && $lead->total_amount > 0) {
-                    $totalAmount = (float) $lead->total_amount;
-                }
-            }
+            // T-069: Respect explicit zero-price voucher corrections.
+                $pricingSnapshot = $pricingSnapshots->get($leadId);
+
+                $totalAmount = $pricingSnapshot !== null
+                    ? (float) $pricingSnapshot->total_amount
+                    : 0.0;
 
             // Get total received amount from approved payment audit trail
             $totalReceivedAmount = 0;

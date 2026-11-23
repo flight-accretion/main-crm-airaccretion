@@ -1,0 +1,42 @@
+PROPOSED PATCH — NOT APPLIED. Requires explicit Owner approval of the business
+restriction: "a vendor that has more than one parent row on the same voucher
+cannot be paid until Accounts reconciles it".
+
+File: app/Http/Controllers/VendorPaymentController.php
+Method: storePayment()
+Baseline SHA-256 of the file this patch applies to:
+055776be0809a948ee1bc34d42894e05f16ccc0a8f9676872f41215085d6cacd
+
+--- a/app/Http/Controllers/VendorPaymentController.php
++++ b/app/Http/Controllers/VendorPaymentController.php
+@@ public function storePayment(Request $request)
+         try {
+             DB::beginTransaction();
+
++            // Ambiguous duplicated liability guard (same vendor twice on one voucher).
++            // Lock order matches voucher saves (lead first, then the voucher's parent
++            // rows) so a concurrent save or payment cannot interleave with this check.
++            $targetParent = LeadVendorPayment::query()->findOrFail($request->lead_vendor_payment_id);
++            if ($targetParent->lead_id) {
++                DB::table('leads')->where('id', $targetParent->lead_id)->lockForUpdate()->first();
++            }
++            if ($targetParent->voucher_id) {
++                LeadVendorPayment::query()->where('voucher_id', $targetParent->voucher_id)->lockForUpdate()->get(['id']);
++
++                $duplicatedVendors = LeadVendorPayment::duplicateParentVendorIds((string) $targetParent->voucher_id)
++                    ->map(fn ($id) => (string) $id);
++
++                if ($duplicatedVendors->contains((string) $targetParent->vendor_id)) {
++                    DB::rollBack();
++
++                    return response()->json([
++                        'success' => false,
++                        'code' => 'DUPLICATE_VENDOR_LIABILITY',
++                        'message' => 'Financial review required: this voucher has duplicate rows for this vendor. '
++                            . 'Payment is blocked until Accounts reconciles the voucher.',
++                    ], 423);
++                }
++            }
++
+             // ── File upload ───────────────────────────────────────────────────────
+             $receiptPath = null;

@@ -26,6 +26,23 @@
         $allowedStatusOptions
         ?? [1, 2, 3, 4, 10, 11];
 
+       /*
+        * Super Admin:
+        * All statuses visible and selectable.
+        * Backend grants full status access to Super Admin only.
+        * Other role permissions remain unchanged.
+        */
+        $isSuperAdminStatusUser =
+            auth()->user()?->authorizationRole()
+            === \App\Models\UserType::SUPER_ADMIN;
+
+        $isRideCompletedStatus =
+            $statusLead
+            && app(
+                \App\Services\LeadStatusTransitionService::class
+            )->displayedBusinessStatus($statusLead)
+                === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED;
+
     /*
      * Defense-in-depth for Sales UI.
      *
@@ -48,6 +65,8 @@
                 )
             );
     }
+
+    $visibleStatusOptions = $isSuperAdminStatusUser ? array_keys($statusLabels) : $allowedStatusOptions;
 @endphp
 
 
@@ -85,25 +104,30 @@
         Select action
     </option>
 
-    @foreach($allowedStatusOptions as $statusOption)
+   @foreach($visibleStatusOptions as $statusOption)
 
-        <option
-            value="{{ $statusOption }}"
-            {{
-                $selectedLeadStatus === (string) $statusOption
-                    ? 'selected'
-                    : ''
-            }}
-        >
-            {{
-                $statusLabels[$statusOption]
-                ?? 'Unknown status'
-            }}
-        </option>
+    @php
+        $canSelectStatus = in_array(
+            (int) $statusOption,
+            $allowedStatusOptions,
+            true
+        );
+    @endphp
 
-    @endforeach
+    <option
+        value="{{ $statusOption }}"
+        @if(!$canSelectStatus) disabled @endif
+        {{ $selectedLeadStatus === (string) $statusOption && $canSelectStatus ? 'selected' : '' }}
+    >
+        {{ $statusLabels[$statusOption] ?? 'Unknown status' }}
+
+        @if(!$canSelectStatus)
+            (Locked)
+        @endif
+    </option>
+
+@endforeach
 </select>
-
 
 @if(
     ($isSalesUser ?? false)

@@ -42,6 +42,8 @@ class InstagramLeadApiTest extends TestCase
         DB::reconnect('sqlite');
 
         $this->createSchema();
+        require_once database_path('migrations/2025_07_23_164430_create_payment_audit_trail_table.php');
+        (new \CreatePaymentAuditTrailTable())->up();
     }
 
     protected function tearDown(): void

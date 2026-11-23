@@ -49,7 +49,13 @@ class SidebarPendingCounts
             'account_vendor_refund' => VendorRefund::where($pendingVendor)->count(),
             'payment_approval' => LeadFollowup::where('received_amount', '>', 0)
                 ->whereIn('status', [LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED])
-                ->whereDoesntHave('paymentAuditTrail', fn ($query) => $query->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES))
+                ->whereDoesntHave('paymentAuditTrail', fn ($query) =>
+    $query->withReversed()
+        ->whereIn(
+            'payment_status',
+            PaymentAuditTrail::FINAL_REVIEW_STATUSES
+        )
+)
                 ->distinct()->count('lead_id'),
             // Match invoice-list eligibility, but exclude drafts too: the requested count is not-yet-created invoices.
             'invoice' => Voucher::whereHas('lead.client')

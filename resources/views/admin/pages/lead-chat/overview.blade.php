@@ -29,7 +29,7 @@
             <h1>Lead Chat</h1>
             <p>Read-only oversight of Sales ↔ Operations conversations, activity, and open tasks.</p>
         </div>
-        <div class="lead-chat-monitor__notice">Open a conversation to view its lead workspace. Owner actions remain read-only.</div>
+        <div class="lead-chat-monitor__notice">Open a conversation to view its lead workspace.</div>
     </header>
 
     <form class="lead-chat-monitor__filters" method="GET" action="{{ route('admin.lead-chat.overview') }}">

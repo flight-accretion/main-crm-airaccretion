@@ -1,0 +1,112 @@
+# NON-EXECUTING PROPOSAL (Phase 2B). This file is intentionally NOT under
+# .github/workflows and has a .txt extension, so GitHub never runs it.
+# Every <PLACEHOLDER> must be replaced from the verified production Compose
+# file (phase-2a/08) and the whole flow rehearsed on staging before adoption.
+# Application rollback here is NOT database rollback: see phase-2b/05.
+
+name: Deploy Main CRM (proposed)
+
+on:
+  workflow_dispatch:            # manual release only; a push to main no longer deploys
+    inputs:
+      confirm_backup_restore_rehearsed:
+        description: "Staging restore rehearsal passed for this release (yes/no)"
+        required: true
+
+concurrency:
+  group: main-crm-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<PINNED_SHA>
+      - name: Full test suite (SQLite)        # plus the isolated PostgreSQL suite on a service container
+        run: composer install --no-interaction && php vendor/bin/phpunit
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@<PINNED_SHA>
+      - uses: docker/login-action@<PINNED_SHA>
+        with: { username: ${{ secrets.DOCKER_USERNAME }}, password: ${{ secrets.DOCKERHUB_PASSWORD }} }
+      - id: push
+        uses: docker/build-push-action@<PINNED_SHA>
+        with:
+          context: .
+          push: true
+          tags: ${{ secrets.DOCKER_USERNAME }}/main-crm:${{ github.sha }}   # never moves `latest` here
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production        # GitHub environment with required reviewer (Owner)
+    steps:
+      - name: Release on VPS
+        uses: appleboy/ssh-action@<PINNED_SHA>
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}       # prefer a non-root deploy user with docker group
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -euo pipefail
+            cd /root/main-crm
+            REPO="${{ secrets.DOCKER_USERNAME }}/main-crm"
+            NEW="$REPO@${{ needs.build.outputs.digest }}"            # 1. immutable digest
+            REL="releases/$(date -u +%Y%m%dT%H%M%SZ)-${{ github.sha }}"
+            mkdir -p "$REL"
+            C="docker compose -f docker-compose.prod.yml"
+
+            # 2. previous release reference
+            PREV=$(docker inspect --format '{{.Image}}' "$($C ps -q <APP_SERVICE>)")
+            echo "$PREV" > "$REL/previous_image_id"
+            readlink -f app-code/public > "$REL/previous_public" || true
+
+            # 3. asset snapshot: stage new assets beside the active ones (active public untouched)
+            docker pull "$NEW"
+            CID=$(docker create "$NEW"); docker cp "$CID":/var/www/html/public "$REL/public"; docker rm "$CID"
+            ln -sfn ../../storage/app/public "$REL/public/storage"
+
+            # 4. freeze writes and coordinate workers/scheduler (current release still serving)
+            $C exec -T <APP_SERVICE> php artisan down --secret="$(openssl rand -hex 16)" | tee "$REL/bypass.txt"
+            $C stop <SCHEDULER_SERVICE>
+            $C exec -T <APP_SERVICE> php artisan queue:restart
+            timeout 300 sh -c 'until [ "$('"$C"' exec -T <APP_SERVICE> php artisan tinker --execute="echo DB::table(\"jobs\")->whereNotNull(\"reserved_at\")->count();")" = "0" ]; do sleep 5; done' || echo "WARN: jobs still reserved"
+            $C stop <WORKER_SERVICES>
+
+            # 5. verified backup (database + storage), checksummed, before any schema change
+            ./scripts/release-backup.sh "$REL"            # <TO BE WRITTEN after Compose/DB topology is known>
+            sha256sum -c "$REL/backup/SHA256SUMS"
+
+            # 6. migration compatibility gate + controlled migration in a one-off container of the NEW image
+            docker run --rm --env-file .env --network <COMPOSE_NETWORK> "$NEW" php artisan migrate:status | tee "$REL/migrate-status-before.txt"
+            docker run --rm --env-file .env --network <COMPOSE_NETWORK> "$NEW" php artisan migrate --pretend > "$REL/migrate-pretend.sql"
+            # (owner-approved list of expected pending migrations is compared here; abort on any surprise)
+            docker run --rm --env-file .env --network <COMPOSE_NETWORK> "$NEW" php artisan migrate --force
+
+            # 7. start the new app (still in maintenance mode), caches baked per container
+            docker tag "$NEW" "$REPO:candidate"            # compose references :candidate during the switch
+            CRM_IMAGE="$NEW" $C up -d --no-deps <APP_SERVICE>
+            $C exec -T <APP_SERVICE> sh -c 'php artisan config:cache && php artisan route:cache && php artisan view:cache'
+
+            # 8. health checks (through nginx with the bypass secret)
+            ./scripts/release-health.sh "$REL" || { echo "HEALTH FAILED"; exit 10; }
+
+            # 9. switch assets atomically, reload nginx, open traffic
+            ln -sfn "$(pwd)/$REL/public" app-code/public.next && mv -T app-code/public.next app-code/public
+            $C exec -T <NGINX_SERVICE> nginx -t && $C exec -T <NGINX_SERVICE> nginx -s reload
+            $C exec -T <APP_SERVICE> php artisan up
+
+            # 10. start workers and exactly ONE scheduler on the new image
+            CRM_IMAGE="$NEW" $C up -d --no-deps <WORKER_SERVICES> <SCHEDULER_SERVICE>
+            $C exec -T <APP_SERVICE> php artisan crm:scheduler-health
+            docker tag "$NEW" "$REPO:latest"               # only after success
+            echo "$NEW" > "$REL/deployed_digest"
+
+      # 11. failure handling is a separate, manually approved job (see phase-2b/05):
+      #     application rollback = previous image id + previous public; database is
+      #     restored ONLY with an owner decision and the write-cutoff record.

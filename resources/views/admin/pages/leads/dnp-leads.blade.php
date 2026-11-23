@@ -6,7 +6,7 @@
 <div class="crm-kpi-tool crm-lead-queue" data-kpi-tool data-lead-queue>
     @php($isHr=auth()->user()->userType->user_type === \App\Models\UserType::HR)
     @php($isExecutive=auth()->user()->userType->user_type === \App\Models\UserType::SALES_EXECUTIVE)
-    @php($showStaffBreakdown=in_array(auth()->user()->userType->user_type,array_merge(\App\Models\UserType::ADMIN_ROLES,[\App\Models\UserType::HR,\App\Models\UserType::SALES_MANAGER,\App\Models\UserType::SENIOR_SALES_MANAGER]),true))
+    @php($showStaffBreakdown=in_array(auth()->user()->authorizationRole(),array_merge(\App\Models\UserType::ADMIN_ROLES,[\App\Models\UserType::HR,\App\Models\UserType::SALES_MANAGER,\App\Models\UserType::SENIOR_SALES_MANAGER]),true))
     <header class="lq-heading"><div><h3>DNP Leads</h3><p>Did-not-pick leads awaiting a retry call</p></div>
         @unless($isHr)<button type="button" id="export-dnp" class="ti-btn" data-export-dnp="{{ route('admin.leads.dnp.export') }}"><i class="ri-download-line"></i> Export</button>@endunless
     </header>

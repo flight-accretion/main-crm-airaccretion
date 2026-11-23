@@ -128,7 +128,7 @@ class RescheduleWindowService
             if (data_get($task->metadata, 'source') !== self::ASSESSMENT_SOURCE || $task->completed_at || $parent->completed_at) {
                 throw ValidationException::withMessages(['assessment' => 'This assessment is no longer open. Refresh the queue.']);
             }
-            $canDecide = in_array($user->userType?->user_type, array_merge(UserType::ACCOUNTS_ROLES, UserType::ADMIN_ROLES), true);
+            $canDecide = in_array($user->authorizationRole(), array_merge(UserType::ACCOUNTS_ROLES, UserType::ADMIN_ROLES), true);
             if ($decision === 'no_refund' && !$canDecide) abort(403);
             // A refund referral stays actionable until the existing refund workflow handles the money.
             $complete = $canDecide && $decision === 'no_refund';

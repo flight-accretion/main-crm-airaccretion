@@ -13,6 +13,8 @@ class WhatsAppMessage extends Model
 
     protected $keyType = 'string';
 
+    protected $hidden = ['raw_payload'];
+
     protected $fillable = [
         'id',
         'conversation_id',

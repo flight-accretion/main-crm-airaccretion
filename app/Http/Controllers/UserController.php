@@ -646,8 +646,9 @@ class UserController extends Controller
     }
     public function toggleStatus(User $user)
     {
+        app(UserManagementAuthorizationService::class)->assertCanManageUser(auth()->user(), $user);
+
         try {
-            app(UserManagementAuthorizationService::class)->assertCanManageUser(auth()->user(), $user);
             $user->update(['status' => !$user->status]);
             return response()->json([
                 'success' => true,
@@ -671,6 +672,7 @@ class UserController extends Controller
     public function destroy(User $user)
     {
         abort_unless(auth()->check() && auth()->user()->isSuperAdmin(), 403);
+        app(UserManagementAuthorizationService::class)->assertCanManageUser(auth()->user(), $user);
 
         if ($user->id === auth()->id()) {
             return response()->json([

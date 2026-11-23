@@ -59,11 +59,29 @@ class UserManagementAuthorizationService
 
     public function assertCanManageUser(User $actor, User $target): void
     {
-        if (
-            optional($target->userType)->user_type === UserType::SUPER_ADMIN
-            && optional($actor->userType)->user_type !== UserType::SUPER_ADMIN
-        ) {
-            abort(403, 'You are not authorized to modify this user.');
+        abort_unless($this->canManageUser($actor, $target), 403, 'You are not authorized to modify this user.');
+    }
+
+    public function canManageUser(User $actor, User $target): bool
+    {
+        $actorRole = $actor->userType?->user_type;
+
+        return match ($target->userType?->user_type) {
+            UserType::SUPER_ADMIN => $actorRole === UserType::SUPER_ADMIN,
+            UserType::OWNER => in_array($actorRole, [UserType::SUPER_ADMIN, UserType::OWNER], true),
+            default => true,
+        };
+    }
+
+    public function assertCanManageRoleDefinition(User $actor, string ...$names): void
+    {
+        foreach ($names as $name) {
+            abort_unless($this->canManageRoleDefinition($actor, $name), 403, 'Owner cannot change the Super Admin role.');
         }
+    }
+
+    public function canManageRoleDefinition(User $actor, string $name): bool
+    {
+        return $actor->userType?->user_type !== UserType::OWNER || strcasecmp($name, UserType::SUPER_ADMIN) !== 0;
     }
 }

@@ -11,7 +11,7 @@ class OperationsHomeService
     public function forUser(User $actor, ?string $caseBucket = null): array
     {
         $actor->loadMissing('userType');
-        $role = $actor->userType?->user_type;
+        $role = $actor->authorizationRole();
         // Match the existing Operations call dashboard's manager/team scope.
         $team = in_array($role, [...UserType::ADMIN_ROLES, UserType::OPERATIONS_MANAGER, UserType::SENIOR_OPERATIONS_MANAGER], true);
         $personalKpi = in_array($role, UserType::OPERATIONS_ROLES, true);
@@ -90,14 +90,14 @@ class OperationsHomeService
             ->map(function ($lead) {
                 $followups = $lead->leadFollowups;
 
-                $billableFollowup = $followups->first(
-                    fn ($followup) =>
-                        (float) $followup->total_amount > 0
+               // Use the latest valid pricing revision, including explicit zero.
+                $pricingSnapshot = LeadFollowup::latestPricingSnapshot(
+                    (string) $lead->id
                 );
 
-                $totalAmount = (float) (
-                    $billableFollowup?->total_amount ?? 0
-                );
+                $totalAmount = $pricingSnapshot !== null
+                    ? (float) $pricingSnapshot->total_amount
+                    : 0.0;
 
                 $approvedReceived = $followups
                     ->flatMap(

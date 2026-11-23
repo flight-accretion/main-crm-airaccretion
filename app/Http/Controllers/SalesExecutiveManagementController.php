@@ -18,7 +18,7 @@ class SalesExecutiveManagementController extends Controller
     public function index()
     {
         $user = Auth::user();
-        $userType = $user->userType->user_type ?? '';
+        $userType = $user->authorizationRole() ?? '';
 
         // Check if user can access this module
         if (!$this->canAccessModule($userType)) {
@@ -56,7 +56,7 @@ class SalesExecutiveManagementController extends Controller
  public function store(Request $request)
 {
     $user = Auth::user();
-    $userType = $user->userType->user_type ?? '';
+    $userType = $user->authorizationRole() ?? '';
 
     if (!$this->canAssignExecutives($userType)) {
         abort(403, 'Unauthorized to assign sales executives');
@@ -163,7 +163,7 @@ class SalesExecutiveManagementController extends Controller
     public function destroy($id)
     {
         $user = Auth::user();
-        $userType = $user->userType->user_type ?? '';
+        $userType = $user->authorizationRole() ?? '';
 
         $assignment = SalesExecutiveAssignment::findOrFail($id);
 

@@ -132,70 +132,9 @@ class SalesExecutiveNotificationController extends Controller
 
     private function getSalesCompleted(string $executiveId, int $year, int $month): float
     {
-        // Step 1: Get paid followup IDs this month
-        $paidFollowupIds = PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->whereYear('paid_date', $year)
-            ->whereMonth('paid_date', $month)
-            ->pluck('lead_followup_id')
-            ->unique();
-
-        // Step 2: Get candidate lead IDs for this executive
-        $candidateLeadIds = LeadFollowup::whereIn('id', $paidFollowupIds)
-            ->whereHas('enquiry', function ($q) use ($executiveId) {
-                $q->where('representative_user_id', $executiveId);
-            })
-            ->pluck('lead_id')
-            ->unique();
-
-        if ($candidateLeadIds->isEmpty()) return 0;
-
-        // Step 3: Only keep leads whose FIRST approved payment is in this month
-        $allFollowupIdsByLead = LeadFollowup::whereIn('lead_id', $candidateLeadIds)
-            ->get(['id', 'lead_id'])
-            ->groupBy('lead_id')
-            ->map(fn($g) => $g->pluck('id'));
-
-        $allFollowupIdsFlat = $allFollowupIdsByLead->flatten()->unique();
-
-        $firstPaymentPerLead = PaymentAuditTrail::whereIn('lead_followup_id', $allFollowupIdsFlat)
-            ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->orderBy('paid_date')
-            ->get()
-            ->groupBy(function ($p) use ($allFollowupIdsByLead) {
-                foreach ($allFollowupIdsByLead as $leadId => $fids) {
-                    if ($fids->contains($p->lead_followup_id)) return $leadId;
-                }
-                return null;
-            })
-            ->map(fn($payments) => $payments->sortBy('paid_date')->first());
-
-        $paidLeadIds = $firstPaymentPerLead->filter(function ($first) use ($year, $month) {
-            if (!$first || empty($first->paid_date)) return false;
-            $d = Carbon::parse($first->paid_date);
-            return $d->year === $year && $d->month === $month;
-        })->keys();
-
-        if ($paidLeadIds->isEmpty()) return 0;
-
-        // Step 4: Sum (total_amount - refunds) for qualifying followups
-        $allFollowups = LeadFollowup::whereIn('lead_id', $paidLeadIds)
-            ->whereHas('enquiry', function ($q) use ($executiveId) {
-                $q->where('representative_user_id', $executiveId);
-            })
-            ->get();
-
-        $achieved = $allFollowups->groupBy('lead_id')->map(function ($group) {
-            $qualifying = $group->filter(fn($f) => in_array((int) $f->status, LeadFollowup::salesAmountStatuses(), true));
-            return $qualifying->sortByDesc('created_at')->first();
-        })->filter()->sum(function ($f) {
-            $followupIds = LeadFollowup::where('lead_id', $f->lead_id)->pluck('id');
-            $refund = \App\Models\LeadRefund::whereIn('lead_followup_id', $followupIds)
-                ->whereIn('status', [1, 2])
-                ->sum('refund_amount');
-            return SalesAmountCalculator::salesAmountForFollowup($f, (float) $refund);
-        });
-
-        return (float) $achieved;
+        // Same authoritative sales-target achievement as Targets/Dashboard.
+        return app(\App\Services\Sales\SalesAchievementService::class)
+            ->amountForUsers([$executiveId], $year, $month);
     }
 
     // ═════════════════════════════════════════════════════════════════════════

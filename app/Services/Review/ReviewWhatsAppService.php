@@ -51,7 +51,7 @@ class ReviewWhatsAppService
         } catch (\Throwable $e) {
             Log::error('Review WhatsApp text send failed', [
                 'review_id' => $review->id,
-                'error' => $e->getMessage(),
+                'error' => \App\Support\SecretRedactor::message($e),
             ]);
 
             return false;
@@ -257,7 +257,7 @@ class ReviewWhatsAppService
                 Log::error('Review Operations WhatsApp notification failed', [
                     'review_id' => $review->id,
                     'recipient' => $number,
-                    'error' => $e->getMessage(),
+                    'error' => \App\Support\SecretRedactor::message($e),
                 ]);
             }
         }
@@ -301,7 +301,7 @@ class ReviewWhatsAppService
             Log::error('Review WhatsApp template send failed', [
                 'review_id' => $review->id,
                 'template_label' => $label,
-                'error' => $e->getMessage(),
+                'error' => \App\Support\SecretRedactor::message($e),
             ]);
 
             return false;

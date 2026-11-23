@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use App\Models\UserType;
+use App\Services\Auth\UserManagementAuthorizationService;
 use Illuminate\View\View;
 use Illuminate\Http\JsonResponse;
 
@@ -54,6 +55,8 @@ class UserTypeController extends Controller
             return back()->withErrors($validator)->withInput()->with('error', 'Please correct the errors below.');
         }
 
+        app(UserManagementAuthorizationService::class)->assertCanManageRoleDefinition($request->user(), $request->user_type);
+
         UserType::create([
             'id' => Str::uuid(),
             'user_type' => $request->user_type,
@@ -79,6 +82,7 @@ class UserTypeController extends Controller
         }
 
         $objFollowUp = UserType::findOrFail($id);
+        app(UserManagementAuthorizationService::class)->assertCanManageRoleDefinition($request->user(), $objFollowUp->user_type);
 
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json([
@@ -142,6 +146,9 @@ class UserTypeController extends Controller
         }
 
         $objUserType = UserType::findOrFail($id);
+        app(UserManagementAuthorizationService::class)->assertCanManageRoleDefinition(
+            $request->user(), $objUserType->user_type, $request->user_type
+        );
         $objUserType->update($request->only(['user_type', 'description', 'status', 'parent_id']));
         app(\App\Services\MasterDataCacheService::class)->clear();
 
@@ -159,6 +166,7 @@ class UserTypeController extends Controller
     public function toggleStatus(string $id)
     {
         $objUserType = UserType::findOrFail($id);
+        app(UserManagementAuthorizationService::class)->assertCanManageRoleDefinition(auth()->user(), $objUserType->user_type);
         $objUserType->status = $objUserType->status ? 0 : 1;
         $objUserType->save();
         app(\App\Services\MasterDataCacheService::class)->clear();

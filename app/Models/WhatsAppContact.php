@@ -36,6 +36,14 @@ class WhatsAppContact extends Model
         return $this->hasOne(
             WhatsAppConversation::class,
             'contact_id'
-        );
+        )->where('channel', 'sales');
+    }
+
+    public function operationsConversation()
+    {
+        return $this->hasOne(
+            WhatsAppConversation::class,
+            'contact_id'
+        )->where('channel', 'operations');
     }
 }

@@ -56,6 +56,21 @@ class WhatsAppInboxSendTest extends TestCase
             'Send Customer'
         );
 
+        DB::table('whatsapp_messages')->insert([
+            'id' => (string) Str::uuid(),
+            'conversation_id' => $conversationId,
+            'provider_message_id' => 'wamid.CUSTOMER-OPEN-WINDOW-1',
+            'direction' => 'incoming',
+            'sender_type' => 'customer',
+            'sender_user_id' => null,
+            'message_type' => 'text',
+            'body' => 'Hello, I need assistance',
+            'provider_status' => 'received',
+            'message_at' => now()->subMinutes(5),
+            'created_at' => now()->subMinutes(5),
+            'updated_at' => now()->subMinutes(5),
+        ]);
+
         Http::fake([
             'https://web.airaccretion.com/api/v1/send-message*' =>
                 Http::response(
@@ -410,6 +425,7 @@ class WhatsAppInboxSendTest extends TestCase
         Schema::create('whatsapp_conversations', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->uuid('contact_id');
+            $table->string('channel', 20)->default('sales');
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();
@@ -440,4 +456,222 @@ class WhatsAppInboxSendTest extends TestCase
         // The inbox summary counts chats linked to open Operations cases.
         (require base_path('database/migrations/2026_09_23_160000_create_operation_cases_table.php'))->up();
     }
+
+
+public function test_inbox_blocks_message_when_customer_window_expired(): void
+{
+    $agent = $this->createUser(
+        UserType::SUPER_ADMIN,
+        'Expired Window Sender'
+    );
+
+    $conversationId = $this->createConversation(
+        $agent,
+        '9876543217',
+        'Expired Customer'
+    );
+
+    DB::table('whatsapp_messages')->insert([
+        'id' => (string) Str::uuid(),
+        'conversation_id' => $conversationId,
+        'direction' => 'incoming',
+        'sender_type' => 'customer',
+        'message_type' => 'text',
+        'body' => 'Old customer message',
+        'message_at' => now()->subHours(25),
+        'created_at' => now()->subHours(25),
+        'updated_at' => now()->subHours(25),
+    ]);
+
+    Http::fake();
+
+    $this->actingAs($agent)
+        ->postJson(
+            route('admin.whatsapp.send', [
+                'conversation' => $conversationId,
+            ]),
+            [
+                'message_type' => 'text',
+                'message' => 'This should be blocked',
+            ]
+        )
+        ->assertStatus(422)
+        ->assertJsonPath(
+            'code',
+            'CUSTOMER_WINDOW_CLOSED'
+        );
+
+    Http::assertNothingSent();
+}
+
+
+public function test_customer_window_closes_at_exactly_24_hours(): void
+{
+    \Carbon\Carbon::setTestNow(
+        \Carbon\Carbon::parse('2026-11-19 12:00:00')
+    );
+
+    try {
+        $agent = $this->createUser(
+            UserType::SUPER_ADMIN,
+            'Boundary Test User'
+        );
+
+        $conversationId = $this->createConversation(
+            $agent,
+            '9876543261',
+            'Boundary Customer'
+        );
+
+        $messageId = (string) Str::uuid();
+
+        DB::table('whatsapp_messages')->insert([
+            'id' => $messageId,
+            'conversation_id' => $conversationId,
+            'direction' => 'incoming',
+            'sender_type' => 'customer',
+            'message_type' => 'text',
+            'body' => 'Customer enquiry',
+            'message_at' => now()->subMinutes(1439),
+            'created_at' => now()->subMinutes(1439),
+            'updated_at' => now()->subMinutes(1439),
+        ]);
+
+        $conversation = \App\Models\WhatsAppConversation::findOrFail(
+            $conversationId
+        );
+
+        $service = app(
+            \App\Services\WhatsApp\CustomerServiceWindow::class
+        );
+
+        // 23 hours 59 minutes: allowed.
+        $this->assertTrue(
+            $service->status($conversation)['open']
+        );
+
+        // Exactly 24 hours: blocked.
+        DB::table('whatsapp_messages')
+            ->where('id', $messageId)
+            ->update([
+                'message_at' => now()->subHours(24),
+            ]);
+
+        $window = $service->status($conversation);
+
+        $this->assertFalse($window['open']);
+        $this->assertSame('expired', $window['reason']);
+
+        // 24 hours 1 minute: blocked.
+        DB::table('whatsapp_messages')
+            ->where('id', $messageId)
+            ->update([
+                'message_at' => now()->subMinutes(1441),
+            ]);
+
+        $this->assertFalse(
+            $service->status($conversation)['open']
+        );
+    } finally {
+        \Carbon\Carbon::setTestNow();
+    }
+}
+
+
+public function test_operations_inbox_blocks_expired_window_without_provider_call(): void
+{
+    (require database_path('migrations/2026_11_23_020000_create_operations_whatsapp_reply_attempts.php'))->up();
+
+    $this->withoutMiddleware(
+        \App\Http\Middleware\VerifyCsrfToken::class
+    );
+
+    config()->set(
+        'operations_whatcrm.send_message_url',
+        'https://ops.example.test/api/v1/send-message'
+    );
+
+    config()->set(
+        'operations_whatcrm.send_message_token',
+        'operations-test-token'
+    );
+
+    $employee = $this->createUser(
+        UserType::SUPER_ADMIN,
+        'Operations Guard Tester'
+    );
+
+    $conversationId = $this->createConversation(
+        $employee,
+        '9876543262',
+        'Operations Customer'
+    );
+
+    // Convert the fixture to Operations channel.
+    DB::table('whatsapp_conversations')
+        ->where('id', $conversationId)
+        ->update([
+            'channel' => 'operations',
+            'assigned_user_id' => null,
+        ]);
+
+    DB::table('whatsapp_messages')->insert([
+        'id' => (string) Str::uuid(),
+        'conversation_id' => $conversationId,
+        'direction' => 'incoming',
+        'sender_type' => 'customer',
+        'message_type' => 'text',
+        'body' => 'Old Operations customer message',
+        'message_at' => now()->subHours(25),
+        'created_at' => now()->subHours(25),
+        'updated_at' => now()->subHours(25),
+    ]);
+
+    Http::fake();
+
+    $this->actingAs($employee)
+        ->postJson(
+            route('admin.operations-whatsapp.send', [
+                'conversation' => $conversationId,
+            ]),
+            [
+                'message_type' => 'text',
+                'message' => 'This Operations reply must be blocked',
+                'request_id' => (string) Str::uuid(),
+            ]
+        )
+        ->assertStatus(422)
+        ->assertJsonPath('success', false)
+        ->assertJsonPath(
+            'code',
+            'CUSTOMER_WINDOW_CLOSED'
+        )
+        ->assertJsonPath(
+            'customer_window.reason',
+            'expired'
+        );
+
+    // Neither Sales nor Operations provider was called.
+    Http::assertNothingSent();
+
+    // No outgoing message should be stored.
+    $this->assertDatabaseMissing(
+        'whatsapp_messages',
+        [
+            'conversation_id' => $conversationId,
+            'direction' => 'outgoing',
+        ]
+    );
+
+    // The incoming customer message must remain intact.
+    $this->assertDatabaseHas(
+        'whatsapp_messages',
+        [
+            'conversation_id' => $conversationId,
+            'direction' => 'incoming',
+        ]
+    );
+}
+
+
 }

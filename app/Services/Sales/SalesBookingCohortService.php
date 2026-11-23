@@ -29,6 +29,7 @@ class SalesBookingCohortService
         if ($representativeIds !== null && empty($representativeIds)) {
             return collect();
         }
+    // Retain original first-approval attribution; reversal is a separately dated adjustment.
     $query = DB::table('payment_audit_trail as pat')
         ->join('lead_followups as lf', 'lf.id', '=', 'pat.lead_followup_id')
         ->join('leads as l', 'l.id', '=', 'lf.lead_id')

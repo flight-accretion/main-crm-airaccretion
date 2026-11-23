@@ -814,7 +814,6 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             'enquiry.leadFollowups' => function ($query) {
                 $query->orderByDesc('created_at')->orderByDesc('id');
             },
-            'enquiry.latestFollowup'
         ])
             ->whereBetween(DB::raw('DATE(from_date)'), [$fromDate->toDateString(), $toDate->toDateString()])
             ->whereHas('enquiry.vouchers')
@@ -822,7 +821,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             ->whereLeadNotCancelled();
 
         $currentUser = $request->user();
-        $currentRole = optional($currentUser->userType)->user_type;
+        $currentRole = $currentUser?->authorizationRole();
         if (in_array($currentRole, UserType::SALES_ROLES, true)) {
             $representativeIds = [$currentUser->id];
             if (in_array($currentRole, [UserType::SENIOR_SALES_MANAGER, UserType::SALES_MANAGER], true)) {
@@ -840,8 +839,14 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
 
         // Apply status filter
         if (!empty($statuses)) {
-            $upcomingRidesQuery->whereHas('enquiry.latestFollowup', function ($q) use ($statuses) {
-                $q->whereIn('status', $statuses);
+            $upcomingRidesQuery->where(function ($query) use ($statuses, $requestedStatuses) {
+                $query->whereLeadBusinessStatusIn($statuses);
+                if ($requestedStatuses === null || $requestedStatuses === '' || $requestedStatuses === []) {
+                    $query->orWhere(function ($rejected) {
+                        $rejected->whereLeadBusinessStatusIn([LeadFollowup::STATUS_REJECTED])
+                            ->whereRaw(\App\Services\Operations\OperationsLeadEligibilityService::approvedPaymentExistsSql('lead_rides'));
+                    });
+                }
             });
         }
 
@@ -994,8 +999,13 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             $pendingAmount = $this->calculatePendingAmount($lead);
 
             // Get status information
-            $statusId = $latestFollowup ? $latestFollowup->status : 0;
-            $billable = $lead->leadFollowups->first(fn ($followup) => (float) $followup->total_amount > 0);
+            $businessFollowup = $lead->leadFollowups->first(
+                fn ($item) => !in_array((int) $item->status, LeadFollowup::FOLLOWUP_ONLY_STATUSES, true)
+            );
+            $statusId = $businessFollowup->status ?? 0;
+           $billable = LeadFollowup::latestPricingSnapshot(
+                (string) $lead->id
+            );
             $hasVendor = $vouchers->flatMap(fn ($voucher) => $voucher->vendorPayments)->whereNotNull('vendor_id')->isNotEmpty();
 
             return [
@@ -1136,7 +1146,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             'enquiry.vouchers.vendorPayments.paymentDetails.service',
             'enquiry.vouchers.vendorPayments.paymentDetails.extraService',
             'enquiry.leadFollowups' => function ($query) {
-                $query->orderByDesc('created_at');
+                $query->orderByDesc('created_at')->orderByDesc('id');
             }
         ])
             ->whereNotNull('from_date')
@@ -1173,9 +1183,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
         // Apply status filter
         if ($statusFilter) {
             $statusFilter = is_array($statusFilter) ? $statusFilter : [$statusFilter];
-            $ridesQuery->whereHas('enquiry.latestFollowup', function ($q) use ($statusFilter) {
-                $q->whereIn('status', $statusFilter);
-            });
+            $ridesQuery->whereLeadBusinessStatusIn($statusFilter);
         }
         // Product filter — safe for text/json column
         if ($productId) {
@@ -1299,7 +1307,10 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 //9 => 'Payment Rejected'
             ];
 
-            $statusId = $latestFollowup ? $latestFollowup->status : 0;
+            $businessFollowup = $lead->leadFollowups->first(
+                fn ($item) => !in_array((int) $item->status, LeadFollowup::FOLLOWUP_ONLY_STATUSES, true)
+            );
+            $statusId = $businessFollowup->status ?? 0;
             $statusName = $availableStatuses[$statusId] ?? 'Pending';
 
             return [
@@ -1344,7 +1355,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
     private function canAccessRideDetails(LeadRide $ride): bool
     {
         $user = auth()->user();
-        $role = optional($user?->userType)->user_type;
+        $role = $user?->authorizationRole();
 
         if (!$user || !$role) {
             return false;
@@ -1715,22 +1726,31 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
 
             // Financial state is determined from all approved
             // payments belonging to the lead.
+            $effectivePaymentSql = app(\App\Services\EffectiveCustomerPayments::class)->predicate('pat');
             $approvedPaymentsSql = "(
                 SELECT COALESCE(SUM(pat.paid_amount), 0)
                 FROM payment_audit_trail AS pat
                 INNER JOIN lead_followups AS paid_lf
                     ON paid_lf.id = pat.lead_followup_id
                 WHERE paid_lf.lead_id = leads.id
-                AND pat.payment_status = ?
+                AND pat.payment_status = ? AND {$effectivePaymentSql}
             )";
 
             // Same latest-positive-total rule used by the
             // existing calculatePendingAmount() method.
+           $rejectedStatus = (int) LeadFollowup::STATUS_REJECTED;
+
             $billableAmountSql = "(
                 SELECT billable.total_amount
                 FROM lead_followups AS billable
                 WHERE billable.lead_id = leads.id
-                AND billable.total_amount > 0
+                AND billable.total_amount IS NOT NULL
+                AND billable.total_amount >= 0
+                AND billable.status != {$rejectedStatus}
+                AND (
+                    billable.pricing_revision IS NOT NULL
+                    OR billable.total_amount > 0
+                )
                 ORDER BY billable.created_at DESC, billable.id DESC
                 LIMIT 1
             )";
@@ -1800,15 +1820,40 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             } else {
                 // Default listing includes the existing statuses
                 // and Approved (8), without using payment criteria.
+                // It uses the booking's BUSINESS status (same rule as
+                // LeadStatusTransitionService::displayedBusinessStatus):
+                // Sales/Close Follow-up (10/11) are activity entries and
+                // must not hide a paid, cancelled or completed booking.
+                $followupOnly = LeadFollowup::FOLLOWUP_ONLY_STATUSES;
+
                 $ridesQuery->whereHas(
                     'enquiry.leadFollowups',
-                    function ($followup) use ($latestFollowup) {
-                        $latestFollowup($followup);
-
-                        $followup->whereIn(
-                            'status',
-                            [1, 2, 3, 4, 5, 6, 7, 8]
-                        );
+                    function ($followup) use ($followupOnly) {
+                        $followup
+                            ->whereNotIn('lead_followups.status', $followupOnly)
+                            ->whereNotExists(function ($newer) use ($followupOnly) {
+                                $newer->selectRaw('1')
+                                    ->from('lead_followups as newer_business')
+                                    ->whereColumn('newer_business.lead_id', 'lead_followups.lead_id')
+                                    ->whereNotIn('newer_business.status', $followupOnly)
+                                    ->where(function ($newerDate) {
+                                        $newerDate
+                                            ->whereColumn('newer_business.created_at', '>', 'lead_followups.created_at')
+                                            ->orWhere(function ($tie) {
+                                                $tie->whereColumn('newer_business.created_at', '=', 'lead_followups.created_at')
+                                                    ->whereColumn('newer_business.id', '>', 'lead_followups.id');
+                                            });
+                                    });
+                            })
+                            ->where(function ($status) {
+                                $status->whereIn('lead_followups.status', [1, 2, 3, 4, 5, 6, 7, 8])
+                                    // A rejected later installment (9) does not hide
+                                    // a booking that already has an approved payment.
+                                    ->orWhere(function ($rejected) {
+                                        $rejected->where('lead_followups.status', LeadFollowup::STATUS_REJECTED)
+                                            ->whereRaw(\App\Services\Operations\OperationsLeadEligibilityService::approvedPaymentExistsSql('lead_followups'));
+                                    });
+                            });
                     }
                 );
             }
@@ -1976,19 +2021,14 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 }
 
                 // Calculate total amount
-                $totalAmount = 0;
-                if ($latestFollowup && $latestFollowup->total_amount && $latestFollowup->total_amount > 0) {
-                    $totalAmount = (float) $latestFollowup->total_amount;
-                } else {
-                    $previousFollowupWithAmount = $lead->leadFollowups->filter(function ($f) {
-                        return $f->total_amount && $f->total_amount > 0;
-                    })->first();
-                    if ($previousFollowupWithAmount) {
-                        $totalAmount = (float) $previousFollowupWithAmount->total_amount;
-                    } else if ($lead && isset($lead->total_amount) && $lead->total_amount > 0) {
-                        $totalAmount = (float) $lead->total_amount;
-                    }
-                }
+             // Use current authorized booking pricing, including explicit zero.
+                $pricingSnapshot = LeadFollowup::latestPricingSnapshot(
+                    (string) $lead->id
+                );
+
+                $totalAmount = $pricingSnapshot !== null
+                    ? (float) $pricingSnapshot->total_amount
+                    : 0.0;
 
                 // Get total received amount from approved payment audit trail (match PaymentReview)
                 $totalReceivedAmount = 0;
@@ -1999,7 +2039,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                         ->sum('paid_amount');
                 }
 
-                $balanceAmount = $totalAmount - $totalReceivedAmount;
+                $balanceAmount = max(0, $totalAmount - $totalReceivedAmount);
 
                 // Get payment method from audit trail
                 $paymentMethod = 'Cash';
@@ -2059,6 +2099,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                     'extra_service_names' => implode(', ', $extraServiceNames),
                     'total_amount' => $totalAmount,
                     'received_amount' => $totalReceivedAmount,
+                    'excess_amount' => max(0, $totalReceivedAmount - $totalAmount),
                     'balance_amount' => $balanceAmount,
                     'payment_method' => $paymentMethod,
                     'status' => $latestFollowup ? $latestFollowup->status : 6,
@@ -2353,19 +2394,15 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 });
 
             // Calculate payment amounts using same logic as PaymentReviewController
-            $totalAmount = 0;
+            $pricingSnapshot = LeadFollowup::latestPricingSnapshot(
+                (string) $lead->id
+            );
+
+            $totalAmount = $pricingSnapshot !== null
+                ? (float) $pricingSnapshot->total_amount
+                : 0.0;
+
             $totalReceived = 0;
-
-            if ($latestFollowup) {
-                $totalAmount = SalesAmountCalculator::grossTotalForFollowup($latestFollowup);
-            }
-
-            // If total amount is still 0, try to get it from payment history
-            if ($totalAmount == 0 && $paymentHistory->isNotEmpty()) {
-                $latestPayment = $paymentHistory->first();
-                $totalAmount = (float) $latestPayment['total_amount'];
-                Log::info("Using total amount from payment history", ['total_amount' => $totalAmount]);
-            }
 
             // Calculate received amount only from approved payments (audit trail status = 1)
             $followupIds = $lead->leadFollowups->pluck('id')->toArray();
@@ -2385,7 +2422,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 'payment_history_count' => $paymentHistory->count()
             ]);
 
-            $balanceAmount = $totalAmount - $totalReceived;
+            $balanceAmount = max(0, $totalAmount - $totalReceived);
             Log::info('Service extra services', [
                 'service_extra_services' => $serviceExtraServices,
             ]);
@@ -2587,6 +2624,7 @@ return [
                 'service_extra_services' => $serviceExtraServices,
                 'total_amount' => $totalAmount,
                 'received_amount' => $totalReceived, // Use total from approved audit trail payments
+                'excess_amount' => max(0, $totalReceived - $totalAmount),
                 'balance_amount' => $balanceAmount,
                 'payment_history' => $paymentHistory,
                 'all_rides' => $allRides->map(function ($r) {
@@ -2626,6 +2664,21 @@ return [
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
+        $role = auth()->user()?->userType?->user_type;
+
+$allowedRoles = array_merge(
+    UserType::ADMIN_ROLES,
+    UserType::OPERATIONS_ROLES,
+    UserType::OWNER_ROLES
+);
+
+if (!in_array($role, $allowedRoles, true)) {
+    return response()->json([
+        'success' => false,
+        'message' => 'You are not authorized to update ride status.',
+    ], 403);
+}
+
         try {
             $request->validate([
                 'status' => 'required|integer|in:2,5,7',
@@ -2644,6 +2697,20 @@ return [
 
             if (!$latestFollowup) {
                 return response()->json(['success' => false, 'message' => 'No followup found'], 404);
+            }
+
+            // Completed rides are immutable.
+            // Historical completion also blocks a later status change.
+            $hasCompletedRide = LeadFollowup::query()
+                ->where('lead_id', $ride->lead_id)
+                ->where('status', LeadFollowup::STATUS_CONFIRMED)
+                ->exists();
+
+            if ($hasCompletedRide) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'This ride is already completed. Its status cannot be changed.',
+                ], 409);
             }
 
             $totalAmount = max(0, (float) $request->input('total_amount', 0));
@@ -4178,7 +4245,7 @@ public function sendRefundEmail(Request $request, $rideId)
             ]);
 
             // Check user role - allow Accounts, Admin and Operations to submit from ride status
-            $currentRole = optional(auth()->user()->userType)->user_type;
+            $currentRole = auth()->user()?->authorizationRole();
             $isAdmin = in_array($currentRole, UserType::ADMIN_ROLES ?? []);
             $isAccounts = in_array($currentRole, UserType::ACCOUNTS_ROLES ?? []);
             $isOperations = in_array($currentRole, UserType::OPERATIONS_ROLES ?? []);
@@ -4430,6 +4497,11 @@ public function saveVendorRefundFromRideStatus(
                 $rideId,
                 $stage
             ) {
+                // Use the voucher-save lock order before examining vendor liabilities.
+                $rideLeadId = LeadRide::findOrFail($rideId)->lead_id;
+                if ($rideLeadId) {
+                    Lead::whereKey($rideLeadId)->lockForUpdate()->first();
+                }
 
                 /*
                 |--------------------------------------------------------------------------
@@ -4498,7 +4570,6 @@ public function saveVendorRefundFromRideStatus(
                             'lead_id',
                             $lead->id
                         )
-                        ->lockForUpdate()
                         ->first();
 
 
@@ -4508,6 +4579,15 @@ public function saveVendorRefundFromRideStatus(
                         'lead_vendor_payment_id' =>
                             'Selected vendor does not belong to this lead.',
                     ]);
+                }
+
+                $leadVendorPayment = $leadVendorPayment->lockForFinancialWrite();
+                if ($leadVendorPayment->hasDuplicateParentVendor()) {
+                    return response()->json([
+                        'success' => false,
+                        'code' => 'DUPLICATE_VENDOR_LIABILITY',
+                        'message' => 'Financial Review Required. Vendor settlement is blocked until Accounts reconciles duplicate rows for this vendor on the voucher.',
+                    ], 423);
                 }
 
                 $savedCancellation = VendorRefund::query()
@@ -5773,16 +5853,13 @@ private function formatNotificationDate($value): string
             return 0;
         }
 
-       $latestBillableFollowup = $followups
-    ->filter(fn ($followup) => (float) ($followup->total_amount ?? 0) > 0)
-    ->sort(function ($a, $b) {
-        return $b->created_at <=> $a->created_at
-            ?: strcmp((string) $b->id, (string) $a->id);
-    })
-    ->first();
+       $pricingSnapshot = LeadFollowup::latestPricingSnapshot(
+            (string) $lead->id
+        );
 
-        $totalAmount = (float) optional($latestBillableFollowup)
-            ->total_amount;
+        $totalAmount = $pricingSnapshot !== null
+            ? (float) $pricingSnapshot->total_amount
+            : 0.0;
 
         // Calculate received amount only from approved payments (audit trail status = 1)
         $totalReceived = PaymentAuditTrail::whereIn('lead_followup_id', $followupIds)

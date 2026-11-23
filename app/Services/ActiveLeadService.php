@@ -84,37 +84,20 @@ class ActiveLeadService
             ->get();
 
         foreach ($leads as $lead) {
-            if (in_array((string) $lead->id, $excludedLeadIds, true)) {
-                continue;
-            }
+    if (in_array((string) $lead->id, $excludedLeadIds, true)) {
+        continue;
+    }
 
-            $latestFollowup = $lead->leadFollowups()
-                ->orderByDesc('created_at')
-                ->orderByDesc('id')
-                ->first();
+    // Only the newest eligible lead represents the current
+    // booking journey. Do not fall back to an older booking.
+    if ($this->statusResolver->isTerminalForInbound($lead)) {
+        return null;
+    }
 
-            /*
-             * Existing lead that should receive a follow-up instead
-             * of creating a duplicate.
-             */
-            if (
-                $latestFollowup &&
-                !$this->statusResolver->isTerminalForInbound($lead)
-            ) {
-                return $lead;
-            }
-
-            /*
-             * Automation may have just created a lead and queued it
-             * before its initial follow-up exists.
-             */
-            if (
-                !$latestFollowup &&
-                empty($lead->representative_user_id)
-            ) {
-                return $lead;
-            }
-        }
+    // A newly created lead is active even if its first
+    // follow-up has not been inserted yet.
+    return $lead;
+}
 
         return null;
     }

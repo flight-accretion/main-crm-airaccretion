@@ -22,9 +22,17 @@ if (!is_file($database)) {
     throw new RuntimeException('Create the disposable SQLite file before bootstrap.');
 }
 
-putenv('APP_CONFIG_CACHE='.$qaRoot.'/config.php');
-putenv('APP_SERVICES_CACHE='.$qaRoot.'/services.php');
-putenv('APP_PACKAGES_CACHE='.$qaRoot.'/packages.php');
+// Laravel 8 treats Windows drive-letter cache paths as relative in subsequent
+// application instances. Keep in-project QA paths relative so mixed suites
+// continue to resolve the same isolated directory without a duplicated prefix.
+$projectRoot = str_replace('\\', '/', realpath(__DIR__.'/../..'));
+$normalizedQaRoot = str_replace('\\', '/', $qaRoot);
+$cacheRoot = strncasecmp($normalizedQaRoot, $projectRoot.'/', strlen($projectRoot) + 1) === 0
+    ? substr($normalizedQaRoot, strlen($projectRoot) + 1)
+    : $qaRoot;
+putenv('APP_CONFIG_CACHE='.$cacheRoot.'/config.php');
+putenv('APP_SERVICES_CACHE='.$cacheRoot.'/services.php');
+putenv('APP_PACKAGES_CACHE='.$cacheRoot.'/packages.php');
 $app = require __DIR__.'/../../bootstrap/app.php';
 $app->addAbsoluteCachePathPrefix($qaRoot);
 $app->loadEnvironmentFrom('__wave1_qa_no_environment_file__');

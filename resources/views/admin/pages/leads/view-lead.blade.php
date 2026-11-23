@@ -31,7 +31,7 @@
 
                @php
     $currentUserType =
-        optional(auth()->user()->userType)->user_type;
+        auth()->user()?->authorizationRole();
 
     $canRequestLead =
         $latestLead
@@ -95,7 +95,7 @@
             ===
             (string) $pendingTransfer->from_user_id
         ||
-        optional(auth()->user()->userType)->user_type
+        auth()->user()?->authorizationRole()
             ===
             \App\Models\UserType::SUPER_ADMIN;
 @endphp
@@ -854,7 +854,7 @@
             ===
             (string) $latestLead->pendingTransfer->from_user_id
         ||
-        optional(auth()->user()->userType)->user_type
+        auth()->user()?->authorizationRole()
             ===
             \App\Models\UserType::SUPER_ADMIN
     )

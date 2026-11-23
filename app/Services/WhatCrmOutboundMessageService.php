@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
 use App\Support\WhatsAppPhoneNumber;
+use App\Support\SecretRedactor;
+use App\Models\WhatsAppConversation;
+use App\Services\WhatsApp\CustomerServiceWindow;
 
 class WhatCrmOutboundMessageService
 {
@@ -162,8 +165,9 @@ class WhatCrmOutboundMessageService
                 'lead_id' => $data['lead_id'] ?? null,
                 'raw_payload' => [
                     'crm_outbound_template' => true,
-                    'whatcrm_request' => $payload,
-                    'whatcrm_response' => $result,
+                    // Audit copy without credentials; the provider request itself is unchanged.
+                    'whatcrm_request' => SecretRedactor::array($payload, [$apiToken]),
+                    'whatcrm_response' => SecretRedactor::array($result, [$apiToken]),
                     'template_name' => $templateName,
                     'template_body_values' => $bodyValues,
                 ],
@@ -185,12 +189,21 @@ class WhatCrmOutboundMessageService
                 'duplicate',
                 false
             ),
-            'whatcrm_response' => $result,
+            'whatcrm_response' => SecretRedactor::array($result, [$apiToken]),
         ];
     }
 
-    public function sendMessage(array $data): array
+    public function sendMessage(
+    array $data,
+    string $channel = 'sales'
+    ): array
     {
+
+    if (!in_array($channel, ['sales', 'operations'], true)) {
+    throw new InvalidArgumentException(
+        'Invalid WhatsApp channel.'
+    );
+}
         $body = trim(
             (string) (
                 $data['message']
@@ -223,13 +236,17 @@ class WhatCrmOutboundMessageService
             );
         }
 
-        $apiUrl = trim(
-            (string) config('whatcrm.send_message_url')
-        );
+        $apiUrl = trim((string) (
+        $channel === 'operations'
+        ? config('operations_whatcrm.send_message_url')
+        : config('whatcrm.send_message_url')
+        ));
 
-        $apiToken = trim(
-            (string) config('whatcrm.send_message_token')
-        );
+        $apiToken = trim((string) (
+            $channel === 'operations'
+                ? config('operations_whatcrm.send_message_token')
+                : config('whatcrm.send_message_token')
+        ));
 
         if ($apiUrl === '') {
             throw new InvalidArgumentException(
@@ -243,13 +260,30 @@ class WhatCrmOutboundMessageService
             );
         }
 
-        $toNumber = $this->formatOutboundPhone(
-            $rawNumber,
-            $data['country_code']
-                ?? $data['whatsapp_country_code']
-                ?? $data['contact_country_code']
-                ?? null
+        $countryCode = $data['country_code']
+            ?? $data['whatsapp_country_code']
+            ?? $data['contact_country_code']
+            ?? null;
+        $toNumber = $channel === 'operations'
+            ? substr(app(\App\Services\WhatsApp\OperationsConversationAddress::class)->number($rawNumber, $countryCode), 1)
+            : $this->formatOutboundPhone($rawNumber, $countryCode);
+
+        // Enforce the 24-hour window for every normal outbound send.
+        // Approved templates use sendTemplate() and are unaffected.
+        $window = $this->outboundCustomerWindow(
+            $data,
+            $channel,
+            $toNumber
         );
+
+        if (!$window['open']) {
+            return [
+                'success' => false,
+                'code' => 'CUSTOMER_WINDOW_CLOSED',
+                'http_status' => 422,
+                'customer_window' => $window,
+            ];
+        }
 
         $payload = $this->messagePayload(
             $toNumber,
@@ -288,37 +322,66 @@ class WhatCrmOutboundMessageService
         $providerMessageId = $this->providerMessageId($result);
         $crmResult = null;
 
+       
+ 
         if ($accepted) {
-            $crmResult = $this->ingestionService->process([
-                'message_id' => $providerMessageId,
-                'chat_id' => $data['chat_id'] ?? null,
-                'number' => $toNumber,
-                'customer_name' =>
-                    $data['name']
-                    ?? $data['customer_name']
-                    ?? null,
-                'message' => $storedBody,
-                'message_type' => $messageType,
-                'direction' => 'outgoing',
-                'message_at' => now()->toIso8601String(),
-                'status' =>
-                    data_get(
+            if ($channel === 'operations') {
+                $crmResult = app(
+                    \App\Services\WhatsApp\OperationsMessageIngestionService::class
+                )->outgoing(
+                    [
+                        'number' => '+' . $toNumber,
+                        'name' => $data['name']
+                            ?? $data['customer_name']
+                            ?? null,
+                        'message' => $storedBody,
+                        'message_type' => $messageType,
+                        'message_at' => now()->toIso8601String(),
+                        'status' => data_get(
+                            $result,
+                            'metaResponse.messages.0.message_status'
+                        ) ?? data_get($result, 'status') ?? 'accepted',
+                        'raw_payload' => [
+                            'crm_outbound' => true,
+                            'channel' => 'operations',
+                            'provider_response' => SecretRedactor::array($result, [$apiToken]),
+                        ],
+                    ],
+                    (string) $data['agent_user_id'],
+                    $providerMessageId,
+                    $data['conversation_id'] ?? null
+                );
+            } else {
+                // Existing Sales flow preserved.
+                $crmResult = $this->ingestionService->process([
+                    'message_id' => $providerMessageId,
+                    'chat_id' => $data['chat_id'] ?? null,
+                    'number' => $toNumber,
+                    'customer_name' =>
+                        $data['name']
+                        ?? $data['customer_name']
+                        ?? null,
+                    'message' => $storedBody,
+                    'message_type' => $messageType,
+                    'direction' => 'outgoing',
+                    'message_at' => now()->toIso8601String(),
+                    'status' => data_get(
                         $result,
                         'metaResponse.messages.0.message_status'
-                    )
-                    ?? data_get($result, 'status')
-                    ?? 'sent',
-                'agent_user_id' =>
-                    $data['agent_user_id']
-                    ?? $data['crm_user_id']
-                    ?? null,
-                'lead_id' => $data['lead_id'] ?? null,
-                'raw_payload' => [
-                    'crm_outbound' => true,
-                    'whatcrm_request' => $payload,
-                    'whatcrm_response' => $result,
-                ],
-            ]);
+                    ) ?? data_get($result, 'status') ?? 'sent',
+                    'agent_user_id' =>
+                        $data['agent_user_id']
+                        ?? $data['crm_user_id']
+                        ?? null,
+                    'lead_id' => $data['lead_id'] ?? null,
+                    'raw_payload' => [
+                        'crm_outbound' => true,
+                        // Audit copy without credentials; the provider request itself is unchanged.
+                        'whatcrm_request' => SecretRedactor::array($payload, [$apiToken]),
+                        'whatcrm_response' => SecretRedactor::array($result, [$apiToken]),
+                    ],
+                ]);
+            }
         }
 
         return [
@@ -336,9 +399,101 @@ class WhatCrmOutboundMessageService
                 'duplicate',
                 false
             ),
-            'whatcrm_response' => $result,
+            'whatcrm_response' => SecretRedactor::array($result, [$apiToken]),
         ];
     }
+
+
+private function outboundCustomerWindow(
+    array $data,
+    string $channel,
+    string $toNumber
+): array {
+    $conversationId = trim(
+        (string) ($data['conversation_id'] ?? '')
+    );
+
+    $query = WhatsAppConversation::query()
+        ->with('contact')
+        ->where('channel', $channel);
+
+    if ($conversationId !== '') {
+        // Explicit conversation IDs must match the requested channel.
+        $conversation = $query
+            ->whereKey($conversationId)
+            ->first();
+    } else {
+        // Never borrow the other channel's window.
+        
+        $countryCode = \App\Support\WhatsAppPhoneNumber::countryDigits(
+            $data['country_code']
+                ?? $data['whatsapp_country_code']
+                ?? $data['contact_country_code']
+                ?? null
+        );
+
+        $phoneCandidates = $channel === 'operations' && strlen($toNumber) <= 10
+            ? ['+' . $toNumber]
+            : [$toNumber];
+
+        // Support legacy contacts stored as 10-digit Indian numbers.
+        if (
+            $countryCode === '91'
+            && str_starts_with($toNumber, '91')
+            && strlen($toNumber) === 12
+        ) {
+            $phoneCandidates[] = substr($toNumber, 2);
+        }
+
+        $conversation = $query
+            ->whereHas('contact', function ($contactQuery) use (
+                $phoneCandidates
+            ) {
+                $contactQuery->whereIn(
+                    'normalized_phone',
+                    array_unique($phoneCandidates)
+                );
+            })
+            ->first();
+    }
+
+    if (!$conversation || !$conversation->contact) {
+        return [
+            'open' => false,
+            'expires_at' => null,
+            'reason' => 'conversation_not_found',
+        ];
+    }
+
+    // An explicit ID must never authorize a different phone number.
+    try {
+        $contactNumber = $channel === 'operations'
+            ? substr(app(\App\Services\WhatsApp\OperationsConversationAddress::class)->recipient($conversation), 1)
+            : $this->formatOutboundPhone(
+            (string) (
+                $conversation->contact->normalized_phone
+                ?: $conversation->contact->raw_phone
+            )
+        );
+    } catch (\InvalidArgumentException $exception) {
+        return [
+            'open' => false,
+            'expires_at' => null,
+            'reason' => 'invalid_contact_number',
+        ];
+    }
+
+    if ($contactNumber !== $toNumber) {
+        return [
+            'open' => false,
+            'expires_at' => null,
+            'reason' => 'contact_mismatch',
+        ];
+    }
+
+    return app(CustomerServiceWindow::class)
+        ->status($conversation);
+}
 
     private function storedBody(
         string $messageType,

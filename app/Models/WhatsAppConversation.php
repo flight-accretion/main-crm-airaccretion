@@ -16,6 +16,7 @@ class WhatsAppConversation extends Model
     protected $fillable = [
         'id',
         'contact_id',
+        'channel',
         'lead_id',
         'assigned_user_id',
         'whatcrm_chat_id',

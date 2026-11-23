@@ -61,7 +61,42 @@ class PaymentReportExport implements FromGenerator, WithHeadings, WithMapping, W
                 $query->where('status', intval($status));
             }
 
+// Match PaymentReviewController date-filter semantics.
+// from_date / to_date filter PAYMENT FOLLOW-UP created_at,
+// not the ride date or approved-payment paid_date.
 
+if ($fromDate && $toDate) {
+    $query->whereBetween('created_at', [
+        \Carbon\Carbon::parse($fromDate)->startOfDay(),
+        \Carbon\Carbon::parse($toDate)->endOfDay(),
+    ]);
+} elseif ($fromDate) {
+    $query->where(
+        'created_at',
+        '>=',
+        \Carbon\Carbon::parse($fromDate)->startOfDay()
+    );
+} elseif ($toDate) {
+    $query->where(
+        'created_at',
+        '<=',
+        \Carbon\Carbon::parse($toDate)->endOfDay()
+    );
+}
+
+// Match PaymentReviewController service_date filter.
+// This filters by the ride segment's from_date.
+if ($serviceDate) {
+    $query->whereHas(
+        'enquiry.rideSegments',
+        function ($rideQuery) use ($serviceDate) {
+            $rideQuery->whereDate(
+                'from_date',
+                $serviceDate
+            );
+        }
+    );
+}
         return $query;
     }
 
@@ -97,6 +132,11 @@ class PaymentReportExport implements FromGenerator, WithHeadings, WithMapping, W
         }
 
             $allPayments = $query->orderBy('created_at', 'desc')->get();
+            // T-069: Current booking price comes from the latest valid
+            // pricing revision, not the latest payment submission.
+            $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
+                $allPayments->pluck('lead_id')
+            );
             $followupIds = $allPayments->pluck('id')->filter()->unique()->values();
             $auditTrailsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $followupIds)
                 ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
@@ -111,12 +151,21 @@ class PaymentReportExport implements FromGenerator, WithHeadings, WithMapping, W
             // Group by lead_id and process
             $payments = $allPayments
                 ->groupBy('lead_id')
-                ->map(function ($group) use($exportData, $auditTrailsByFollowup, $latestAuditByFollowup){
+                ->map(function ($group) use (
+                $exportData,
+                $auditTrailsByFollowup,
+                $latestAuditByFollowup,
+                $pricingSnapshots
+            ) {
                     // Get the latest followup entry
                     $latest = $group->sortByDesc('created_at')->first();
                     $client = $latest->enquiry->client ?? null;
                     $ride = $latest->enquiry->rideSegments->first() ?? null;
-                    $totalAmount = (float) $latest->total_amount;
+                    $pricingSnapshot = $pricingSnapshots->get($latest->lead_id);
+
+                    $totalAmount = $pricingSnapshot !== null
+                        ? (float) $pricingSnapshot->total_amount
+                        : (float) ($latest->total_amount ?? 0);
 
                     // Calculate received amount only from approved payments (audit trail status = 1)
                     $approvedPayments = $group->pluck('id')

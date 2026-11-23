@@ -10,7 +10,7 @@
         $resetRoute = $resetRoute ?? route('admin.rides.ride-status');
         $exportRoute = $exportRoute ?? ($operationsRescheduleMode ? null : route('admin.rides.ride-status.export'));
         
-        $role = optional(auth()->user()->userType)->user_type;
+        $role = auth()->user()?->authorizationRole();
 
         $canChangeRideStatus = in_array(
             $role,
@@ -104,13 +104,19 @@
                                     </div>
                                     <div class="xl:col-span-2 lg:col-span-4 md:col-span-6 sm:col-span-12 col-span-12">
                                         <label class="ti-form-label mb-0">Status</label>
+                                        @php
+                                        $selectedStatuses = array_map(
+                                            'strval',
+                                            (array) ($currentFilters['status'] ?? [])
+                                        );
+                                    @endphp
                                         <select name="status" class="js-example-basic-single w-full form-control-sm">
                                             <option value="">Select Status</option>
                                             @foreach ($statusOptions ?? [] as $val => $label)
-                                                                        <option value="{{ $val }}" {{ (string) ($currentFilters['status'] ?? '') === (string) $val
-                                                ? 'selected' : '' }}>
-                                                                            {{ $label }}
-                                                                        </option>
+                                            <option value="{{ $val }}"
+                                            {{ in_array((string) $val, $selectedStatuses, true) ? 'selected' : '' }}>
+                                            {{ $label }}
+                                        </option>
                                             @endforeach
                                         </select>
                                     </div>
@@ -194,7 +200,25 @@
 
                                 <input type="hidden" name="from_date" value="{{ $currentFilters['from_date'] ?? '' }}">
                                 <input type="hidden" name="to_date" value="{{ $currentFilters['to_date'] ?? '' }}">
-                                <input type="hidden" name="status" value="{{ $currentFilters['status'] ?? '' }}">
+                                @php
+                                    $selectedStatuses = $currentFilters['status'] ?? '';
+                                @endphp
+
+                                @if(is_array($selectedStatuses))
+                                    @foreach($selectedStatuses as $selectedStatus)
+                                        <input
+                                            type="hidden"
+                                            name="status[]"
+                                            value="{{ $selectedStatus }}"
+                                        >
+                                    @endforeach
+                                @else
+                                    <input
+                                        type="hidden"
+                                        name="status"
+                                        value="{{ $selectedStatuses }}"
+                                    >
+                                @endif
                                 <input type="hidden" name="name" value="{{ $currentFilters['name'] ?? '' }}">
                                 <input type="hidden" name="phone" value="{{ $currentFilters['phone'] ?? '' }}">
                                 <input type="hidden" name="product_id" value="{{ $currentFilters['product_id'] ?? '' }}">
@@ -537,7 +561,7 @@
                                     <form id="ride-refund-form" enctype="multipart/form-data" style="display: none;">
                                         <input type="hidden" id="ride-followup-id" name="followup_id">
                                         @php
-                                            $currentRole = optional(auth()->user()->userType)->user_type;
+                                            $currentRole = auth()->user()?->authorizationRole();
                                             $isAdmin = in_array($currentRole, \App\Models\UserType::ADMIN_ROLES ?? []);
                                             $isAccounts = in_array($currentRole, \App\Models\UserType::ACCOUNTS_ROLES ?? []);
                                             $isOperations = in_array($currentRole, \App\Models\UserType::OPERATIONS_ROLES ?? []);
@@ -2119,21 +2143,9 @@
                     // Calculate and update payment progress
                     const totalAmount = parseFloat(data.total_amount || 0);
 
-                    // Calculate total paid amount using only approved payments from audit trail (match PaymentReview)
-                    let totalPaidAmount = 0;
-                    if (data.payment_history && data.payment_history.length > 0) {
-                        totalPaidAmount = data.payment_history.reduce((sum, payment) => {
-                            try {
-                                const audit = payment.audit_trail || null;
-                                if (audit && parseInt(audit.payment_status) === 1) {
-                                    return sum + parseFloat(audit.paid_amount || 0);
-                                }
-                                return sum;
-                            } catch (e) {
-                                return sum;
-                            }
-                        }, 0);
-                    }
+                    // The server summary includes every effective approved installment.
+                    // History rows describe followups and may expose only one audit each.
+                    const totalPaidAmount = Math.max(0, Number(data.received_amount ?? 0));
 
                     const paymentPercentage = totalAmount > 0 ? (totalPaidAmount / totalAmount * 100) : 0;
 
@@ -2187,7 +2199,7 @@
                     $('#paid-amount').text('₹' + (totalPaidAmount ? totalPaidAmount.toLocaleString('en-IN', {
                         minimumFractionDigits: 2
                     }) : '0.00'));
-                    const balance = totalAmount - totalPaidAmount;
+                    const balance = Math.max(0, totalAmount - totalPaidAmount);
                     $('#balance-amount').text('₹' + (balance ? balance.toLocaleString('en-IN', {
                         minimumFractionDigits: 2
                     }) : '0.00'));

@@ -54,6 +54,8 @@ class PhaseOneLeadSourceFlowTest extends TestCase
 
         Cache::flush();
         $this->createSchema();
+        require_once database_path('migrations/2025_07_23_164430_create_payment_audit_trail_table.php');
+        (new \CreatePaymentAuditTrailTable())->up();
     }
 
     protected function tearDown(): void
@@ -1033,6 +1035,7 @@ class PhaseOneLeadSourceFlowTest extends TestCase
             $table->uuid('lead_id')->nullable();
             $table->uuid('assigned_user_id')->nullable();
             $table->string('whatcrm_chat_id')->nullable();
+            $table->string('channel', 20)->default('sales');
             $table->string('status', 30)->default('open');
             $table->text('last_message')->nullable();
             $table->timestamp('last_message_at')->nullable();

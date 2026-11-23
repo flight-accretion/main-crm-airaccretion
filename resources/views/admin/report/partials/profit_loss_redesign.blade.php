@@ -615,6 +615,15 @@
       </div>
     </section>
   </div>
+  
+@if($errors->any())
+    <div class="alert alert-danger" role="alert">
+        @foreach($errors->all() as $error)
+            <p>{{ $error }}</p>
+        @endforeach
+    </div>
+@endif
+
   <div id="pnl-filter-card" class="box pnl-filter-card {{ $hasFilters ? 'is-open' : '' }}">
     <div class="box-body">
       <form method="GET" action="{{ route('admin.report.profit-loss') }}" class="pnl-filters">

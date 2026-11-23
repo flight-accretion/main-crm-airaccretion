@@ -22,16 +22,17 @@ class N8nAttendanceController extends Controller
             'designation'
         );
 
-        $hasLocation = Schema::hasColumn(
-            'users',
-            'location'
-        );
+        // $hasLocation = Schema::hasColumn(
+        //     'users',
+        //     'location'
+        // );
 
         $columns = [
             'id',
             'name',
             'email',
             'contact_number',
+            'address',
             'status',
             'user_type_id',
         ];
@@ -40,9 +41,9 @@ class N8nAttendanceController extends Controller
             $columns[] = 'designation';
         }
 
-        if ($hasLocation) {
-            $columns[] = 'location';
-        }
+        // if ($hasLocation) {
+        //     $columns[] = 'location';
+        // }
 
         $employees = User::query()
             ->with('userType:id,user_type')
@@ -50,23 +51,20 @@ class N8nAttendanceController extends Controller
             ->orderBy('name')
             ->get($columns)
             ->map(function (User $user) use (
-                $hasDesignation,
-                $hasLocation
-            ) {
+            $hasDesignation
+           ) {
                 return [
                     'id' => $user->id,
                     'name' => $user->name,
 
                     'designation' => $hasDesignation
-                        ? $user->designation
-                        : null,
+                    ? ($user->designation ?: ($user->userType->user_type ?? null))
+                    : ($user->userType->user_type ?? null),
 
                     'contact_number' => $user->contact_number,
                     'email' => $user->email,
 
-                    'location' => $hasLocation
-                        ? $user->location
-                        : null,
+                   'location' => $user->address,
 
                     'role' => $user->userType->user_type ?? null,
                     'status' => 'active',

@@ -108,61 +108,11 @@ trait KpiReportTargetHelper
         //     })
         //     ->sum('total_amount');
 
-        // Step 1: paid followup IDs in this period
-        $paidFollowupIds = \App\Models\PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->whereYear('paid_date', $period['year'])
-            ->whereMonth('paid_date', $period['month'])
-            ->pluck('lead_followup_id')->unique();
-
-        // Step 2: lead IDs scoped to this rep
-        $paidLeadIds = LeadFollowup::whereIn('id', $paidFollowupIds)
-            ->whereHas('enquiry', function ($q) use ($repId) {
-                $q->where('representative_user_id', $repId);
-            })
-            ->pluck('lead_id')->unique();
-
-        if ($paidLeadIds->isEmpty()) {
-            return [
-                'target_amount'    => (float) $targetAmount,
-                'achieved_amount'  => 0.0,
-                'remaining_amount' => (float) $targetAmount,
-            ];
-        }
-
-        // Step 3: ALL followups for those leads
-        $allFollowups = LeadFollowup::whereIn('lead_id', $paidLeadIds)
-            ->whereHas('enquiry', function ($q) use ($repId) {
-                $q->where('representative_user_id', $repId);
-            })
-            ->get();
-
-        // Step 4: batch-load ALL followup IDs per lead (avoid N+1)
-        $allFollowupIdsByLead = $allFollowups->groupBy('lead_id')
-            ->map(fn($group) => $group->pluck('id'));
-
-        $allFollowupIdsFlat = $allFollowupIdsByLead->flatten();
-
-        // Step 5: batch-load all refunds in one query
-        $refundsByFollowupId = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIdsFlat)
-            ->whereIn('status', [1, 2])
-            ->get()
-            ->groupBy('lead_followup_id');
-
-        // Step 6: per-lead — latest qualifying followup, subtract refunds
-        $achievedAmount = $allFollowups->groupBy('lead_id')->map(function ($group) use ($allFollowupIdsByLead, $refundsByFollowupId) {
-            $qualifying = $group->filter(fn($f) => in_array((int) $f->status, LeadFollowup::salesAmountStatuses(), true));
-            $latest = $qualifying->sortByDesc('created_at')->first();
-
-            if (!$latest) return 0;
-
-            // Sum refunds for all followups of this lead using pre-loaded data
-            $leadFollowupIds = $allFollowupIdsByLead->get($latest->lead_id, collect());
-            $refund = $leadFollowupIds->sum(function ($fid) use ($refundsByFollowupId) {
-                return $refundsByFollowupId->get($fid, collect())->sum('refund_amount');
-            });
-
-            return SalesAmountCalculator::salesAmountForFollowup($latest, (float) $refund);
-        })->sum();
+        // Same authoritative sales-target achievement as Targets/Dashboards:
+        // fee-deducted sales amount, credited once in the month of the
+        // booking's FIRST approved payment (later installments add nothing).
+        $achievedAmount = app(\App\Services\Sales\SalesAchievementService::class)
+            ->amountForUsers([(string) $repId], (int) $period['year'], (int) $period['month']);
 
         $remainingAmount = max(0, (float) $targetAmount - (float) $achievedAmount);
 

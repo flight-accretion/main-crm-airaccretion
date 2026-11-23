@@ -16,7 +16,7 @@ class AttendanceCalendarController extends Controller
 {
     private function authorizeCalendar(Request $request): void
     {
-        abort_unless(in_array(optional(optional($request->user())->userType)->user_type,
+        abort_unless(in_array($request->user()?->authorizationRole(),
             [UserType::HR, UserType::SUPER_ADMIN], true), 403);
     }
 

@@ -48,6 +48,12 @@ a.ow-card{transition:transform .16s ease,box-shadow .16s ease}
 a.ow-card:hover{transform:translateY(-2px);box-shadow:var(--ow-shadow-lg)}
 .s3{grid-column:span 3}.s4{grid-column:span 4}.s5{grid-column:span 5}
 .s7{grid-column:span 7}.s8{grid-column:span 8}.s12{grid-column:span 12}
+/* KPI row (5 cards: Booking Profit, Commision earned, Collected, Paid Out, Bookings):
+   auto-fit reflows 5 -> 3 -> 2 -> 1 per row without a lone orphan span or overflow. */
+.ow-kpi-row{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.ow-kpi-row>.ow-card{grid-column:auto}
+/* Narrower 5-up cards: let the sparkline drop below a long value instead of overlapping it. */
+.ow-kpi-row .ow-kpi-mid{flex-wrap:wrap;row-gap:8px}
 .ow-row{margin-top:16px}
 .ow-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px}
 .ow-card-head h2{font-size:14.5px;font-weight:650}
@@ -122,14 +128,14 @@ a.ow-att:hover .ow-att-link{text-decoration:underline}
 /* ---------- team attainment ---------- */
 .ow-team{display:flex;flex-direction:column;gap:4px;margin-top:16px;padding-top:14px;border-top:1px dashed var(--ow-border)}
 .ow-team-head{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.6px;color:var(--ow-faint);margin-bottom:8px}
-.ow-team-row{display:grid;grid-template-columns:34px 1fr 44px;align-items:center;gap:11px;padding:6px 0}
+.ow-team-row{display:grid;grid-template-columns:34px minmax(0,1fr) min(145px,48%);align-items:center;gap:11px;padding:6px 0}
 .ow-avatar{width:32px;height:32px;flex:0 0 32px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff}
 .ow-team-meta{min-width:0}
 .ow-team-name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ow-team-name small{font-weight:500;color:var(--ow-faint);font-size:10.5px;margin-left:6px}
 .ow-team-track{height:7px;background:var(--ow-slate-soft);border-radius:99px;overflow:hidden;margin-top:5px}
 .ow-team-fill{height:100%;border-radius:99px}
-.ow-team-pct{font-size:12.5px;font-weight:700;text-align:right}
+.ow-team-pct{font-size:12.5px;font-weight:700;text-align:right;overflow-wrap:anywhere}
 
 /* ---------- ops & people ---------- */
 .ow-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
