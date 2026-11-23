@@ -1973,9 +1973,14 @@
                             // Check if response has the expected format with success flag
                             if (response && response.success && response.data) {
                                 populateRideDetails(response.data);
-                                if (typeof onLoaded === 'function') onLoaded();
+
+                                // Mark the selected ride as ready before running callbacks.
                                 loadedRideDetailsId = selectedRideId;
                                 lockRideDetails(false);
+
+                                if (typeof onLoaded === 'function') {
+                                    onLoaded();
+                                }
 
                                 // Explicitly trigger the modal to open
                                 setTimeout(() => {
@@ -2023,9 +2028,14 @@
                                     vendor_refunds: response.vendor_refunds || []
                                 };
                                 populateRideDetails(transformedData);
-                                if (typeof onLoaded === 'function') onLoaded();
+
+                                // Keep the direct-response format consistent.
                                 loadedRideDetailsId = selectedRideId;
                                 lockRideDetails(false);
+
+                                if (typeof onLoaded === 'function') {
+                                    onLoaded();
+                                }
 
                                 // Ensure modal opens after data is populated
                                 // ...removed debug log...
