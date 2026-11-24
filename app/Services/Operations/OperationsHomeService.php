@@ -64,7 +64,58 @@ class OperationsHomeService
             if ($caseBucket === 'older') $selection->where('opened_at', '<', $today->copy()->subDays(7));
             $caseRows = $selection->oldest('opened_at')->orderBy('id')->paginate(25)->withQueryString();
         }
-        $customerRefund = LeadRefund::where('status', 1)->whereHas('leadFollowup', fn ($followup) => $followup->whereIn('lead_id', (clone $leads)->select('id')))->sum('refund_amount');
+        // Preserve legacy refund exposure while calculating
+// settlement-linked refunds from actual outstanding amounts.
+$legacyCustomerQuery = LeadRefund::query()
+    ->where('status', 1)
+    ->whereHas('leadFollowup', function ($followup) use ($leads) {
+        $followup->whereIn(
+            'lead_id',
+            (clone $leads)->select('id')
+        );
+    });
+
+$hasTwoStepRefunds =
+    \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_settlements'
+    )
+    && \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_transactions'
+    );
+
+if ($hasTwoStepRefunds) {
+    $legacyCustomerQuery->whereNotIn(
+        'id',
+        \App\Models\CustomerRefundSettlement::query()
+            ->select('lead_refund_id')
+    );
+}
+
+$customerRefund = (float) $legacyCustomerQuery
+    ->sum('refund_amount');
+
+if ($hasTwoStepRefunds) {
+    \App\Models\CustomerRefundSettlement::query()
+        ->whereIn(
+            'lead_id',
+            (clone $leads)->select('id')
+        )
+        ->with('transactions')
+        ->orderBy('id')
+        ->chunk(200, function ($settlements) use (&$customerRefund) {
+            $workflow = app(
+                \App\Services\Rides\CustomerRefundWorkflowService::class
+            );
+
+            foreach ($settlements as $settlement) {
+                $snapshot = $workflow->snapshot($settlement);
+
+                $customerRefund += (float) $snapshot['remaining'];
+            }
+        });
+}
+
+$customerRefund = round($customerRefund, 2);
         $vendorRefund = VendorRefund::whereIn('lead_id', (clone $leads)->select('id'))
             ->where(fn ($query) => $query->whereNull('status')->orWhere('status', '!=', VendorRefund::STATUS_COMPLETED))->sum('refund_amount');
        

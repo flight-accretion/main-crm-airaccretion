@@ -549,11 +549,14 @@
             // Whether the logged-in user is allowed to see the "Paid Directly to Vendor" option
             @php
                 $isOpsOrAccounts = in_array(auth()->user()->userType->user_type ?? '', array_merge(\App\Models\UserType::OPERATIONS_ROLES, \App\Models\UserType::ACCOUNTS_ROLES));
-                $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
+                $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
+                \App\Models\UserType::SUPER_ADMIN,
+                ...\App\Models\UserType::ACCOUNTS_ROLES,
+            ], true);
                 $today = date('Y-m-d');
             @endphp
             const isOpsOrAccounts = @json($isOpsOrAccounts);
-            const isSuperAdmin = @json($isSuperAdmin);
+            const canSelectPastDate = @json($canSelectPastDate);
             const today = @json($today);
             const filterSection = $('#filter-section');
             const icon = $('#filter-icon');
@@ -1317,7 +1320,7 @@
                                         <label class="pr-field-label">Date *
                                             <input type="date" class="form-control form-control-sm received-date-input"
                                                 data-payment-id="${payment.id}"
-                                                min="${isSuperAdmin ? '' : today}"
+                                                min="${canSelectPastDate ? '' : today}" max="${today}"
                                                 value="${today}"
                                                 required>
                                         </label>
@@ -1730,7 +1733,7 @@ $(document).on('focus', '.received-date-input', function() {
         this.value = today;
     }
     // Re-enforce min so past dates stay greyed out
-    if (!isSuperAdmin) {
+    if (!canSelectPastDate) {
         $(this).attr('min', today);
     }
 });

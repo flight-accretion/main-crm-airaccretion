@@ -682,11 +682,15 @@ return response()->json([
             ], 422);
         }
 
-        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
-        if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
+       $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
+            \App\Models\UserType::SUPER_ADMIN,
+            ...\App\Models\UserType::ACCOUNTS_ROLES,
+        ], true);
+
+        if (!$canSelectPastDate && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
-                'message' => 'Only Super Admin can select a past date.'
+                'message' => 'Only Super Admin and Accounts roles can select a past date.',
             ], 403);
         }
 
@@ -881,12 +885,15 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
-        // Only Super Admin can select a past date
-        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
-        if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
+       $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
+            \App\Models\UserType::SUPER_ADMIN,
+            ...\App\Models\UserType::ACCOUNTS_ROLES,
+        ], true);
+
+        if (!$canSelectPastDate && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
-                'message' => 'Only Super Admin can select a past date.'
+                'message' => 'Only Super Admin and Accounts roles can select a past date.',
             ], 403);
         }
 
@@ -1074,11 +1081,15 @@ return response()->json([
             'narration' => 'nullable|string'
         ]);
 
-        $isSuperAdmin = (auth()->user()->authorizationRole() ?? '') === \App\Models\UserType::SUPER_ADMIN;
-        if (!$isSuperAdmin && $request->received_date < date('Y-m-d')) {
+       $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
+            \App\Models\UserType::SUPER_ADMIN,
+            ...\App\Models\UserType::ACCOUNTS_ROLES,
+        ], true);
+
+        if (!$canSelectPastDate && $request->received_date < date('Y-m-d')) {
             return response()->json([
                 'success' => false,
-                'message' => 'Only Super Admin can select a past date.'
+                'message' => 'Only Super Admin and Accounts roles can select a past date.',
             ], 403);
         }
 

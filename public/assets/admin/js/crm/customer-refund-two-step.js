@@ -13,6 +13,8 @@
     let rideId = null;
     let settlement = null;
     let legacyBlocked = false;
+    let legacyValues = null;
+    let legacyAdoptable = false;
     let canCorrectPayment = false;
     let activeRequestId = null;
     let assessmentEditing = false;
@@ -217,16 +219,30 @@
         );
 
         setReadOnly(
-            'cr2-reason',
-            locked || (exists && !assessmentEditing)
+        'cr2-reason',
+        locked || (exists && !assessmentEditing)
         );
+
+        // Show historical values without silently changing them.
+        if (!exists && legacyValues) {
+            setReadOnly('cr2-charge', true);
+            setReadOnly('cr2-reason', true);
+        }
 
         const saveButton = el('cr2-assess-btn');
 
         if (saveButton) {
             saveButton.textContent = assessmentSaving
                 ? 'Saving...'
-                : (exists ? 'Save Changes' : 'Save Cancellation');
+                : (
+                exists
+                    ? 'Save Changes'
+                    : (
+                        legacyAdoptable
+                            ? 'Confirm Saved Cancellation'
+                            : 'Save Cancellation'
+                    )
+            );
         }
     }
 
@@ -461,6 +477,8 @@
         rideId = nextRideId;
         settlement = null;
         legacyBlocked = false;
+        legacyValues = null;
+        legacyAdoptable = false;
         assessmentEditing = false;
         activeRequestId = null;
         loading = true;
@@ -482,13 +500,29 @@
             }
 
             legacyBlocked = !!body.legacy_blocked;
+
+            legacyValues = body.legacy_values || null;
+            legacyAdoptable = !!body.legacy_adoptable;
+
             canCorrectPayment = !!body.can_correct_payment;
+
             settlement = body.settlement || null;
 
             el('cr2-paid').value =
                 body.approved_paid ?? '0.00';
 
-            restoreAssessmentValues();
+            if (settlement) {
+
+                restoreAssessmentValues();
+
+            } else if (legacyValues) {
+
+                el('cr2-charge').value =
+                    legacyValues.cancellation_amount ?? '0.00';
+
+                el('cr2-reason').value =
+                    legacyValues.reason ?? '';
+            }
 
             loading = false;
             render();
@@ -601,15 +635,16 @@
         async event => {
             event.preventDefault();
 
-            if (
-                !rideId ||
-                legacyBlocked ||
-                loading ||
-                assessmentSaving ||
-                paymentSaving
-            ) {
-                return;
-            }
+           if (
+            !rideId ||
+            legacyBlocked ||
+            (legacyValues && !legacyAdoptable) ||
+            loading ||
+            assessmentSaving ||
+            paymentSaving
+        ) {
+            return;
+        }
 
             if (settlement && !assessmentEditing) {
                 showAlert(
@@ -672,6 +707,10 @@
                 }
 
                 settlement = body.settlement;
+
+                legacyValues = null;
+                legacyAdoptable = false;
+
                 assessmentEditing = false;
 
                 restoreAssessmentValues();

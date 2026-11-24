@@ -15,22 +15,40 @@ class RefundSummaryService
      * Includes legacy notified refunds and two-step settlements.
      */
     public function visibleCustomerRefunds()
-    {
-        return LeadRefund::query()
-            ->where(function ($query) {
-                $query->where('status', '>=', 1);
+{
+    return LeadRefund::query()
+        ->where(function ($query) {
 
-                if (\Illuminate\Support\Facades\Schema::hasTable(
-                    'customer_refund_settlements'
-                )) {
-                    $query->orWhereIn(
-                        'id',
-                        \App\Models\CustomerRefundSettlement::query()
-                            ->select('lead_refund_id')
-                    );
-                }
+            // Existing working refund workflow.
+            $query->where('status', '>=', 1);
+
+            // Include a status-0 refund only when
+            // a meaningful cancellation assessment
+            // has already been saved.
+            $query->orWhere(function ($pending) {
+                $pending
+                    ->where('status', 0)
+                    ->whereNotNull('original_amount')
+                    ->whereNotNull('refund_amount')
+                    ->whereNotNull('refund_reason')
+                    ->where('refund_reason', '!=', '');
             });
-    }
+
+            // Existing two-step settlements
+            // must remain visible.
+            if (
+                \Illuminate\Support\Facades\Schema::hasTable(
+                    'customer_refund_settlements'
+                )
+            ) {
+                $query->orWhereIn(
+                    'id',
+                    \App\Models\CustomerRefundSettlement::query()
+                        ->select('lead_refund_id')
+                );
+            }
+        });
+}
 
     /**
      * Pending customer refunds from the same eligible set

@@ -34,11 +34,53 @@ class ProfitLossSummaryService
         // Some lightweight installations and tests do not include the optional
         // refund module yet. In that case there is no approved refund to apply.
         $customerRefunded = Schema::hasTable('lead_refunds')
-            ? (float) LeadRefund::query()
-                ->whereIn('lead_followup_id', $followupIds)
-                ->whereIn('status', [1, 2])
-                ->sum('refund_amount')
-            : 0.0;
+        ? (float) LeadRefund::query()
+            ->whereIn('lead_followup_id', $followupIds)
+            ->whereIn('status', [1, 2])
+            ->sum('refund_amount')
+        : 0.0;
+
+            // For two-step customer refunds, actual paid transactions
+            // must be used instead of the total assessed refund.
+            if (
+                Schema::hasTable('customer_refund_settlements')
+                && Schema::hasTable('customer_refund_transactions')
+            ) {
+
+                $customerSettlement =
+                    \App\Models\CustomerRefundSettlement::query()
+                        ->where('lead_id', $latest->lead_id)
+                        ->first();
+
+                if ($customerSettlement) {
+
+                    // Keep historical refunds outside this settlement
+                    // under their existing accounting treatment.
+                    $otherLegacyRefunded = (float) LeadRefund::query()
+                        ->whereIn('lead_followup_id', $followupIds)
+                        ->where(
+                            'id',
+                            '!=',
+                            $customerSettlement->lead_refund_id
+                        )
+                        ->whereIn('status', [1, 2])
+                        ->sum('refund_amount');
+
+                    // Count actual payments only.
+                    // Corrected/reversed transactions are excluded.
+                    $actualTwoStepPaid = (float)
+                        \App\Models\CustomerRefundTransaction::query()
+                            ->where(
+                                'settlement_id',
+                                $customerSettlement->id
+                            )
+                            ->whereNull('reversed_at')
+                            ->sum('amount');
+
+                    $customerRefunded =
+                        $otherLegacyRefunded + $actualTwoStepPaid;
+                }
+            }
 
             $bookingAmount = max(
                 0.0,

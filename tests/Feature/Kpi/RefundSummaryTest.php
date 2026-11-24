@@ -108,8 +108,28 @@ class RefundSummaryTest extends KpiFeatureTestCase
     public function test_only_accounts_super_admin_and_operations_can_decide_and_reject_needs_a_reason(): void
     {
         $this->migrateApproval();
-        $refund = LeadRefund::create(['id' => (string) Str::uuid(), 'lead_followup_id' => (string) Str::uuid(), 'status' => 1]);
-        $controller = app(RefundApprovalController::class);
+
+            // Create a real booking relationship for the approval lock.
+            $leadId = (string) Str::uuid();
+            $followupId = (string) Str::uuid();
+
+            DB::table('leads')->insert([
+                'id' => $leadId,
+            ]);
+
+            DB::table('lead_followups')->insert([
+                'id' => $followupId,
+                'lead_id' => $leadId,
+                'status' => 2,
+            ]);
+
+            $refund = LeadRefund::create([
+                'id' => (string) Str::uuid(),
+                'lead_followup_id' => $followupId,
+                'status' => 1,
+            ]);
+
+            $controller = app(RefundApprovalController::class);
 
         foreach ([UserType::SALES_EXECUTIVE, UserType::ADMIN, UserType::HR] as $role) {
             auth()->setUser($this->createUserWithRole('Denied '.$role, $role));

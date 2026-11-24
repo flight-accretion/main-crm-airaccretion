@@ -27,6 +27,84 @@ class AccountsHomeService
             'vendor_refunds' => 0, 'vendor_refund_amount' => 0.0,
         ];
 
+        // Reconcile two-step customer refunds with their actual
+// outstanding balance. Preserve existing legacy logic.
+if (
+    \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_settlements'
+    )
+    && \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_transactions'
+    )
+) {
+    $legacyCustomer = LeadRefund::query()
+        ->where('status', 1)
+        ->whereNotIn(
+            'id',
+            \App\Models\CustomerRefundSettlement::query()
+                ->select('lead_refund_id')
+        );
+
+    $legacyPendingCount = (clone $legacyCustomer)
+        ->distinct()
+        ->count('lead_followup_id');
+
+    $legacyPendingAmount = (float)
+        (clone $legacyCustomer)->sum('refund_amount');
+
+    $legacyOldest = (clone $legacyCustomer)
+        ->min('created_at');
+
+    $settlementPendingCount = 0;
+    $settlementPendingAmount = 0.0;
+    $settlementOldest = null;
+
+    \App\Models\CustomerRefundSettlement::query()
+        ->with('transactions')
+        ->orderBy('id')
+        ->chunk(200, function ($settlements) use (
+            &$settlementPendingCount,
+            &$settlementPendingAmount,
+            &$settlementOldest
+        ) {
+            $workflow = app(
+                \App\Services\Rides\CustomerRefundWorkflowService::class
+            );
+
+            foreach ($settlements as $settlement) {
+                $snapshot = $workflow->snapshot($settlement);
+                $remaining = (float) $snapshot['remaining'];
+
+                if ($remaining <= 0) {
+                    continue;
+                }
+
+                $settlementPendingCount++;
+                $settlementPendingAmount += $remaining;
+
+                if (
+                    $settlementOldest === null
+                    || $settlement->created_at < $settlementOldest
+                ) {
+                    $settlementOldest = $settlement->created_at;
+                }
+            }
+        });
+
+    $pending['customer_refunds'] =
+        $legacyPendingCount + $settlementPendingCount;
+
+    $pending['customer_amount'] = round(
+        $legacyPendingAmount + $settlementPendingAmount,
+        2
+    );
+
+    $pending['customer_oldest'] = collect([
+        $legacyOldest,
+        $settlementOldest,
+    ])->filter()->min();
+}
+
         // Reuse cancellation-adjusted balances, not the old payment_status label.
         LeadVendorPayment::with(['vendorPayments', 'vendorRefunds', 'lead.rideSegments'])
             ->chunkById(200, function ($payments) use (&$pending) {
@@ -94,7 +172,45 @@ class AccountsHomeService
         $collected = app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($month, $next);
         $payments = VendorPayment::where('status', 1)->where('paid_date', '>=', $month->toDateString())->where('paid_date', '<', $next->toDateString());
         $vendorPaid = (float) (clone $payments)->sum('paid_amount');
-        $customerRefunded = (float) LeadRefund::where('status', 2)->where('refund_date', '>=', $month)->where('refund_date', '<', $next)->sum('refund_amount');
+        // Preserve completed standalone legacy refund reporting.
+$legacyRefunds = LeadRefund::query()
+    ->where('status', 2)
+    ->where('refund_date', '>=', $month)
+    ->where('refund_date', '<', $next);
+
+$customerRefunded = 0.0;
+
+if (
+    \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_settlements'
+    )
+    && \Illuminate\Support\Facades\Schema::hasTable(
+        'customer_refund_transactions'
+    )
+) {
+    $legacyRefunds->whereNotIn(
+        'id',
+        \App\Models\CustomerRefundSettlement::query()
+            ->select('lead_refund_id')
+    );
+
+    // Cash is recognized on the recorded refund payment date.
+    // Reversed transactions are excluded.
+    $twoStepPaid = (float)
+        \Illuminate\Support\Facades\DB::table(
+            'customer_refund_transactions'
+        )
+        ->whereNull('reversed_at')
+        ->where('refund_date', '>=', $month->toDateString())
+        ->where('refund_date', '<', $next->toDateString())
+        ->sum('amount');
+
+    $customerRefunded = (float) $legacyRefunds
+        ->sum('refund_amount') + $twoStepPaid;
+} else {
+    $customerRefunded = (float) $legacyRefunds
+        ->sum('refund_amount');
+}
         $vendorReceived = (float) VendorRefund::where('refund_amount', '>', 0)->where('refund_date', '>=', $month)->where('refund_date', '<', $next)->sum('refund_amount');
         return ['collected' => $collected, 'vendor_paid' => $vendorPaid, 'vendor_payments' => (clone $payments)->count(),
             'customer_refunded' => $customerRefunded, 'vendor_received' => $vendorReceived,

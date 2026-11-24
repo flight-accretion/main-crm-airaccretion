@@ -3973,7 +3973,11 @@ if (!in_array($role, $allowedRoles, true)) {
     //     }
     // }
 
-public function sendRefundEmail(Request $request, $rideId)
+public function sendRefundEmail(
+    Request $request,
+    $rideId,
+    ?string $transactionId = null
+)
 {
     try {
         $ride = \App\Models\LeadRide::with([
@@ -3994,9 +3998,59 @@ public function sendRefundEmail(Request $request, $rideId)
             $query->where('lead_id', $lead->id);
         })->latest()->first();
 
+        $paymentTransaction = null;
+
+if ($transactionId !== null) {
+    $paymentTransaction =
+        \App\Models\CustomerRefundTransaction::query()
+            ->whereKey($transactionId)
+            ->whereNull('reversed_at')
+            ->first();
+
+    $settlement = $paymentTransaction
+        ? \App\Models\CustomerRefundSettlement::query()
+            ->whereKey($paymentTransaction->settlement_id)
+            ->where('lead_id', $lead->id)
+            ->first()
+        : null;
+
+    if (!$settlement) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Refund payment transaction not found for this booking.',
+        ], 404);
+    }
+
+    $refund = \App\Models\LeadRefund::query()
+        ->whereKey($settlement->lead_refund_id)
+        ->whereHas('leadFollowup', function ($query) use ($lead) {
+            $query->where('lead_id', $lead->id);
+        })
+        ->first();
+}
+
         if (!$refund) {
             return response()->json(['success' => false, 'message' => 'No refund record found.'], 404);
         }
+
+        // A two-step refund notification must be linked
+            // to an actual recorded installment.
+            if (
+                $transactionId === null
+                && \Illuminate\Support\Facades\Schema::hasTable(
+                    'customer_refund_settlements'
+                )
+                && \App\Models\CustomerRefundSettlement::query()
+                    ->where('lead_id', $lead->id)
+                    ->exists()
+            ) {
+                return response()->json([
+                    'success' => false,
+                    'message' =>
+                        'This booking uses the two-step customer refund workflow. ' .
+                        'Refund notifications must reference a recorded payment transaction.',
+                ], 409);
+            }
 
         Log::info('sendRefundEmail: started', [
             'ride_id' => $rideId, 'lead_id' => $lead->id, 'refund_id' => $refund->id,
@@ -4016,9 +4070,15 @@ public function sendRefundEmail(Request $request, $rideId)
             }
         }
         $refundDate = 'N/A';
-        if ($refund->refund_date) {
+
+        $effectiveRefundDate = $paymentTransaction
+            ? $paymentTransaction->refund_date
+            : $refund->refund_date;
+
+        if ($effectiveRefundDate) {
             try {
-                $refundDate = Carbon::parse($refund->refund_date)->format('jS F, Y');
+                $refundDate = Carbon::parse($effectiveRefundDate)
+                    ->format('jS F, Y');
             } catch (\Throwable $e) {
                 Log::warning('Refund payment date could not be formatted', ['refund_id' => $refund->id]);
             }
@@ -4026,7 +4086,17 @@ public function sendRefundEmail(Request $request, $rideId)
 
         // Retain the existing legacy refund amount contract. The two-step workflow
         // must eventually supply a transaction-specific amount for installment messages.
-        $refundAmount = (float) ($refund->refund_amount ?? 0);
+        $refundAmount = $paymentTransaction
+            ? (float) $paymentTransaction->amount
+            : (float) ($refund->refund_amount ?? 0);
+
+        $effectiveRefundType = $paymentTransaction
+            ? $paymentTransaction->refund_type
+            : $refund->refund_type;
+
+        $effectiveProof = $paymentTransaction
+            ? $paymentTransaction->refund_proof
+            : $refund->refund_proof;
         $body = array_map('strval', [
             $client->name ?? 'Customer', $serviceName, $serviceDate,
             number_format($refundAmount, 2), $refundDate,
@@ -4035,8 +4105,8 @@ public function sendRefundEmail(Request $request, $rideId)
         $proofPath = null;
         $proofUrl = null;
         $isImage = false;
-        if ($refund->refund_proof) {
-            $relative = ltrim((string) $refund->refund_proof, '/');
+        if ($effectiveProof) {
+    $relative = ltrim((string) $effectiveProof, '/');
             $candidate = storage_path('app/public/' . $relative);
             if (is_file($candidate)) {
                 $proofPath = $candidate;
@@ -4107,7 +4177,7 @@ public function sendRefundEmail(Request $request, $rideId)
                         'service' => $serviceName,
                         'service_date' => $serviceDate,
                         'refund_amount' => $refundAmount,
-                        'refund_type' => $refund->refund_type ?? 'N/A',
+                        'refund_type' => $effectiveRefundType ?? 'N/A',
                         'refund_date' => $refundDate,
                         'refund_reason' => $refund->refund_reason ?? '',
                     ],
@@ -4134,8 +4204,12 @@ public function sendRefundEmail(Request $request, $rideId)
         } else {
             try {
                 $result = $sender->sendWhatsCrmRefundMessage(
-                    $customerNumber, $body, $proofUrl, $refund->refund_proof, $template
-                );
+                $customerNumber,
+                $body,
+                $proofUrl,
+                $effectiveProof,
+                $template
+            );
                 if (!is_array($result) || ($result['success'] ?? false) !== true) {
                     $deliveryErrors[] = 'Customer WhatsApp provider rejected the message.';
                     Log::error('Refund customer WhatsApp failed', [
@@ -4169,9 +4243,13 @@ public function sendRefundEmail(Request $request, $rideId)
             if (!$number) continue;
 
             try {
-                $result = $sender->sendWhatsCrmRefundMessage(
-                    $number, $body, $proofUrl, $refund->refund_proof, $template
-                );
+               $result = $sender->sendWhatsCrmRefundMessage(
+                $number,
+                $body,
+                $proofUrl,
+                $effectiveProof,
+                $template
+            );
                 if (!is_array($result) || ($result['success'] ?? false) !== true) {
                     Log::error('Refund internal WhatsApp failed', [
                         'refund_id' => $refund->id,
@@ -4192,17 +4270,42 @@ public function sendRefundEmail(Request $request, $rideId)
             }
         }
 
-        // Preserve the existing legacy queue transition rather than tying it to
-        // every recipient's WhatsApp acceptance. Do not reopen completed refunds.
-        if (!$emailErrors && (int) $refund->status !== 2) {
-            try {
-                $refund->update(['status' => 1]);
-            } catch (\Throwable $e) {
-                Log::warning('Refund notified status update failed', [
-                    'refund_id' => $refund->id, 'error' => $e->getMessage(),
-                ]);
+       // Preserve the existing legacy notification transition.
+        // A notification must not reopen a completed refund.
+        // Two-step refunds are controlled by their payment ledger.
+       if (!$emailErrors) {
+    try {
+        DB::transaction(function () use ($lead, $refund) {
+            // Same lock used by the refund assessment.
+            Lead::whereKey($lead->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $isTwoStep = Schema::hasTable(
+                'customer_refund_settlements'
+            ) && \App\Models\CustomerRefundSettlement::query()
+                ->where('lead_refund_id', $refund->id)
+                ->exists();
+
+            if (!$isTwoStep) {
+                // Prevent a stale notification from resetting
+                // a completed refund to status 1.
+                LeadRefund::query()
+                    ->whereKey($refund->id)
+                    ->whereNotIn('status', [1, 2])
+                    ->update([
+                        'status' => 1,
+                        'updated_at' => now(),
+                    ]);
             }
-        }
+        }, 3);
+    } catch (\Throwable $e) {
+        Log::warning('Refund notified status update failed', [
+            'refund_id' => $refund->id,
+            'error' => $e->getMessage(),
+        ]);
+    }
+}
 
         $errors = array_merge($emailErrors, $deliveryErrors);
         return response()->json([
@@ -4231,139 +4334,280 @@ public function sendRefundEmail(Request $request, $rideId)
      * Only accounts can submit refunds from ride status
      */
     public function saveRefundFromRideStatus(Request $request, $rideId)
-    {
-        if (!auth()->user()) {
-            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+{
+    if (!auth()->user()) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Unauthorized',
+        ], 401);
+    }
+
+    $refundProofPath = null;
+
+    try {
+        Log::info('saveRefundFromRideStatus called', [
+            'rideId' => $rideId,
+            'followup_id_from_request' => $request->input('followup_id'),
+            'user_id' => auth()->id(),
+            'request_data' => $request->except(['refund_proof', '_token']),
+        ]);
+
+        // Keep existing role permissions unchanged.
+        $currentRole = auth()->user()?->authorizationRole();
+
+        $isAdmin = in_array(
+            $currentRole,
+            UserType::ADMIN_ROLES ?? []
+        );
+
+        $isAccounts = in_array(
+            $currentRole,
+            UserType::ACCOUNTS_ROLES ?? []
+        );
+
+        $isOperations = in_array(
+            $currentRole,
+            UserType::OPERATIONS_ROLES ?? []
+        );
+
+        if (!($isAccounts || $isAdmin || $isOperations)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Forbidden: Only Accounts, Operations or Admin can submit refunds',
+            ], 403);
         }
 
-        try {
-            Log::info('saveRefundFromRideStatus called', [
-                'rideId' => $rideId,
-                'followup_id_from_request' => $request->input('followup_id'),
-                'user_id' => auth()->id(),
-                'request_data' => $request->except(['refund_proof', '_token'])
+        // Existing validation rules.
+        $rules = [
+            'followup_id' => 'required|string',
+            'original_amount' => 'required|numeric|min:0',
+            'refund_amount' => 'required|numeric|min:0|lte:original_amount',
+            'refund_reason' => 'nullable|string',
+        ];
+
+        $messages = [
+            'followup_id.required' => 'Required refund information is missing.',
+            'original_amount.required' => 'Original amount is required.',
+            'refund_amount.required' => 'Refund amount is required.',
+            'refund_amount.lte' => 'Refund amount cannot be greater than the original amount.',
+        ];
+
+        // Accounts requirements remain unchanged.
+        if ($isAccounts) {
+            $rules['refund_type'] = 'required|string';
+            $rules['refund_date'] = 'required|date';
+            $rules['refund_proof'] =
+                'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048';
+
+            $messages['refund_type.required'] =
+                'Please select a refund method.';
+
+            $messages['refund_date.required'] =
+                'Please provide the refund date.';
+
+            $messages['refund_proof.mimes'] =
+                'Refund proof must be a PDF or image (JPG, JPEG, PNG).';
+
+            $messages['refund_proof.max'] =
+                'Refund proof must be smaller than 2 MB.';
+        } else {
+            // Existing Operations/Admin rules.
+            $rules['refund_type'] = 'nullable|string';
+            $rules['refund_date'] = 'nullable|date';
+            $rules['refund_proof'] =
+                'sometimes|file|mimes:pdf,jpg,jpeg,png|max:2048';
+
+            $messages['refund_proof.mimes'] =
+                'Refund proof must be a PDF or image (JPG, JPEG, PNG).';
+
+            $messages['refund_proof.max'] =
+                'Refund proof must be smaller than 2 MB.';
+        }
+
+        $validator = \Illuminate\Support\Facades\Validator::make(
+            $request->all(),
+            $rules,
+            $messages
+        );
+
+        if ($validator->fails()) {
+            Log::warning('Refund validation failed from ride status', [
+                'errors' => $validator->errors()->toArray(),
+                'followup_id' => $request->input('followup_id'),
             ]);
 
-            // Check user role - allow Accounts, Admin and Operations to submit from ride status
-            $currentRole = auth()->user()?->authorizationRole();
-            $isAdmin = in_array($currentRole, UserType::ADMIN_ROLES ?? []);
-            $isAccounts = in_array($currentRole, UserType::ACCOUNTS_ROLES ?? []);
-            $isOperations = in_array($currentRole, UserType::OPERATIONS_ROLES ?? []);
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
-            if (!($isAccounts || $isAdmin || $isOperations)) {
+        $followup = LeadFollowup::find(
+            $request->input('followup_id')
+        );
+
+        if (!$followup) {
+            Log::error('Followup not found for refund from ride status', [
+                'followup_id' => $request->input('followup_id'),
+                'rideId' => $rideId,
+                'available_followups' => LeadFollowup::where(
+                    'id',
+                    'like',
+                    '%' . substr($request->input('followup_id'), 0, 8) . '%'
+                )->pluck('id')->toArray(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Followup not found. The followup ID provided (' .
+                    $request->input('followup_id') .
+                    ') does not exist in the database.',
+            ], 404);
+        }
+
+        // Existing cancellation requirement.
+        if ((int) $followup->status !== 2) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ride must be cancelled to create refund',
+            ], 400);
+        }
+
+        // Early guard: avoid unnecessary proof upload.
+        if (
+            Schema::hasTable('customer_refund_settlements')
+            && \App\Models\CustomerRefundSettlement::query()
+                ->where('lead_id', $followup->lead_id)
+                ->exists()
+        ) {
+            return response()->json([
+                'success' => false,
+                'message' =>
+                    'This refund is managed by the two-step customer refund workflow and cannot be changed here.',
+            ], 409);
+        }
+
+        // Early completed-refund guard.
+        $completedRefund = LeadRefund::query()
+            ->where('lead_followup_id', $followup->id)
+            ->where('status', 2)
+            ->exists();
+
+        if ($completedRefund) {
+            return response()->json([
+                'success' => false,
+                'message' =>
+                    'This customer refund is already completed. Please view the existing refund details.',
+            ], 409);
+        }
+
+        // Existing optional proof upload.
+        if ($request->hasFile('refund_proof')) {
+            try {
+                $file = $request->file('refund_proof');
+
+                $fileName = SafeUploadName::make(
+                    $file,
+                    'refund'
+                );
+
+                $refundProofPath = $file->storeAs(
+                    'refunds',
+                    $fileName,
+                    'public'
+                );
+
+                if (!$refundProofPath) {
+                    throw new \RuntimeException(
+                        'Refund proof could not be stored.'
+                    );
+                }
+            } catch (\Exception $e) {
+                Log::error(
+                    'Error uploading refund proof from ride status',
+                    [
+                        'error' => $e->getMessage(),
+                        'followup_id' => $followup->id,
+                    ]
+                );
+
                 return response()->json([
                     'success' => false,
-                    'message' => 'Forbidden: Only Accounts, Operations or Admin can submit refunds'
-                ], 403);
+                    'message' =>
+                        'Error uploading refund proof: ' .
+                        $e->getMessage(),
+                ], 500);
             }
+        }
 
-            // Base validation rules applicable to all submitters
-            $rules = [
-                'followup_id' => 'required|string',
-                'original_amount' => 'required|numeric|min:0',
-                'refund_amount' => 'required|numeric|min:0|lte:original_amount',
-                'refund_reason' => 'nullable|string'
-            ];
+        // IMPORTANT:
+        // Use the SAME lead lock as CustomerRefundTwoStepController.
+        $result = DB::transaction(function () use (
+            $request,
+            $followup,
+            $refundProofPath
+        ) {
+            Lead::query()
+                ->whereKey($followup->lead_id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            $messages = [
-                'followup_id.required' => 'Required refund information is missing.',
-                'original_amount.required' => 'Original amount is required.',
-                'refund_amount.required' => 'Refund amount is required.',
-                'refund_amount.lte' => 'Refund amount cannot be greater than the original amount.'
-            ];
+            // Recheck existing cancellation condition under lock.
+            $lockedFollowup = LeadFollowup::query()
+                ->whereKey($followup->id)
+                ->firstOrFail();
 
-            // Accounts must provide refund method and date.
-            // Customer refund proof is optional, but must be a valid file when uploaded.
-            if ($isAccounts) {
-                $rules['refund_type'] = 'required|string';
-                $rules['refund_date'] = 'required|date';
-                $rules['refund_proof'] = 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048';
-
-                $messages['refund_type.required'] = 'Please select a refund method.';
-                $messages['refund_date.required'] = 'Please provide the refund date.';
-                $messages['refund_proof.mimes'] = 'Refund proof must be a PDF or image (JPG, JPEG, PNG).';
-                $messages['refund_proof.max'] = 'Refund proof must be smaller than 2 MB.';
-            } else {
-                // Admin and Operations are allowed to submit without proof/type/date, but if provided validate the file
-                $rules['refund_type'] = 'nullable|string';
-                $rules['refund_date'] = 'nullable|date';
-                $rules['refund_proof'] = 'sometimes|file|mimes:pdf,jpg,jpeg,png|max:2048';
-
-                $messages['refund_proof.mimes'] = 'Refund proof must be a PDF or image (JPG, JPEG, PNG).';
-                $messages['refund_proof.max'] = 'Refund proof must be smaller than 2 MB.';
-            }
-
-            $validator = \Illuminate\Support\Facades\Validator::make($request->all(), $rules, $messages);
-
-            if ($validator->fails()) {
-                Log::warning('Refund validation failed from ride status', [
-                    'errors' => $validator->errors()->toArray(),
-                    'followup_id' => $request->input('followup_id')
-                ]);
+            if ((int) $lockedFollowup->status !== 2) {
                 return response()->json([
                     'success' => false,
-                    'message' => $validator->errors()->first(),
-                    'errors' => $validator->errors()
-                ], 422);
+                    'message' =>
+                        'Ride must be cancelled to create refund',
+                ], 400);
             }
 
-            $followup = \App\Models\LeadFollowup::find($request->followup_id);
-            if (!$followup) {
-                Log::error('Followup not found for refund from ride status', [
-                    'followup_id' => $request->input('followup_id'),
-                    'rideId' => $rideId,
-                    'available_followups' => \App\Models\LeadFollowup::where('id', 'like', '%' . substr($request->input('followup_id'), 0, 8) . '%')->pluck('id')->toArray()
-                ]);
+            // Recheck settlement AFTER obtaining the lock.
+            if (
+                Schema::hasTable('customer_refund_settlements')
+                && \App\Models\CustomerRefundSettlement::query()
+                    ->where('lead_id', $followup->lead_id)
+                    ->exists()
+            ) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Followup not found. The followup ID provided (' . $request->input('followup_id') . ') does not exist in the database.'
-                ], 404);
-            }
-
-            // Check if followup is cancelled
-            if ($followup->status != 2) {
-                return response()->json(['success' => false, 'message' => 'Ride must be cancelled to create refund'], 400);
-            }
-
-            // Do not allow the retired single-step endpoint to overwrite a refund
-            // already being managed by the two-step settlement workflow.
-            if (\Illuminate\Support\Facades\Schema::hasTable('customer_refund_settlements')
-                && \App\Models\CustomerRefundSettlement::where('lead_id', $followup->lead_id)->exists()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'This refund is managed by the two-step customer refund workflow and cannot be changed here.',
+                    'message' =>
+                        'This refund is managed by the two-step customer refund workflow and cannot be changed here.',
                 ], 409);
             }
 
-            // Handle file upload
-            $refundProofPath = null;
-            if ($request->hasFile('refund_proof')) {
-                try {
-                    $file = $request->file('refund_proof');
-                    $fileName = SafeUploadName::make($file, 'refund');
-                    $refundProofPath = $file->storeAs('refunds', $fileName, 'public');
-                } catch (\Exception $e) {
-                    Log::error('Error uploading refund proof from ride status', [
-                        'error' => $e->getMessage(),
-                        'followup_id' => $request->followup_id
-                    ]);
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Error uploading refund proof: ' . $e->getMessage()
-                    ], 500);
-                }
+            // Lock the existing refund before changing it.
+            $existingRefund = LeadRefund::query()
+                ->where('lead_followup_id', $followup->id)
+                ->lockForUpdate()
+                ->first();
+
+            // Also protect completed sibling records.
+            $hasCompletedRefund = LeadRefund::query()
+                ->where('lead_followup_id', $followup->id)
+                ->where('status', 2)
+                ->exists();
+
+            if ($hasCompletedRefund) {
+                return response()->json([
+                    'success' => false,
+                    'message' =>
+                        'This customer refund is already completed. You can view the saved refund details, but it cannot be reopened from this form.',
+                ], 409);
             }
 
-            // Check if refund already exists
-            $existingRefund = \App\Models\LeadRefund::where('lead_followup_id', $request->followup_id)->first();
-
+            // Preserve the existing legacy payload.
             $payload = [
                 'original_amount' => $request->original_amount,
                 'refund_amount' => $request->refund_amount,
                 'refund_type' => $request->refund_type,
                 'refund_date' => $request->refund_date,
                 'refund_reason' => $request->refund_reason,
-                'status' => 0, // status=0: saved, email/WA not sent yet. Status set to 1 by sendRefundEmail after notifications sent
+                'status' => 0,
             ];
 
             if ($refundProofPath) {
@@ -4371,83 +4615,193 @@ public function sendRefundEmail(Request $request, $rideId)
             }
 
             if ($existingRefund) {
-                $existingRefund->update($payload + ['updated_at' => now()]);
-
-                Log::info('Refund updated from ride status', ['refund_id' => $existingRefund->id]);
-
-                $this->mirrorRefundToOperations(
-                    $followup,
-                    (string) $rideId,
-                    $existingRefund
+                $existingRefund->update(
+                    $payload + ['updated_at' => now()]
                 );
 
-                return response()->json([
-                    'success' => true,
+                Log::info('Refund updated from ride status', [
+                    'refund_id' => $existingRefund->id,
+                ]);
+
+                return [
+                    'refund' => $existingRefund,
                     'message' => 'Refund updated successfully',
-                    'refund_id' => $existingRefund->id
-                ]);
-            } else {
-                $createData = [
-                    'id' => \Illuminate\Support\Str::uuid(),
-                    'lead_followup_id' => $request->followup_id,
-                ] + $payload;
-
-                $refund = \App\Models\LeadRefund::create($createData);
-
-                Log::info('Refund created from ride status', ['refund_id' => $refund->id]);
-
-                $this->mirrorRefundToOperations(
-                    $followup,
-                    (string) $rideId,
-                    $refund
-                );
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Refund created successfully',
-                    'refund_id' => $refund->id
-                ]);
+                ];
             }
-        } catch (\Exception $e) {
-            Log::error('Error processing refund from ride status', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-                'request' => $request->all()
-            ]);
-            return response()->json([
-                'success' => false,
-                'message' => 'Error processing refund: ' . $e->getMessage()
-            ], 500);
-        }
-    }
 
-    private function mirrorRefundToOperations(
-        LeadFollowup $followup,
-        string $rideId,
-        LeadRefund $refund
-    ): void {
-        try {
-            $followup->loadMissing('enquiry');
-            $lead = $followup->enquiry;
+            // Existing refund creation.
+            $refund = LeadRefund::create([
+                'id' => (string) Str::uuid(),
+                'lead_followup_id' => $followup->id,
+            ] + $payload);
+
+            Log::info('Refund created from ride status', [
+                'refund_id' => $refund->id,
+            ]);
+
+            return [
+                'refund' => $refund,
+                'message' => 'Refund created successfully',
+            ];
+        }, 3);
+
+        // A rejected save must not leave its new upload behind.
+        if ($result instanceof \Illuminate\Http\JsonResponse) {
+            if ($refundProofPath) {
+                try {
+    $deleted = Storage::disk('public')->delete($refundProofPath);
+
+    if (!$deleted) {
+        Log::warning('Ride refund proof cleanup returned false', [
+            'ride_id' => $rideId,
+            'proof_path' => $refundProofPath,
+        ]);
+    }
+} catch (\Throwable $cleanupException) {
+    Log::warning('Ride refund proof cleanup exception', [
+        'ride_id' => $rideId,
+        'proof_path' => $refundProofPath,
+        'error' => $cleanupException->getMessage(),
+    ]);
+}
+
+                $refundProofPath = null;
+            }
+
+            return $result;
+        }
+
+        // The refund database write has committed.
+        $refund = $result['refund'];
+
+        // Do not delete a successfully saved proof later.
+        $refundProofPath = null;
+
+        // Keep existing Operations integration.
+        $this->mirrorRefundToOperations(
+            $followup,
+            (string) $rideId,
+            $refund
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['message'],
+            'refund_id' => $refund->id,
+        ]);
+
+    } catch (\Exception $e) {
+        // Delete only the new proof from this failed request.
+       if ($refundProofPath) {
+    try {
+        $deleted = Storage::disk('public')->delete($refundProofPath);
+
+        if (!$deleted) {
+            Log::warning('Ride refund exception proof cleanup returned false', [
+                'ride_id' => $rideId,
+                'proof_path' => $refundProofPath,
+            ]);
+        }
+    } catch (\Throwable $cleanupException) {
+        Log::warning('Ride refund exception proof cleanup failed', [
+            'ride_id' => $rideId,
+            'proof_path' => $refundProofPath,
+            'error' => $cleanupException->getMessage(),
+        ]);
+    }
+}
+
+        Log::error('Error processing refund from ride status', [
+            'error' => $e->getMessage(),
+            'trace' => $e->getTraceAsString(),
+            'request' => $request->except(['refund_proof', '_token']),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' =>
+                'Error processing refund: ' . $e->getMessage(),
+        ], 500);
+    }
+}
+
+  private function mirrorRefundToOperations(
+    LeadFollowup $followup,
+    string $rideId,
+    LeadRefund $refund
+): void {
+    try {
+        DB::transaction(function () use ($followup, $rideId, $refund) {
+
+            // Use the same lead-level lock as the two-step
+            // assessment and payment workflows.
+            $lead = Lead::query()
+                ->whereKey($followup->lead_id)
+                ->lockForUpdate()
+                ->first();
 
             if (!$lead) {
                 return;
             }
 
+            // Legacy refunds without a two-step settlement
+            // must retain their existing Operations workflow.
+            if (Schema::hasTable('customer_refund_settlements')) {
+
+                $settlement = \App\Models\CustomerRefundSettlement::query()
+                    ->where('lead_id', $lead->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($settlement) {
+                    $snapshot = app(
+                        \App\Services\Rides\CustomerRefundWorkflowService::class
+                    )->snapshot(
+                        $settlement->fresh('transactions')
+                    );
+
+                    // A completed two-step refund must never
+                    // create a new pending Operations case.
+                    if ((float) $snapshot['remaining'] <= 0) {
+                        Log::info(
+                            'Skipping Operations refund case: settlement complete',
+                            [
+                                'lead_id' => $lead->id,
+                                'ride_id' => $rideId,
+                                'refund_id' => $refund->id,
+                                'settlement_id' => $settlement->id,
+                            ]
+                        );
+
+                        return;
+                    }
+                }
+            }
+
+            // Preserve the existing legacy case-opening behavior
+            // for standalone and outstanding refunds.
             app(\App\Services\Operations\OperationCaseService::class)
-                ->open($lead, 'refund', [
-                    'source' => 'existing_refund_flow',
-                    'ride_id' => $rideId,
-                    'refund_id' => $refund->id,
-                ], auth()->id());
-        } catch (\Throwable $e) {
-            Log::error('Refund Operations mirror failed', [
-                'ride_id' => $rideId,
-                'refund_id' => $refund->id ?? null,
-                'error' => $e->getMessage(),
-            ]);
-        }
+                ->open(
+                    $lead,
+                    'refund',
+                    [
+                        'source' => 'existing_refund_flow',
+                        'ride_id' => $rideId,
+                        'refund_id' => $refund->id,
+                    ],
+                    auth()->id()
+                );
+
+        }, 3);
+
+    } catch (\Throwable $e) {
+        Log::error('Refund Operations mirror failed', [
+            'ride_id' => $rideId,
+            'refund_id' => $refund->id ?? null,
+            'error' => $e->getMessage(),
+        ]);
     }
+}
 
 public function saveVendorRefundFromRideStatus(
     Request $request,

@@ -18,18 +18,63 @@ use Illuminate\Support\Facades\DB;
 class RefundApprovalController extends Controller
 {
     public function customer(Request $request, string $refundId)
-    {
-        $data = $this->validated($request, 'lead_refunds');
-        $refund = LeadRefund::findOrFail($refundId);
-        abort_if((int) $refund->status === 2, 422, 'Completed refunds cannot be re-approved.');
+{
+    // Preserve existing authorization and validation.
+    $data = $this->validated($request, 'lead_refunds');
 
-        $old = $refund->only(['approval_status', 'approval_note']);
+    $status = DB::transaction(function () use ($refundId, $data) {
+        // Locate booking first, then take the shared lead lock.
+        $reference = LeadRefund::with('leadFollowup')
+            ->findOrFail($refundId);
+
+        $leadId = $reference->leadFollowup?->lead_id;
+
+        abort_unless($leadId, 404, 'Refund booking not found.');
+
+        \App\Models\Lead::query()
+            ->whereKey($leadId)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        // Re-read the refund after acquiring the lead lock.
+        $refund = LeadRefund::query()
+            ->whereKey($refundId)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        abort_if(
+            (int) $refund->status === 2,
+            422,
+            'Completed refunds cannot be re-approved.'
+        );
+
+        $old = $refund->only([
+            'approval_status',
+            'approval_note',
+        ]);
+
         $refund->update($this->decision($data));
-        app(ActivityAuditService::class)->record('customer_refund', 'approval_'.$refund->approval_status, $refund,
-            $old, $refund->only(['approval_status', 'approval_note']), ['lead_followup_id' => $refund->lead_followup_id]);
 
-        return $this->respond($request, $refund->approval_status);
-    }
+        // Keep the approval audit in the same transaction.
+        app(ActivityAuditService::class)->record(
+            'customer_refund',
+            'approval_' . $refund->approval_status,
+            $refund,
+            $old,
+            $refund->only([
+                'approval_status',
+                'approval_note',
+            ]),
+            [
+                'lead_followup_id' => $refund->lead_followup_id,
+            ]
+        );
+
+        return $refund->approval_status;
+    }, 3);
+
+    return $this->respond($request, $status);
+}
 
     public function vendor(Request $request, LeadVendorPayment $vendorPayment)
     {

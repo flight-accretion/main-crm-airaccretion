@@ -193,13 +193,35 @@
                                     <td data-label="Product"><div>{{ $refund['product_names'] ?: 'Not specified' }}<small>{{ !empty($refund['service_date']) ? \Carbon\Carbon::parse($refund['service_date'])->format('d M Y') : '--' }}</small></div></td>
                                     <td class="text-center" data-label="Original Amount">₹{{ number_format($refund['original_amount'], 2) }}</td>
                                     <td class="text-center" data-label="Refund Amount">₹{{ number_format($refund['refund_amount'], 2) }}</td>
-                                    <td data-label="Status"><span class="refund-pill {{ $refund['refund_status'] === 'completed' ? 'is-completed' : 'is-pending' }}">{{ $refund['refund_status'] === 'completed' ? 'Completed' : 'Pending' }}</span>@if($refund['approval_status'])<small class="refund-approval is-{{ $refund['approval_status'] }}" data-approval-label>{{ \App\Support\RefundApproval::label($refund['approval_status']) }}</small>@endif</td>
-                                    <td data-label="Days Pending">@if($refund['refund_status'] !== 'completed' && $refund['pending_since'])<span class="refund-pill is-pending">{{ max(0, (int)\Carbon\Carbon::parse($refund['pending_since'])->diffInDays(now())) }} days</span>@else -- @endif</td>
+                                    <td data-label="Status">
+                                    @php
+                                        $isComplete = (int) ($refund['refund_numeric_status'] ?? -1) === 2;
+                                    @endphp
+
+                                    <span class="refund-pill {{ $isComplete ? 'is-completed' : 'is-pending' }}">
+                                        {{ $isComplete ? 'Completed' : 'Pending' }}
+                                    </span>
+
+                                    @if($refund['approval_status'])
+                                        <small
+                                            class="refund-approval is-{{ $refund['approval_status'] }}"
+                                            data-approval-label
+                                        >
+                                            {{ \App\Support\RefundApproval::label($refund['approval_status']) }}
+                                        </small>
+                                    @endif
+                                </td>
+                                    <td data-label="Days Pending">@if(
+                                (int) ($refund['refund_numeric_status'] ?? -1) !== 2
+                                && $refund['pending_since']
+                            )<span class="refund-pill is-pending">{{ max(0, (int)\Carbon\Carbon::parse($refund['pending_since'])->diffInDays(now())) }} days</span>@else -- @endif</td>
                                     <td data-label="Action">
                                         <div class="flex gap-2">
                                             <button type="button"
-                                                class="ti-btn ti-btn-icon ti-btn-sm ti-btn-primary-full view-refund-btn"
-                                                data-ride-id="{{ $refund['followup_id'] }}" title="View Details">
+                                            class="ti-btn ti-btn-icon ti-btn-sm ti-btn-primary-full view-refund-btn"
+                                            data-ride-id="{{ $refund['followup_id'] }}"
+                                            data-refund-id="{{ $refund['refund_id'] }}"
+                                            title="View Details">
                                                 <i class="ri-eye-line"></i>
                                             </button>
                                             @if ($refund['has_refund'])
@@ -220,7 +242,11 @@
                                                 title="Preview Refund Invoice">
                                                 <i class="ri-file-text-line"></i>
                                             </button>
-                                            @if ($refund['refund_status'] != 'completed' && $refund['approval_status'] && $canDecideRefundApproval)
+                                            @if (
+                                                (int) ($refund['refund_numeric_status'] ?? -1) !== 2
+                                                && $refund['approval_status']
+                                                && $canDecideRefundApproval
+                                            )
                                             <button type="button" class="ti-btn ti-btn-icon ti-btn-sm ti-btn-success refund-approval-btn" data-decision="approve"
                                                 data-url="{{ route('admin.refunds.approval', $refund['refund_id']) }}" title="Approve refund" {{ $refund['approval_status'] === 'approved' ? 'disabled' : '' }}>
                                                 <i class="ri-thumb-up-line"></i>
@@ -230,15 +256,24 @@
                                                 <i class="ri-thumb-down-line"></i>
                                             </button>
                                             @endif
-                                            @if ($refund['refund_status'] != 'completed')
+                                            @if (
+                                            (int) ($refund['refund_numeric_status'] ?? -1) !== 2
+                                            && empty($refund['is_two_step'])
+                                        )
                                             <button type="button"
                                                 class="ti-btn ti-btn-icon ti-btn-sm ti-btn-info-full mark-done-btn"
                                                 data-refund-id="{{ $refund['refund_id'] }}" title="Mark as Done">
                                                 <i class="ri-check-line"></i>
                                             </button>
-                                            @else
+                                        @elseif (
+                                            (int) ($refund['refund_numeric_status'] ?? -1) === 2
+                                        )
                                             <span class="badge bg-success/10 text-success">Done</span>
-                                            @endif
+                                        @elseif (!empty($refund['is_two_step']))
+                                            <span class="badge bg-warning/10 text-warning">
+                                                Process in Ride Status
+                                            </span>
+                                        @endif
                                             @endif
                                         </div>
                                     </td>
@@ -323,6 +358,7 @@
                 <div class="box-body bg-gray-50">
                     <form id="refund-form">
                         <input type="hidden" id="followup-id" name="followup_id">
+                       <input type="hidden" id="selected-refund-id" name="refund_id">
                         @php
                         $currentRole = auth()->user()?->authorizationRole();
                         $isAdmin = in_array($currentRole, \App\Models\UserType::ADMIN_ROLES ?? []);
@@ -684,8 +720,10 @@
 
             // View refund details
             $(document).on('click', '.view-refund-btn', function() {
-                const followupId = $(this).data('ride-id');
-                loadRefundDetails(followupId);
+               const followupId = $(this).data('ride-id');
+                const refundId = $(this).attr('data-refund-id');
+
+                loadRefundDetails(followupId, refundId);
 
                 // Open modal using HSOverlay
                 const modal = document.getElementById('refund-preview-modal');
@@ -777,13 +815,14 @@
             }
         })();
 
-        function loadRefundDetails(followupId) {
-            // Show loading state
-            showLoadingState();
+    function loadRefundDetails(followupId, refundId = null) {
+    showLoadingState();
 
-            $.ajax({
-                url: "{{ route('admin.refunds.show', ':followupId') }}".replace(':followupId', followupId),
-                method: 'GET',
+    $.ajax({
+        url: "{{ route('admin.refunds.show', ':followupId') }}"
+            .replace(':followupId', encodeURIComponent(followupId)),
+        method: 'GET',
+        data: refundId ? { refund_id: refundId } : {},
                 success: function(response) {
                     if (response && (response.ride || response.client || response.followup)) {
                         currentRefundData = response;
@@ -826,7 +865,8 @@
             $('#profit-loss').text(''); // This would need to be calculated based on your business logic
 
             // Update refund form
-            $('#followup-id').val(data.followup_id);
+           $('#followup-id').val(data.followup_id);
+            $('#selected-refund-id').val(data.refund?.id || '');
             $('#original-amount').val(data.original_amount || 0);
 
             if (data.refund) {
@@ -855,10 +895,32 @@
                     $('#preview-proof-btn').hide();
                 }
 
-                // Update progress
-                const progress = data.refund.status >= 1 ? 100 : 50;
-                $('#refund-progress-bar').css('width', progress + '%');
-                $('#refund-progress-text').text(progress + '% Complete');
+                // Preserve legacy progress; use actual payment ledger
+// for settlement-linked customer refunds.
+let progress = data.refund.status >= 1 ? 100 : 50;
+
+if (data.refund_settlement) {
+    const due = Number(
+        data.refund_settlement.refund_due || 0
+    );
+
+    const actual = Number(
+        data.refund_settlement.already_refunded || 0
+    );
+
+    progress = due <= 0
+        ? 100
+        : Math.max(
+            0,
+            Math.min(
+                100,
+                Math.round((actual / due) * 100)
+            )
+        );
+}
+
+$('#refund-progress-bar').css('width', progress + '%');
+$('#refund-progress-text').text(progress + '% Complete');
 
                 // Show download button
                 $('#download-btn').show();

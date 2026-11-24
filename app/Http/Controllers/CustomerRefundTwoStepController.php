@@ -79,7 +79,55 @@ class CustomerRefundTwoStepController extends Controller
         $settlement = CustomerRefundSettlement::with('transactions')
             ->where('lead_id', $lead->id)->first();
         $paid = $workflow->approvedPaidForFollowups($lead->leadFollowups()->pluck('id'));
-        $legacy = LeadRefund::whereIn('lead_followup_id', $lead->leadFollowups()->pluck('id'))->exists();
+        // Load existing customer refund records.
+$legacyRefunds = LeadRefund::whereIn(
+    'lead_followup_id',
+    $lead->leadFollowups()->pluck('id')
+)
+->orderByDesc('created_at')
+->orderByDesc('id')
+->get();
+
+$legacy = $legacyRefunds->isNotEmpty();
+
+$oldRefund = $legacyRefunds->count() === 1
+    ? $legacyRefunds->first()
+    : null;
+
+// Only an unpaid, pending historical assessment can be adopted.
+$safeLegacy = $oldRefund
+    && (int) $oldRefund->status === 0
+    && in_array(
+        $oldRefund->approval_status,
+        [null, 'pending'],
+        true
+    )
+    && empty($oldRefund->refund_type)
+    && empty($oldRefund->refund_proof)
+    && empty($oldRefund->refund_invoice_id)
+    && Workflow::cents($oldRefund->original_amount) === $paid
+    && Workflow::cents($oldRefund->refund_amount) >= 0
+    && Workflow::cents($oldRefund->refund_amount) <= $paid
+    && trim((string) $oldRefund->refund_reason) !== '';
+
+        // Saved values must remain visible even when editing is blocked.
+        $legacyValues = $oldRefund ? [
+            'original_amount' => $oldRefund->original_amount,
+
+            'cancellation_amount' => Workflow::money(
+                max(
+                    0,
+                    Workflow::cents($oldRefund->original_amount)
+                        - Workflow::cents($oldRefund->refund_amount)
+                )
+            ),
+
+            'refund_due' => $oldRefund->refund_amount,
+            'reason' => $oldRefund->refund_reason,
+            'status' => (int) $oldRefund->status,
+            'approval_status' => $oldRefund->approval_status,
+        ] : null;
+
         $role = auth()->user()?->authorizationRole();
         $canCorrectPayment = in_array($role, array_merge(UserType::ADMIN_ROLES ?? [], UserType::ACCOUNTS_ROLES ?? []), true);
 
@@ -87,10 +135,23 @@ class CustomerRefundTwoStepController extends Controller
             'success' => true,
             'approved_paid' => Workflow::money($paid),
             'settlement' => $settlement ? $workflow->snapshot($settlement) : null,
-            'legacy_blocked' => !$settlement && $legacy,
+            'legacy_blocked' => !$settlement && $legacy && !$safeLegacy,
+            'legacy_values' => !$settlement
+                ? $legacyValues
+                : null,
+
+            'legacy_adoptable' => (bool) (
+                !$settlement && $safeLegacy
+            ),
+
             'can_correct_payment' => $canCorrectPayment,
+
             'message' => !$settlement && $legacy
-                ? 'Existing customer refund found. Reconcile the legacy refund in the Refund Queue before migrating to two-step processing.'
+                ? (
+                    $safeLegacy
+                        ? 'Customer cancellation details are already saved. Review the details below and select Confirm Saved Cancellation to continue refund processing.'
+                        : 'Customer refund details are already recorded. You can view them below. Please ask Accounts to review this record before making changes.'
+                )
                 : null,
         ]);
     }
@@ -119,27 +180,64 @@ class CustomerRefundTwoStepController extends Controller
             $settlement = CustomerRefundSettlement::where('lead_id', $lead->id)
                 ->lockForUpdate()->first();
 
-            if (!$settlement) {
-                $oldRefund = LeadRefund::whereIn(
-                    'lead_followup_id', $lead->leadFollowups()->pluck('id')
-                )->exists();
-                if ($oldRefund) {
-                    throw ValidationException::withMessages([
-                        'refund' => ['Existing legacy refund must be reconciled before creating a two-step assessment.'],
+           if (!$settlement) {
+
+                $oldRefunds = LeadRefund::whereIn(
+                    'lead_followup_id',
+                    $lead->leadFollowups()->pluck('id')
+                )
+                ->lockForUpdate()
+                ->get();
+
+                if ($oldRefunds->isNotEmpty()) {
+
+                    $oldRefund = $oldRefunds->count() === 1
+                        ? $oldRefunds->first()
+                        : null;
+
+                    $matches = $oldRefund
+                        && (int) $oldRefund->status === 0
+                        && in_array(
+                            $oldRefund->approval_status,
+                            [null, 'pending'],
+                            true
+                        )
+                        && empty($oldRefund->refund_type)
+                        && empty($oldRefund->refund_proof)
+                        && empty($oldRefund->refund_invoice_id)
+                        && Workflow::cents($oldRefund->original_amount) === $paid
+                        && Workflow::cents($oldRefund->refund_amount) === $due
+                        && trim((string) $oldRefund->refund_reason)
+                            === trim($data['reason']);
+
+                    if (!$matches) {
+                        throw ValidationException::withMessages([
+                            'refund' => [
+                                'Saved refund details differ or require Accounts review. Existing refund was not changed.',
+                            ],
+                        ]);
+                    }
+
+                    // Reuse the same historical refund ID.
+                    // No new LeadRefund record is created.
+                    $refund = $oldRefund;
+
+                } else {
+
+                    // New cancellation assessment.
+                    $refund = LeadRefund::create([
+                        'id' => (string) Str::uuid(),
+                        'lead_followup_id' => $followup->id,
+                        'original_amount' => Workflow::money($paid),
+                        'refund_amount' => Workflow::money($due),
+                        'refund_reason' => $data['reason'],
+                        'status' => $due === 0 ? 2 : 0,
                     ]);
                 }
-                $refund = LeadRefund::create([
-                    'id' => (string) Str::uuid(),
-                    'lead_followup_id' => $followup->id,
-                    'original_amount' => Workflow::money($paid),
-                    'refund_amount' => Workflow::money($due),
-                    'refund_reason' => $data['reason'],
-                    'status' => $due === 0 ? 2 : 0,
-                ]);
                 $settlement = CustomerRefundSettlement::create([
                     'id' => (string) Str::uuid(),
                     'lead_id' => $lead->id,
-                    'lead_followup_id' => $followup->id,
+                   'lead_followup_id' => $refund->lead_followup_id,
                     'lead_refund_id' => $refund->id,
                     'approved_paid' => Workflow::money($paid),
                     'cancellation_amount' => Workflow::money($charge),
@@ -203,18 +301,7 @@ class CustomerRefundTwoStepController extends Controller
         }
 
         // Preserve Operations refund queue visibility used by the legacy workflow.
-        if ((float) $result['refund_due'] > 0) {
-            try {
-                app(\App\Services\Operations\OperationCaseService::class)->open(
-                    Lead::findOrFail($ride->lead_id),
-                    'refund',
-                    ['source' => 'customer_two_step', 'ride_id' => $rideId],
-                    (string) auth()->id()
-                );
-            } catch (\Throwable $e) {
-                \Log::warning('Could not mirror customer refund to operations', ['ride_id' => $rideId]);
-            }
-        }
+       $this->syncCustomerRefundCase($ride, $workflow);
         return response()->json(['success' => true, 'settlement' => $result]);
     }
 
@@ -231,6 +318,7 @@ class CustomerRefundTwoStepController extends Controller
         ]);
         $ride = $this->ride($rideId);
         $storedProof = null;
+        $notificationTransactionId = null;
         try {
             // Duplicate request IDs must not result in a second refund payment.
             $existing = CustomerRefundTransaction::where('request_id', $data['request_id'])->first();
@@ -242,7 +330,19 @@ class CustomerRefundTwoStepController extends Controller
             }
 
             $storedProof = $request->file('refund_proof')->store('customer-refunds', 'public');
-            $snapshot = DB::transaction(function () use ($ride, $data, $storedProof, $workflow) {
+            if (!$storedProof) {
+                throw ValidationException::withMessages([
+                    'refund_proof' => [
+                        'Refund proof could not be uploaded. Please try again. No refund payment was recorded.',
+                    ],
+                ]);
+            }
+            $paymentResult = DB::transaction(function () use (
+            $ride,
+            $data,
+            $storedProof,
+            $workflow
+        ) {
                 $lead = Lead::whereKey($ride->lead_id)->lockForUpdate()->firstOrFail();
                 $this->currentCancelledFollowup($lead);
                 $settlement = CustomerRefundSettlement::where('lead_id', $lead->id)
@@ -254,8 +354,13 @@ class CustomerRefundTwoStepController extends Controller
                 if ($duplicate) {
                     abort_unless((string) $duplicate->settlement_id === (string) $settlement->id, 409);
                     $this->assertMatchingDuplicatePayment($duplicate, $data);
-                    Storage::disk('public')->delete($storedProof);
-                    return $workflow->snapshot($settlement->fresh('transactions'));
+                    return [
+                    'snapshot' => $workflow->snapshot(
+                        $settlement->fresh('transactions')
+                    ),
+                    'transaction_id' => null,
+                    'duplicate' => true,
+                ];
                 }
                 $due = Workflow::cents($settlement->refund_due);
                 $paid = CustomerRefundTransaction::where('settlement_id', $settlement->id)
@@ -265,7 +370,7 @@ class CustomerRefundTwoStepController extends Controller
                 if ($amount <= 0 || $amount > ($due - $paid)) {
                     throw ValidationException::withMessages(['amount' => ['Amount exceeds outstanding refund or no refund is due.']]);
                 }
-                CustomerRefundTransaction::create([
+                $newPayment = CustomerRefundTransaction::create([
                     'id' => (string) Str::uuid(),
                     'settlement_id' => $settlement->id,
                     'request_id' => $data['request_id'],
@@ -276,6 +381,8 @@ class CustomerRefundTwoStepController extends Controller
                     'remarks' => $data['remarks'] ?? null,
                     'created_by' => auth()->id(),
                 ]);
+                // Send a notification only for a newly recorded payment.
+            //    $notificationTransactionId = (string) $newPayment->id;
                 $refund = LeadRefund::findOrFail($settlement->lead_refund_id);
                 $refund->update([
                     // refund_amount remains the assessed TOTAL due, not this installment.
@@ -284,41 +391,171 @@ class CustomerRefundTwoStepController extends Controller
                     'refund_date' => $data['refund_date'],
                     'refund_proof' => $storedProof,
                 ]);
-                return $workflow->snapshot($settlement->fresh('transactions'));
+                return [
+                'snapshot' => $workflow->snapshot(
+                    $settlement->fresh('transactions')
+                ),
+                'transaction_id' => (string) $newPayment->id,
+                'duplicate' => false,
+            ];
             }, 3);
 
-            if ((float) $snapshot['remaining'] <= 0) {
-                try {
-                    $case = \App\Models\OperationCase::where('lead_id', $ride->lead_id)
-                        ->where('type', 'refund')->whereNull('completed_at')->first();
-                    if ($case) {
-                        app(\App\Services\Operations\OperationCaseService::class)
-                            ->complete($case, auth()->user(), 'Customer refund paid in full.');
-                    }
-                } catch (\Throwable $e) {
-                    \Log::warning('Could not close completed customer refund case', ['ride_id' => $rideId]);
-                }
+            $snapshot = $paymentResult['snapshot'];
+            $notificationTransactionId = $paymentResult['transaction_id'];
+
+            // The transaction has committed.
+            // For a concurrent duplicate, its newly uploaded proof
+            // is unused and can now be removed safely.
+            if ($paymentResult['duplicate']) {
+               if ($storedProof) {
+    try {
+        $deleted = Storage::disk('public')->delete($storedProof);
+
+        if (!$deleted) {
+            \Log::warning('Unused refund proof deletion failed', [
+                'proof_path' => $storedProof,
+                'ride_id' => $rideId,
+                'request_id' => $data['request_id'],
+                'reason' => 'duplicate_payment',
+            ]);
+        }
+    } catch (\Throwable $cleanupException) {
+        \Log::warning('Unused refund proof deletion exception', [
+            'proof_path' => $storedProof,
+            'ride_id' => $rideId,
+            'error' => $cleanupException->getMessage(),
+        ]);
+    }
+
+    $storedProof = null;
+}
+            } else {
+                // The committed transaction now owns this proof.
+                // Do not remove it if later notification/case sync fails.
+                $storedProof = null;
             }
+
+           $this->syncCustomerRefundCase($ride, $workflow);
 
             // Notification delivery must never prevent a recorded refund payment.
             // Reuse the established customer-only sender so notification-master
             // recipients and customer/vendor contact isolation remain consistent.
-            $this->queueCustomerRefundNotifications($ride->id);
+            if ($notificationTransactionId !== null) {
+            $this->queueCustomerRefundNotifications(
+                (string) $ride->id,
+                $notificationTransactionId
+            );
+        }
 
             return response()->json(['success' => true, 'settlement' => $snapshot]);
         } catch (\Throwable $exception) {
-            if ($storedProof) {
-                Storage::disk('public')->delete($storedProof);
-            }
+           if ($storedProof) {
+    try {
+        if (!Storage::disk('public')->delete($storedProof)) {
+            \Log::warning('Refund proof rollback cleanup failed', [
+                'proof_path' => $storedProof,
+                'ride_id' => $rideId,
+                'request_id' => $data['request_id'],
+            ]);
+        }
+    } catch (\Throwable $cleanupException) {
+        \Log::warning('Refund proof rollback cleanup exception', [
+            'proof_path' => $storedProof,
+            'ride_id' => $rideId,
+            'error' => $cleanupException->getMessage(),
+        ]);
+    }
+}
             throw $exception;
         }
     }
 
-    private function queueCustomerRefundNotifications(string $rideId): void
-    {
-        app()->terminating(function () use ($rideId) {
-            try {
-                $response = app(RideController::class)->sendRefundEmail(request(), $rideId);
+    private function syncCustomerRefundCase(
+    LeadRide $ride,
+    Workflow $workflow
+): void {
+    try {
+        DB::transaction(function () use ($ride, $workflow) {
+            // Serialize case synchronization with assessment/payment.
+            $lead = Lead::query()
+                ->whereKey($ride->lead_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $settlement = CustomerRefundSettlement::query()
+                ->where('lead_id', $lead->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$settlement) {
+                return;
+            }
+
+            // Always derive the case state from the latest ledger.
+            $snapshot = $workflow->snapshot(
+                $settlement->fresh('transactions')
+            );
+
+            $caseService = app(
+                \App\Services\Operations\OperationCaseService::class
+            );
+
+            $openCase = \App\Models\OperationCase::query()
+                ->where('lead_id', $lead->id)
+                ->where('type', 'refund')
+                ->whereNull('completed_at')
+                ->lockForUpdate()
+                ->first();
+
+            if ((float) $snapshot['remaining'] > 0) {
+                // Preserve existing case and its ownership/status.
+                if (!$openCase) {
+                    $caseService->open(
+                        $lead,
+                        'refund',
+                        [
+                            'source' => 'customer_two_step',
+                            'ride_id' => (string) $ride->id,
+                        ],
+                        (string) auth()->id()
+                    );
+                }
+
+                return;
+            }
+
+            // Zero outstanding: never open a pending refund case.
+            if ($openCase) {
+                $caseService->complete(
+                    $openCase,
+                    auth()->user(),
+                    'Customer refund paid in full.'
+                );
+            }
+        }, 3);
+    } catch (\Throwable $e) {
+        \Log::warning(
+            'Could not synchronize customer refund Operations case',
+            [
+                'ride_id' => $ride->id,
+                'error' => $e->getMessage(),
+            ]
+        );
+    }
+}
+
+    private function queueCustomerRefundNotifications(
+    string $rideId,
+    string $transactionId
+): void {
+    app()->terminating(function () use ($rideId, $transactionId) {
+        try {
+            $response = app(RideController::class)
+                ->sendRefundEmail(
+                    request(),
+                    $rideId,
+                    $transactionId
+                );
 
                 if ($response->getStatusCode() >= 400) {
                     \Log::warning('Customer refund notification sender returned an error', [
