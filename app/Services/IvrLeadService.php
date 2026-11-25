@@ -38,6 +38,33 @@ class IvrLeadService
             ];
         }
 
+
+if (
+    $this->followupService->isSuccessfulStatus(
+        $callLog->dial_status
+    )
+    && (
+        empty($callLog->agent_number)
+        || !preg_match(
+            '/^[0-9]{10}$/',
+            (string) $callLog->agent_number
+        )
+        || $callLog->agent_number === '0000000000'
+    )
+) {
+    $callLog->processing_status = 'pending_agent_number';
+
+    $callLog->processing_message =
+        'Connected IVR call waiting for valid agent number.';
+
+    $callLog->save();
+
+    return [
+        'status' => 'pending_agent_number',
+        'lead_id' => null,
+    ];
+}
+
         $existingLead = $this->activeLeadService->findByPhone(
             $callLog->normalized_phone
         );

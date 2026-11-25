@@ -33,17 +33,87 @@ class IvrImportService
             $groups[$callId][] = $record;
         }
 
-        foreach ($groups as $callId => $attempts) {
-            try {
-                if (IvrCallLog::where('provider_call_id', $callId)->exists()) {
-                    $result['duplicate_calls']++;
-                    continue;
-                }
+       
+foreach ($groups as $callId => $attempts) {
+    try {
+        $canonical = $this->selectCanonicalAttempt($attempts);
+        $data = $this->normalizeKeys($canonical);
 
-                $canonical = $this->selectCanonicalAttempt($attempts);
-                $data = $this->normalizeKeys($canonical);
-                $phone = $this->normalizePhone($data['CLI'] ?? null);
-                $agentNumber = $this->agentNumberFrom($data);
+        $phone = $this->normalizePhone($data['CLI'] ?? null);
+        $agentNumber = $this->agentNumberFrom($data);
+
+        $existing = IvrCallLog::where(
+            'provider_call_id',
+            $callId
+        )->first();
+
+        if ($existing) {
+            $result['duplicate_calls']++;
+
+            $incomingStatus = $data['DIALSTATUS']
+                ?? $data['BPARTYSTATUS']
+                ?? null;
+
+            $incomingConnected = in_array(
+                strtolower(trim((string) $incomingStatus)),
+                ['success', 'sucess', 'connected'],
+                true
+            );
+
+            if (
+                $incomingConnected
+                && $agentNumber !== null
+                && (
+                    !$existing->agent_number
+                    || !preg_match(
+                        '/^[0-9]{10}$/',
+                        (string) $existing->agent_number
+                    )
+                    || $existing->agent_number === '0000000000'
+                )
+            ) {
+                $existing->agent_number = $agentNumber;
+                $existing->agent_name = $data['AGENTNAME']
+                    ?? $existing->agent_name;
+
+                $existing->dial_status = $incomingStatus;
+
+                $existing->raw_payload = [
+                    'canonical' => $canonical,
+                    'attempts' => $attempts,
+                ];
+
+                $existing->save();
+            }
+
+            if (
+                in_array(
+                    $existing->processing_status,
+                    ['pending_agent_number', 'received', 'error'],
+                    true
+                )
+                && empty($existing->lead_id)
+                && $incomingConnected
+                && $agentNumber !== null
+            ) {
+                $leadResult = $this->leadService
+                    ->processCallLog($existing);
+
+                if (($leadResult['status'] ?? '') === 'repeat_lead') {
+                    $result['repeat_leads']++;
+                } elseif (
+                    in_array(
+                        $leadResult['status'] ?? '',
+                        ['created_assigned', 'created_queued'],
+                        true
+                    )
+                ) {
+                    $result['created']++;
+                }
+            }
+
+            continue;
+        }
 
                 $callLog = IvrCallLog::create([
                     'provider_call_id' => $callId,
@@ -69,9 +139,16 @@ class IvrImportService
                 ]);
 
                 $leadResult = $this->leadService->processCallLog($callLog);
+
                 if (($leadResult['status'] ?? '') === 'repeat_lead') {
                     $result['repeat_leads']++;
-                } else {
+                } elseif (
+                    in_array(
+                        $leadResult['status'] ?? '',
+                        ['created_assigned', 'created_queued'],
+                        true
+                    )
+                ) {
                     $result['created']++;
                 }
             } catch (\Throwable $e) {
@@ -89,35 +166,38 @@ class IvrImportService
         return $result;
     }
 
- private function selectCanonicalAttempt(array $attempts): array
+ 
+private function selectCanonicalAttempt(array $attempts): array
 {
+    $firstConnected = null;
+
     foreach ($attempts as $attempt) {
         $data = $this->normalizeKeys($attempt);
 
-        $status = strtolower(
-            trim(
-                (string) (
-                    $data['DIALSTATUS']
-                    ?? $data['BPARTYSTATUS']
-                    ?? ''
-                )
-            )
-        );
+        $status = strtolower(trim((string) (
+            $data['DIALSTATUS']
+            ?? $data['BPARTYSTATUS']
+            ?? ''
+        )));
 
-        if (in_array(
+        if (!in_array(
             $status,
-            [
-                'success',
-                'sucess',
-                'connected',
-            ],
+            ['success', 'sucess', 'connected'],
             true
         )) {
+            continue;
+        }
+
+        if ($firstConnected === null) {
+            $firstConnected = $attempt;
+        }
+
+        if ($this->agentNumberFrom($data) !== null) {
             return $attempt;
         }
     }
 
-    return $attempts[0];
+    return $firstConnected ?? $attempts[0];
 }
 
     private function normalizeKeys(array $record): array
@@ -130,23 +210,35 @@ class IvrImportService
         return $normalized;
     }
 
-    private function agentNumberFrom(array $data): ?string
-    {
-        foreach ([
-            'BPARTYNO',
-            'BPARTYNUMBER',
-            'BPARTYDIALNO',
-            'BPARTYDIALNUMBER',
-            'AGENTNUMBER',
-            'AGENTMOBILE',
-        ] as $key) {
-            if (!empty($data[$key])) {
-                return $this->normalizePhone($data[$key]);
-            }
+   
+private function agentNumberFrom(array $data): ?string
+{
+    foreach ([
+        'BPARTYNO',
+        'BPARTYNUMBER',
+        'BPARTYDIALNO',
+        'BPARTYDIALNUMBER',
+        'AGENTNUMBER',
+        'AGENTMOBILE',
+        'OGNO',
+    ] as $key) {
+        $value = $data[$key] ?? null;
+
+        if (!is_scalar($value)) {
+            continue;
         }
 
-        return null;
+        $number = $this->normalizePhone($value);
+
+        if ($number !== null
+            && preg_match('/^[0-9]{10}$/', $number)
+            && $number !== '0000000000') {
+            return $number;
+        }
     }
+
+    return null;
+}
 
     private function normalizePhone($value): ?string
     {

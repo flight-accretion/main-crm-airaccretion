@@ -59,7 +59,21 @@ class Msg91TemplateSyncService
                         if ($centralCandidates->count() > 1) { $skipped++; continue; }
                         $template = $centralCandidates->first() ?? $candidates->first();
                     }
-                    if ($template && $definition->fingerprint($template->category, $template->components) !== $fingerprint) { $skipped++; continue; }
+                    
+                if ($template) {
+                    $localFingerprint = $definition->fingerprint(
+                        $row['category'],
+                        $template->components
+                    );
+
+                    if (
+                        !$localFingerprint
+                        || $localFingerprint !== $fingerprint
+                    ) {
+                        $skipped++;
+                        continue;
+                    }
+                }
                     $variant = ['code' => $row['components'], 'variables' => $row['variables']];
                     if (!$template) {
                         $schema = $this->schemaForVariant($variant);
@@ -75,6 +89,25 @@ class Msg91TemplateSyncService
                     $binding = Msg91WhatsAppSenderTemplateBinding::updateOrCreate(['sender_id' => $locked->id, 'template_id' => $template->id],
                         ['provider_template_id' => $row['provider_id'], 'provider_status' => $status, 'last_synced_at' => now(),
                             'provider_meta' => ['integrated_number' => $number, 'definition_fingerprint' => $fingerprint, 'template' => $row]]);
+
+                        $bindingStatuses = $template->bindings()
+                            ->pluck('provider_status')
+                            ->unique()
+                            ->values();
+
+                        if (
+                            $bindingStatuses->count() === 1
+                            && in_array(
+                                $bindingStatuses->first(),
+                                ['approved', 'pending', 'rejected', 'disabled'],
+                                true
+                            )
+                        ) {
+                            $template->forceFill([
+                                'status' => $bindingStatuses->first(),
+                                'last_synced_at' => now(),
+                            ])->save();
+                        }
                     $seen[] = $binding->id; $count++;
                 }
                 $locked->bindings()->whereNotIn('id', $seen)->whereNotIn('provider_status', ['deleted', 'deleting'])

@@ -184,6 +184,230 @@ class IvrAgentNumberMappingTest extends TestCase
         ]);
     }
 
+
+public function test_ivr_assigns_lead_using_og_no_field(): void
+{
+    $salesperson = $this->createSalesUser(
+        'Test IVR Agent',
+        '9893586924'
+    );
+
+    $this->markPresentToday($salesperson);
+
+    IvrAgent::forceCreate([
+        'id' => (string) Str::uuid(),
+        'vi_agent_name' => 'Test IVR Agent',
+        'vi_agent_number' => '9893586924',
+        'mapped_user_id' => $salesperson->id,
+        'is_active' => true,
+    ]);
+
+    $callType = IvrCallType::create([
+        'id' => (string) Str::uuid(),
+        'code' => 'DEFAULT',
+        'name' => 'Default IVR',
+        'is_active' => true,
+    ]);
+
+    $result = app(IvrImportService::class)->import(
+        $callType,
+        [[
+            'CALL ID' => 'TEST-OG-001',
+            'CLI' => '7744036798',
+            'DTMF' => '5',
+            'OG NO' => '9893586924',
+            'AGENT NAME' => 'Test IVR Agent',
+            'B PARTY STATUS' => 'Connected',
+        ]]
+    );
+
+    $lead = Lead::query()->firstOrFail();
+
+    $this->assertSame(1, $result['created']);
+
+    $this->assertSame(
+        $salesperson->id,
+        $lead->representative_user_id
+    );
+
+    $this->assertDatabaseHas('ivr_call_logs', [
+        'provider_call_id' => 'TEST-OG-001',
+        'agent_number' => '9893586924',
+        'lead_id' => $lead->id,
+    ]);
+
+    $this->assertDatabaseCount('leads', 1);
+    $this->assertDatabaseCount('lead_followups', 1);
+}
+
+
+public function test_missing_agent_number_is_updated_before_assignment(): void
+{
+    $salesperson = $this->createSalesUser(
+        'Test IVR Agent',
+        '9893586924'
+    );
+
+    $this->markPresentToday($salesperson);
+
+    IvrAgent::forceCreate([
+        'id' => (string) Str::uuid(),
+        'vi_agent_name' => 'Test IVR Agent',
+        'vi_agent_number' => '9893586924',
+        'mapped_user_id' => $salesperson->id,
+        'is_active' => true,
+    ]);
+
+    $callType = IvrCallType::create([
+        'id' => (string) Str::uuid(),
+        'code' => 'DEFAULT',
+        'name' => 'Default IVR',
+        'is_active' => true,
+    ]);
+
+    $service = app(IvrImportService::class);
+
+    $record = [
+        'CALL ID' => 'TEST-PENDING-001',
+        'CLI' => '7744036798',
+        'DTMF' => '5',
+        'OG NO' => null,
+        'AGENT NAME' => 'Test IVR Agent',
+        'B PARTY STATUS' => 'Connected',
+    ];
+
+    // First API fetch: agent number missing.
+
+    $result = $service->import(
+        $callType,
+        [$record]
+    );
+
+    $this->assertSame(0, $result['created']);
+
+    $this->assertDatabaseHas('ivr_call_logs', [
+        'provider_call_id' => 'TEST-PENDING-001',
+        'agent_number' => null,
+        'lead_id' => null,
+        'processing_status' => 'pending_agent_number',
+    ]);
+
+    $this->assertDatabaseCount('leads', 0);
+    $this->assertDatabaseCount('lead_followups', 0);
+    $this->assertDatabaseCount('lead_allocation_queue', 0);
+
+    // Second API fetch: number still unavailable.
+
+    $record['OG NO'] = 'N/A';
+
+    $service->import($callType, [$record]);
+
+    $this->assertDatabaseCount('leads', 0);
+    $this->assertDatabaseCount('ivr_call_logs', 1);
+
+    // Third API fetch: correct agent number received.
+
+    $record['OG NO'] = '9893586924';
+
+    $service->import($callType, [$record]);
+
+    $lead = Lead::query()->firstOrFail();
+
+    $this->assertSame(
+        $salesperson->id,
+        $lead->representative_user_id
+    );
+
+    $this->assertDatabaseHas('ivr_call_logs', [
+        'provider_call_id' => 'TEST-PENDING-001',
+        'agent_number' => '9893586924',
+        'lead_id' => $lead->id,
+        'processing_status' => 'lead_created_assigned',
+    ]);
+
+    $this->assertDatabaseCount('leads', 1);
+    $this->assertDatabaseCount('lead_followups', 1);
+
+    // Fourth API fetch: duplicate delivery.
+
+    $service->import($callType, [$record]);
+
+    $this->assertDatabaseCount('ivr_call_logs', 1);
+    $this->assertDatabaseCount('leads', 1);
+    $this->assertDatabaseCount('lead_followups', 1);
+    $this->assertDatabaseCount('lead_allocation_queue', 0);
+}
+
+
+public function test_updated_agent_number_preserves_existing_queue_rules(): void
+{
+    $salesperson = $this->createSalesUser(
+        'Unavailable IVR Agent',
+        '9893586924'
+    );
+
+    IvrAgent::forceCreate([
+        'id' => (string) Str::uuid(),
+        'vi_agent_name' => 'Unavailable IVR Agent',
+        'vi_agent_number' => '9893586924',
+        'mapped_user_id' => $salesperson->id,
+        'is_active' => true,
+    ]);
+
+    $callType = IvrCallType::create([
+        'id' => (string) Str::uuid(),
+        'code' => 'DEFAULT',
+        'name' => 'Default IVR',
+        'is_active' => true,
+    ]);
+
+    $service = app(IvrImportService::class);
+
+    $record = [
+        'CALL ID' => 'TEST-QUEUE-001',
+        'CLI' => '7744036798',
+        'DTMF' => '5',
+        'OG NO' => null,
+        'AGENT NAME' => 'Unavailable IVR Agent',
+        'B PARTY STATUS' => 'Connected',
+    ];
+
+    $service->import($callType, [$record]);
+
+    $this->assertDatabaseCount('leads', 0);
+    $this->assertDatabaseCount('lead_allocation_queue', 0);
+
+    // Agent number received, but agent unavailable.
+
+    $record['OG NO'] = '9893586924';
+
+    $service->import($callType, [$record]);
+
+    $lead = Lead::query()->firstOrFail();
+
+    $this->assertNull(
+        $lead->representative_user_id
+    );
+
+    $this->assertDatabaseHas('ivr_call_logs', [
+        'provider_call_id' => 'TEST-QUEUE-001',
+        'agent_number' => '9893586924',
+        'lead_id' => $lead->id,
+        'processing_status' => 'lead_created_queued',
+    ]);
+
+    $this->assertDatabaseHas('lead_allocation_queue', [
+        'lead_id' => $lead->id,
+        'status' => 'queued',
+    ]);
+
+    $service->import($callType, [$record]);
+
+    $this->assertDatabaseCount('leads', 1);
+    $this->assertDatabaseCount('ivr_call_logs', 1);
+    $this->assertDatabaseCount('lead_allocation_queue', 1);
+}
+
     private function createSalesUser(string $name, string $contactNumber): User
     {
         $userType = UserType::query()->create([
