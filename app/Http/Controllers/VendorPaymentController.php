@@ -468,6 +468,24 @@ elseif (!empty($status)) {
                 ->filter()
                 ->values();
 
+            $rideStatusesByLead = collect();
+
+            if ($pageLeadIds->isNotEmpty()) {
+                $rideStatusesByLead = \App\Models\LeadFollowup::query()
+                    ->whereIn('lead_id', $pageLeadIds->all())
+                    ->whereNotIn(
+                        'status',
+                        \App\Models\LeadFollowup::FOLLOWUP_ONLY_STATUSES
+                    )
+                    ->orderByDesc('created_at')
+                    ->orderByDesc('id')
+                    ->get(['lead_id', 'status'])
+                    ->unique('lead_id')
+                    ->keyBy('lead_id');
+            }
+
+            $rideStatusLabels = \App\Models\LeadFollowup::statusLabels();
+
             // Finally get results for only the leads on the current page.
             // Sort by the latest paid_date from vendor payments (actual payment date)
             $vendorPayments = collect();
@@ -486,7 +504,12 @@ elseif (!empty($status)) {
             
             $paymentsSummary = $this->paymentsSummary($rawBalance, $rawRefundDue);
 
-            $pageLeadIds->each(function ($leadId) use ($groupedByLead, &$vendorPaymentsData) {
+            $pageLeadIds->each(function ($leadId) use (
+            $groupedByLead,
+            &$vendorPaymentsData,
+            $rideStatusesByLead,
+            $rideStatusLabels
+           ) {
                 $vendorPaymentsGroup = $groupedByLead->get($leadId);
                 if (!$vendorPaymentsGroup || $vendorPaymentsGroup->isEmpty()) {
                     return;
@@ -698,6 +721,11 @@ $netVendorCost = $netPaidToVendor;
                 // Add client entry with all vendors
                 $vendorPaymentsData->push([
                     'lead_id' => $leadId,
+                    'ride_status' => (
+                        ($rideStatus = $rideStatusesByLead->get($leadId))
+                            ? ($rideStatusLabels[(int) $rideStatus->status] ?? 'Unknown')
+                            : 'Not Set'
+                    ),
                     'client_name' => $clientName,
                     'service_date' => $serviceDate ? \Carbon\Carbon::parse($serviceDate) : null,
                     'vendors' => $vendorsData,

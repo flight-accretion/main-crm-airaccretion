@@ -129,7 +129,8 @@
                             <th>Balance Amount</th>
                             <th>Paid Amount</th>
                             <th>Date Paid</th>
-                            <th>Status</th>
+                            <th>Payment Status</th>
+                             <th>Ride Status</th>
                             <th class="vp-col-action">Actions</th>
                         </tr>
                     </thead>
@@ -165,7 +166,20 @@
                                     <td data-label="Balance Amount" class="vp-balance {{ (float) $vendor['balance_amount'] > 0 ? 'is-due' : '' }}">₹{{ number_format($vendor['balance_amount'], 2) }}</td>
                                     <td data-label="Paid Amount">₹{{ number_format($vendor['net_paid_amount'] ?? $vendor['paid_amount'], 2) }}</td>
                                     <td data-label="Date Paid">{{ $vendor['paid_date'] }}</td>
-                                    <td data-label="Status"><span class="vp-tag {{ $tone }}">{{ $vendor['status']['status'] }}</span></td>
+                                   
+                                    <td data-label="Payment Status">
+                                        <span class="vp-tag {{ $tone }}">
+                                            {{ $vendor['status']['status'] }}
+                                        </span>
+                                    </td>
+
+                                    @if($vendorIndex === 0)
+                                        <td rowspan="{{ $span }}" data-label="Ride Status">
+                                            <span class="vp-tag">
+                                                {{ $payment['ride_status'] ?? 'Not Set' }}
+                                            </span>
+                                        </td>
+                                    @endif
                                     @if ($vendorIndex === 0)
                                         <td rowspan="{{ $span }}" data-label="Actions" class="vp-actions">
                                             <div>
@@ -191,7 +205,7 @@
                             @endforeach
                         </tbody>
                     @empty
-                        <tbody><tr class="vp-empty-row"><td colspan="10">No vendor payments found.</td></tr></tbody>
+                        <tbody><tr class="vp-empty-row"><td colspan="11">No vendor payments found.</td></tr></tbody>
                     @endforelse
                 </table>
             </div>

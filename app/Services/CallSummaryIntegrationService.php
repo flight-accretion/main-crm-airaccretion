@@ -114,6 +114,14 @@ class CallSummaryIntegrationService
                 FILTER_VALIDATE_BOOLEAN
             );
 
+            $summaryText = $isDnp
+            ? 'Customer did not pick up the call.'
+            : trim((string) ($payload['summary'] ?? ''));
+
+        $summaryFollowupDate = empty($payload['followup_date'])
+            ? $this->extractSummaryDate($summaryText, 'followup')
+            : null;
+
 
         $attributes = [
 
@@ -128,23 +136,11 @@ class CallSummaryIntegrationService
             'normalized_phone' =>
                 $phone,
 
-            'summary' =>
-                $isDnp
-                    ? 'Customer did not pick up the call.'
-                    : trim((string) $payload['summary']),
+            'summary' => $summaryText,
 
-            'followup_date' =>
-                !empty(
-                    $payload[
-                        'followup_date'
-                    ]
-                )
-                    ? Carbon::parse(
-                        $payload[
-                            'followup_date'
-                        ]
-                    )
-                    : null,
+            'followup_date' => !empty($payload['followup_date'])
+                ? Carbon::parse($payload['followup_date'])
+                : $summaryFollowupDate,
 
             'call_start_at' =>
                 $start,
@@ -2627,8 +2623,10 @@ if (
         $followup->customer_not_picked_up =
             (bool) $integration->is_dnp;
 
-        $followup->next_followup_date =
-            $integration->followup_date;
+        if ($integration->followup_date !== null) {
+    $followup->next_followup_date =
+        $integration->followup_date;
+     }
 
         if (!empty($followedBy)) {
 
@@ -2685,6 +2683,91 @@ if (
     }
 
 
+private function syncExplicitSummaryLeadFields(
+    CallSummaryIntegration $integration,
+    Lead $lead
+): void {
+    if ($integration->is_dnp) {
+        return;
+    }
+
+    $summary = (string) $integration->summary;
+
+    $productName = $this->extractSummaryField(
+        $summary,
+        'product'
+    );
+
+    $serviceDate = $this->extractSummaryDate(
+        $summary,
+        'service'
+    );
+
+    if ($productName === null && $serviceDate === null) {
+        return;
+    }
+
+    // Existing approved bookings and completed rides are protected.
+    if (
+        app(LeadStatusTransitionService::class)
+            ->hasApprovedPayment($lead)
+        || $lead->leadFollowups()
+            ->where(
+                'status',
+                LeadFollowup::STATUS_RIDE_COMPLETED
+            )->exists()
+    ) {
+        return;
+    }
+
+    // Product: fill only when none is selected.
+    // Match exactly one existing active product.
+    if (
+        $productName !== null
+        && empty($lead->product_ids_array)
+    ) {
+        $products = \App\Models\Product::query()
+            ->where('status', 1)
+            ->whereRaw(
+                'LOWER(TRIM(product)) = ?',
+                [mb_strtolower(trim($productName))]
+            )
+            ->limit(2)
+            ->get();
+
+        if ($products->count() === 1) {
+            $lead->product_ids = [
+                (string) $products->first()->id,
+            ];
+            $lead->save();
+        }
+    }
+
+    // Service date: update only an existing ride segment
+    // whose departure date is actually missing.
+    if ($serviceDate !== null) {
+        $segments = $lead->rideSegments()
+            ->orderBy('created_at')
+            ->limit(2)
+            ->get();
+
+        if ($segments->count() === 1) {
+            $segment = $segments->first();
+
+            if (
+                $segment->from_date === null
+                && (
+                    $segment->to_date === null
+                    || $serviceDate->lte($segment->to_date)
+                )
+            ) {
+                $segment->from_date = $serviceDate;
+                $segment->save();
+            }
+        }
+    }
+}
+
     private function completeIntegrationWithFollowup(
         CallSummaryIntegration $integration,
         Lead $lead,
@@ -2719,6 +2802,22 @@ if (
             $followup,
             $followedBy
         );
+
+        try {
+    $this->syncExplicitSummaryLeadFields(
+        $integration,
+        $lead
+    );
+} catch (\Throwable $exception) {
+    Log::warning(
+        'Call summary optional field sync failed',
+        [
+            'integration_id' => $integration->id,
+            'lead_id' => $lead->id,
+            'error' => $exception->getMessage(),
+        ]
+    );
+}
 
         Log::info(
             'Call Summary integration completed with follow-up.',
@@ -3008,6 +3107,71 @@ if (
 
         return (int) $recordingId;
     }
+
+
+private function extractSummaryField(
+    string $summary,
+    string $field
+): ?string {
+    $labels = [
+        'followup' => 'next\s+follow[\s-]*up|follow[\s-]*up\s+date',
+        'service' => 'service\s+date|ride\s+date|travel\s+date',
+        'product' => 'product',
+    ];
+
+    if (!isset($labels[$field])) {
+        return null;
+    }
+
+    $pattern = '/^\s*(?:' . $labels[$field]
+        . ')\s*:\s*(.+?)\s*$/im';
+
+    if (!preg_match_all($pattern, $summary, $matches)) {
+        return null;
+    }
+
+    $values = array_values(array_unique(array_filter(
+        array_map('trim', $matches[1]),
+        static fn ($value) => $value !== ''
+    )));
+
+    // Conflicting values are ambiguous: do not guess.
+    return count($values) === 1 ? $values[0] : null;
+}
+
+private function extractSummaryDate(
+    string $summary,
+    string $field
+): ?Carbon {
+    $value = $this->extractSummaryField($summary, $field);
+
+    if ($value === null) {
+        return null;
+    }
+
+    // Require explicit date AND time.
+    // Never infer a missing time as midnight/current time.
+    if (!preg_match(
+        '/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/',
+        $value
+    )) {
+        return null;
+    }
+
+    $value = str_replace('T', ' ', $value);
+
+    $date = Carbon::createFromFormat(
+        '!Y-m-d H:i',
+        $value,
+        'Asia/Kolkata'
+    );
+
+    if (!$date || $date->format('Y-m-d H:i') !== $value) {
+        return null;
+    }
+
+    return $date;
+}
 
     private function normalizePhone(
         ?string $phone

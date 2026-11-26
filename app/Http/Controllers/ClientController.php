@@ -1097,6 +1097,19 @@ if ($isSuperAdmin) {
 
     public function store(Request $request)
     {
+
+        // Optional services: ignore empty select placeholders.
+        $serviceIds = $request->input('service_ids', []);
+
+        if (is_array($serviceIds)) {
+            $request->merge([
+                'service_ids' => array_values(array_filter(
+                    $serviceIds,
+                    static fn ($id) => $id !== null
+                        && (!is_string($id) || trim($id) !== '')
+                )),
+            ]);
+        }
         // Determine if we're using an existing client or creating a new one
         $usingExistingClient = $request->client_id && $request->client_id !== 'new';
         // Determine if product/service indicates "Call Not Connected" and make travel fields optional in that case
@@ -6165,23 +6178,40 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
 
     public function updateLead(Request $request, Lead $lead)
     {
-            $this->abortUnlessCanAccessLead($lead);
+      $this->abortUnlessCanAccessLead($lead);
 
-            
-$actor = $request->user();
-$actor->loadMissing('userType');
 
-$isSales = in_array(
-    $actor->userType?->user_type,
-    \App\Models\UserType::SALES_ROLES,
-    true
-);
+        // Service selection is optional.
+        // Remove only empty dropdown placeholder values.
+        // Preserve invalid non-empty values for normal validation.
+        $serviceIds = $request->input('service_ids', []);
 
-$hasApprovedPayment = $isSales
-    && app(\App\Services\LeadStatusTransitionService::class)
-        ->hasApprovedPayment($lead);
+        if (is_array($serviceIds)) {
+            $serviceIds = array_values(array_filter(
+                $serviceIds,
+                static fn ($id) => $id !== null
+                    && (!is_string($id) || trim($id) !== '')
+            ));
 
-if ($hasApprovedPayment) {
+            $request->merge([
+                'service_ids' => $serviceIds,
+            ]);
+        }
+
+    $actor = $request->user();
+    $actor->loadMissing('userType');
+
+    $isSales = in_array(
+        $actor->userType?->user_type,
+        \App\Models\UserType::SALES_ROLES,
+        true
+    );
+
+    $hasApprovedPayment = $isSales
+        && app(\App\Services\LeadStatusTransitionService::class)
+            ->hasApprovedPayment($lead);
+
+    if ($hasApprovedPayment) {
     // Compare ID sets, ignoring only selection order.
     $normalizeIds = static function ($ids): array {
         if (is_string($ids)) {

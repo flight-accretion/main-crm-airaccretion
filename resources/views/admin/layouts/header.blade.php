@@ -581,8 +581,17 @@
 
                             <button id="dropdown-profile" type="button"
                                 class="hs-dropdown-toggle ti-dropdown-toggle !gap-2 !p-0 flex-shrink-0 sm:me-2 me-0 !rounded-full !shadow-none text-xs align-middle !border-0 !shadow-transparent ">
-                                <img class="inline-block rounded-full " src="/assets/admin/images/faces/9.jpg"
-                                    width="32" height="32" alt="Image Description">
+                                
+                                <img
+                                    class="inline-block rounded-full object-cover"
+                                    src="{{ $user->profile_image_path
+                                        ? \Illuminate\Support\Facades\Storage::disk('public')->url($user->profile_image_path)
+                                        : asset('assets/admin/images/faces/9.jpg') }}"
+                                    width="32"
+                                    height="32"
+                                    style="width:32px;height:32px;"
+                                    alt="My profile"
+                                />
                             </button>
                             <div class="md:block hidden dropdown-profile">
                                 <p class="font-semibold mb-0 leading-none text-[#536485] text-[0.813rem] ">
@@ -594,35 +603,35 @@
                             <div class="hs-dropdown-menu ti-dropdown-menu !-mt-3 border-0 w-[11rem] !p-0 border-defaultborder hidden main-header-dropdown  pt-0 overflow-hidden header-profile-dropdown dropdown-menu-end"
                                 aria-labelledby="dropdown-profile">
 
-                                <ul class="text-defaulttextcolor font-medium dark:text-[#8c9097] dark:text-white/50">
-                                    <li>
-                                        <a class="w-full ti-dropdown-item !text-[0.8125rem] !gap-x-0  !p-[0.65rem] !inline-flex"
-                                            href="javascript:void(0)">
-                                            <i class="ti ti-user-circle text-[1.125rem] me-2 opacity-[0.7]"></i>Profile
-                                        </a>
-                                    </li>
-                                    <li>
-                                        <a class="w-full ti-dropdown-item !text-[0.8125rem] !gap-x-0 !p-[0.65rem] !inline-flex"
-                                            href="{{ route('password.change') }}">
-                                            <i class="ti ti-lock text-[1.125rem] me-2 opacity-[0.7]"></i>Change
-                                            Password
-                                        </a>
-                                    </li>
-                                    <li><a class="w-full ti-dropdown-item !text-[0.8125rem] !gap-x-0 !p-[0.65rem] !inline-flex"
-                                            href="javascript:void(0)"><i
-                                                class="ti ti-adjustments-horizontal text-[1.125rem] me-2 opacity-[0.7]"></i>Settings</a>
-                                    </li>
-                                    <li>
-                                        <form method="POST" action="{{ route('logout') }}">
-                                            @csrf
-                                            <button type="submit"
-                                                class="w-full ti-dropdown-item !text-[0.8125rem] !p-[0.65rem] !gap-x-0 !inline-flex"
-                                                style="border: none; background: none; cursor: pointer; text-align: left; width: 100%;">
-                                                <i class="ti ti-logout text-[1.125rem] me-2 opacity-[0.7]"></i>Log Out
-                                            </button>
-                                        </form>
-                                    </li>
-                                </ul>
+                                
+<ul class="text-defaulttextcolor font-medium dark:text-[#8c9097] dark:text-white/50">
+
+    <li>
+        <a
+            class="w-full ti-dropdown-item !text-[0.8125rem] !gap-x-0 !p-[0.65rem] !inline-flex"
+            href="{{ route('account.profile') }}"
+        >
+            <i class="ti ti-user-circle text-[1.125rem] me-2 opacity-[0.7]"></i>
+            Profile
+        </a>
+    </li>
+
+    <li>
+        <form method="POST" action="{{ route('logout') }}">
+            @csrf
+
+            <button
+                type="submit"
+                class="w-full ti-dropdown-item !text-[0.8125rem] !p-[0.65rem] !gap-x-0 !inline-flex"
+                style="border:none;background:none;cursor:pointer;text-align:left;width:100%;"
+            >
+                <i class="ti ti-logout text-[1.125rem] me-2 opacity-[0.7]"></i>
+                Log Out
+            </button>
+        </form>
+    </li>
+
+</ul>
                             </div>
                         </div>
                        

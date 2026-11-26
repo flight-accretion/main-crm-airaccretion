@@ -62,15 +62,47 @@ class WhatsAppTemplateService
             );
         }
 
-        $json = $response->json();
+        
+$json = $response->json();
 
-        return [
-            'success' => true,
-            'provider_message_id' => data_get($json, 'message_id')
-                ?? data_get($json, 'data.message_id')
-                ?? data_get($json, 'id'),
-            'response' => $json,
-        ];
+if (!is_array($json)) {
+    Log::warning('WhatsApp template API returned invalid JSON', [
+        'sender' => 'operations',
+        'template' => $templateName,
+        'recipient' => $sendTo,
+        'http_status' => $response->status(),
+    ]);
+
+    throw new RuntimeException(
+        'WhatsApp template API returned invalid JSON.'
+    );
+}
+
+// Preserve existing successful response formats that do not
+// explicitly include a "success" field.
+if (
+    array_key_exists('success', $json)
+    && in_array($json['success'], [false, 0, 'false'], true)
+) {
+    Log::warning('WhatsApp template API rejected request', [
+        'sender' => 'operations',
+        'template' => $templateName,
+        'recipient' => $sendTo,
+        'http_status' => $response->status(),
+    ]);
+
+    throw new RuntimeException(
+        'WhatsApp template API rejected the message.'
+    );
+}
+
+return [
+    'success' => true,
+    'provider_message_id' => data_get($json, 'message_id')
+        ?? data_get($json, 'data.message_id')
+        ?? data_get($json, 'id'),
+    'response' => $json,
+];
     }
 
     private function normalizeNumber(string $number): string

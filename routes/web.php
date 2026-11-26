@@ -85,9 +85,42 @@ use App\Http\Controllers\Hr\OperationsManualKpiController;
 //     return view('welcome');
 // });
 
+// Route::get('/', function () {
+//     return view('admin.auth.login');
+// })->name('login');
+
+
 Route::get('/', function () {
+    if (auth()->check()) {
+        $role = auth()->user()->userType?->user_type;
+
+        if ($role === \App\Models\UserType::OWNER) {
+            return redirect()->route('admin.owner.dashboard');
+        }
+
+        if ($role === \App\Models\UserType::HR) {
+            return redirect('/admin/hr');
+        }
+
+        if (in_array($role, \App\Models\UserType::SALES_ROLES, true)) {
+            return redirect('/sales-dashboard');
+        }
+
+        if (in_array($role, \App\Models\UserType::OPERATIONS_ROLES, true)
+            || in_array($role, \App\Models\UserType::ADMIN_ROLES, true)) {
+            return redirect('/admin/rides/upcoming-ride');
+        }
+
+        if (in_array($role, \App\Models\UserType::ACCOUNTS_ROLES, true)) {
+            return redirect('/admin/rides/ride-status');
+        }
+
+        return redirect('/admin/rides/upcoming-ride');
+    }
+
     return view('admin.auth.login');
 })->name('login');
+
 
 /*
 |--------------------------------------------------------------------------
@@ -148,6 +181,18 @@ Route::middleware([
 ])->group(function () {
 
     Route::post('/logout', [UserController::class, 'logout'])->name('logout');
+
+
+    // Shared profile for ALL authenticated CRM roles.
+    Route::get(
+        '/my-profile',
+        [\App\Http\Controllers\AccountProfileController::class, 'show']
+    )->name('account.profile');
+
+    Route::put(
+        '/my-profile',
+        [\App\Http\Controllers\AccountProfileController::class, 'update']
+    )->name('account.profile.update');
 
     /*
     |--------------------------------------------------------------------------

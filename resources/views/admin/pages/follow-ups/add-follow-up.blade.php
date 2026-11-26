@@ -922,13 +922,51 @@
         <div class="lw-section-body lw-history lw-history-scroll" id="lead-history-list">
             <div class="lw-history-timeline">
                 @forelse($followups as $followup)
-                    <article class="lw-history-item {{ $loop->iteration > 3 ? 'lw-history-item--extra' : '' }}">
-                        <strong>{{ trim(strip_tags((string) $followup->followup_note)) ?: 'Follow-up recorded' }}</strong>
-                        @if($followup->customer_not_picked_up)
-                            <span class="lw-pill lw-pill--amber">No Answer</span>
+                    
+                <article class="lw-history-item {{ $loop->iteration > 3 ? 'lw-history-item--extra' : '' }}">
+                    <strong>
+                        {{ trim(strip_tags((string) $followup->followup_note)) ?: 'Follow-up recorded' }}
+                    </strong>
+
+                    @if(in_array((int) $followup->status, [
+                        \App\Models\LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+                        \App\Models\LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+                    ], true))
+                        <span class="lw-pill">
+                            {{ $followup->statusLabel() }}
+                        </span>
+                    @endif
+                     {{-- Existing payment approval/rejection records --}}
+                        @foreach($followup->paymentAuditTrail ?? collect() as $audit)
+                            <div class="lw-history-meta">
+                                <span>Payment Review:</span>
+                                <strong>{{ $audit->statusLabel() }}</strong>
+                            </div>
+                        @endforeach
+
+                    @if($followup->customer_not_picked_up)
+                        <span class="lw-pill lw-pill--amber">No Answer</span>
+                    @endif
+
+                    <div class="lw-history-meta">
+                        <span>
+                            Recorded:
+                            {{ optional($followup->created_at)->format('d M Y, H:i') ?? 'Not Set' }}
+                        </span>
+                        <span>
+                            · {{ optional($followup->followedBy)->name ?? 'System' }}
+                        </span>
+                    </div>
+
+                    <div class="lw-history-meta">
+                        Next Follow-up:
+                        @if($followup->next_followup_date)
+                            {{ \Illuminate\Support\Carbon::parse($followup->next_followup_date)->format('d M Y, h:i A') }}
+                        @else
+                            Not Set
                         @endif
-                        <span class="lw-history-meta">{{ optional($followup->followedBy)->name ?? 'System' }} · {{ optional($followup->created_at)->format('d M Y, H:i') }}</span>
-                    </article>
+                    </div>
+                </article>
                 @empty
                     <p class="text-sm text-gray-500 mb-0">No follow-up history found.</p>
                 @endforelse

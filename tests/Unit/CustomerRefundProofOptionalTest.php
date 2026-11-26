@@ -29,6 +29,7 @@ class CustomerRefundProofOptionalTest extends TestCase
         DB::reconnect('sqlite');
 
         $this->createSchema();
+        $this->withoutExceptionHandling();
     }
 
     public function test_refund_page_accounts_user_can_save_customer_refund_without_proof(): void
@@ -119,13 +120,21 @@ class CustomerRefundProofOptionalTest extends TestCase
     }
 
     private function createCancelledFollowup(): LeadFollowup
-    {
-        return LeadFollowup::create([
-            'id' => (string) Str::uuid(),
-            'lead_id' => (string) Str::uuid(),
-            'status' => 2,
-        ]);
-    }
+{
+    $leadId = (string) Str::uuid();
+
+    DB::table('leads')->insert([
+        'id' => $leadId,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    return LeadFollowup::create([
+        'id' => (string) Str::uuid(),
+        'lead_id' => $leadId,
+        'status' => LeadFollowup::STATUS_CANCELLED,
+    ]);
+}
 
     private function createSchema(): void
     {
@@ -145,6 +154,11 @@ class CustomerRefundProofOptionalTest extends TestCase
             $table->integer('status')->default(1);
             $table->timestamps();
         });
+
+        Schema::create('leads', function (Blueprint $table) {
+        $table->uuid('id')->primary();
+        $table->timestamps();
+       });
 
         Schema::create('lead_followups', function (Blueprint $table) {
             $table->uuid('id')->primary();

@@ -557,12 +557,33 @@ $safeLegacy = $oldRefund
                     $transactionId
                 );
 
-                if ($response->getStatusCode() >= 400) {
-                    \Log::warning('Customer refund notification sender returned an error', [
-                        'ride_id' => $rideId,
-                        'status' => $response->getStatusCode(),
-                    ]);
-                }
+
+$payload = $response->getData(true);
+
+$failed = $response->getStatusCode() >= 300
+    || ($payload['success'] ?? false) !== true;
+
+if ($failed) {
+    \Log::warning(
+        'Customer refund notification was not fully accepted',
+        [
+            'ride_id' => $rideId,
+            'transaction_id' => $transactionId,
+            'http_status' => $response->getStatusCode(),
+            'channels' => $payload['channels'] ?? [],
+            'errors' => $payload['errors'] ?? [],
+        ]
+    );
+} else {
+    \Log::info(
+        'Customer refund notification requests accepted',
+        [
+            'ride_id' => $rideId,
+            'transaction_id' => $transactionId,
+            'channels' => $payload['channels'] ?? [],
+        ]
+    );
+}
             } catch (\Throwable $exception) {
                 \Log::warning('Customer refund notification failed (refund payment remains saved)', [
                     'ride_id' => $rideId,

@@ -6079,11 +6079,22 @@ private function sendVendorRefundNotifications(string $vendorRefundId): void
                 $proofFileUrl,
                 $proofFilename
             );
-            Log::info('Vendor refund WhatsApp response', [
-                'vendor_refund_id' => $vendorRefund->id,
-                'to' => $vendorPhone,
-                'success' => $waResult['success'] ?? null,
-            ]);
+          
+            if (!is_array($waResult) || ($waResult['success'] ?? false) !== true) {
+                Log::error('Vendor refund WhatsApp rejected', [
+                    'vendor_refund_id' => $vendorRefund->id,
+                    'to' => $vendorPhone,
+                    'provider_error' => is_array($waResult)
+                        ? ($waResult['message'] ?? $waResult['error'] ?? 'Unknown provider rejection')
+                        : 'Unexpected provider response',
+                ]);
+            } else {
+                Log::info('Vendor refund WhatsApp accepted by provider', [
+                    'vendor_refund_id' => $vendorRefund->id,
+                    'to' => $vendorPhone,
+                    'provider_message_id' => $waResult['provider_message_id'] ?? null,
+                ]);
+            }
         } catch (\Throwable $e) {
             Log::error('Vendor refund WhatsApp exception', [
                 'vendor_refund_id' => $vendorRefund->id,
@@ -6141,11 +6152,22 @@ private function sendVendorRefundNotifications(string $vendorRefundId): void
                     $proofFileUrl,
                     $proofFilename
                 );
-                Log::info('Vendor refund NM WhatsApp response', [
+                
+            if (!is_array($nmWaResult) || ($nmWaResult['success'] ?? false) !== true) {
+                Log::error('Vendor refund NM WhatsApp rejected', [
                     'vendor_refund_id' => $vendorRefund->id,
                     'nm_id' => $nm->id,
-                    'success' => $nmWaResult['success'] ?? null,
+                    'provider_error' => is_array($nmWaResult)
+                        ? ($nmWaResult['message'] ?? $nmWaResult['error'] ?? 'Unknown provider rejection')
+                        : 'Unexpected provider response',
                 ]);
+            } else {
+                Log::info('Vendor refund NM WhatsApp accepted by provider', [
+                    'vendor_refund_id' => $vendorRefund->id,
+                    'nm_id' => $nm->id,
+                    'provider_message_id' => $nmWaResult['provider_message_id'] ?? null,
+                ]);
+            }
             } catch (\Throwable $e) {
                 Log::error('Vendor refund NM WhatsApp exception', [
                     'vendor_refund_id' => $vendorRefund->id,

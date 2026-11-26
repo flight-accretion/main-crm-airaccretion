@@ -67,6 +67,49 @@ class ReportController extends Controller
         return array_values(array_unique(array_filter($this->normalizeIds($ids))));
     }
 
+
+private function profitLossAllowedRepresentativeIds(): ?array
+{
+    $role = auth()->user()?->authorizationRole();
+
+    if (in_array($role, UserType::ACCOUNTS_ROLES, true)) {
+        return null; // Company-wide P&L access
+    }
+
+    return $this->allowedRepresentativeIds();
+}
+
+private function applyProfitLossRepresentativeScope(
+    Builder $query
+): Builder {
+    $ids = $this->profitLossAllowedRepresentativeIds();
+
+    if ($ids === null) {
+        return $query;
+    }
+
+    if (empty($ids)) {
+        return $query->whereRaw('1 = 0');
+    }
+
+    return $query->whereHas(
+        'enquiry',
+        fn ($leadQuery) => $leadQuery
+            ->whereIn('representative_user_id', $ids)
+    );
+}
+
+private function assertProfitLossRepresentativeAllowed(
+    $representativeId
+): void {
+    $ids = $this->profitLossAllowedRepresentativeIds();
+
+    if ($ids !== null &&
+        !in_array((string) $representativeId, $ids, true)) {
+        abort(403, 'You are not allowed to access this report data.');
+    }
+}
+
     private function abortIfRepresentativeOutsideScope($representativeId): void
     {
         $allowedRepresentativeIds = $this->allowedRepresentativeIds();
@@ -1369,9 +1412,9 @@ class ReportController extends Controller
         $this->abortIfSalesRoleForSensitiveExport();
 
         try {
-            if ($response = $this->abortLargeUnfilteredExport($request)) {
-                return $response;
-            }
+            // if ($response = $this->abortLargeUnfilteredExport($request)) {
+            //     return $response;
+            // }
 
             $filters = [
                 'client_id' => $request->get('client_id'),
@@ -1510,7 +1553,7 @@ class ReportController extends Controller
         }
 
         $currentUser = auth()->user();
-        $representatives = getRepresentativeIds($currentUser);
+        $representatives = $this->profitLossAllowedRepresentativeIds();
 
         // Status array
         $statusArray = [
@@ -1543,7 +1586,7 @@ class ReportController extends Controller
         LeadFollowup::FINANCIAL_REPORT_STATUSES
       );
 
-        $query = $this->applyRepresentativeScope($query);
+        $query = $this->applyProfitLossRepresentativeScope($query);
 
         // Apply filters
      if (
@@ -1590,7 +1633,7 @@ class ReportController extends Controller
         ->leadIdsForPeriod(
             $fromDate,
             $toDate,
-            $this->allowedRepresentativeIds()
+            $this->profitLossAllowedRepresentativeIds()
         );
 
     $query->whereIn(
@@ -1601,7 +1644,7 @@ class ReportController extends Controller
 
         if ($request->filled('manager_user_id')) {
             $managerUserId = $request->manager_user_id;
-            $this->abortIfRepresentativeOutsideScope($managerUserId);
+            $this->assertProfitLossRepresentativeAllowed($managerUserId);
             // Get all sales executives assigned to this manager
             $assignedExecutives = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($managerUserId);
             $assignedExecutiveIds = $assignedExecutives->pluck('id')->toArray();
@@ -1659,7 +1702,7 @@ class ReportController extends Controller
 
         if ($request->filled('representative_user_id')) {
             $representativeUserId = $request->representative_user_id;
-            $this->abortIfRepresentativeOutsideScope($representativeUserId);
+            $this->assertProfitLossRepresentativeAllowed($representativeUserId);
             $query->whereHas('enquiry', function ($q) use ($representativeUserId) {
                 $q->where('representative_user_id', $representativeUserId);
             });
@@ -1832,7 +1875,19 @@ class ReportController extends Controller
         $products = Product::select('id', 'product')->get();
 
         // Get staff based on logged-in user hierarchy
-        $staff = $this->getUsersInHierarchy();
+        $staff = in_array(
+    $currentUser->authorizationRole(),
+    UserType::ACCOUNTS_ROLES,
+    true
+)
+    ? User::query()
+        ->where('status', 1)
+        ->whereHas('userType', fn ($q) =>
+            $q->whereIn('user_type', UserType::SALES_ROLES)
+        )
+        ->orderBy('name')
+        ->get()
+    : $this->getUsersInHierarchy();
         if (!$staff) {
             $authUser = auth()->user();
             $staff = $authUser ? collect([$authUser]) : collect();
@@ -2131,12 +2186,13 @@ class ReportController extends Controller
     /**
      * Export Profit/Loss Report to Excel/CSV
      */
-    public function exportProfitLossReport(Request $request)
-    {
-        $this->abortIfSalesRoleForSensitiveReport();
-        $this->abortIfSalesRoleForSensitiveExport();
 
-        $request->validate([
+public function exportProfitLossReport(Request $request)
+{
+    $this->abortIfSalesRoleForSensitiveReport();
+    $this->abortIfSalesRoleForSensitiveExport();
+
+    $request->validate([
         'from_payment_date' => [
             'nullable',
             'date_format:Y-m-d',
@@ -2146,34 +2202,55 @@ class ReportController extends Controller
             'date_format:Y-m-d',
             'after_or_equal:from_payment_date',
         ],
-     ]);
+    ]);
 
-        try {
-            if ($response = $this->abortLargeUnfilteredExport($request)) {
-                return $response;
-            }
-
-            $format = $request->get('format', 'xlsx');
-            $filters = $request->except('format');
-
-            if (!empty($filters['representative_user_id'])) {
-                $this->abortIfRepresentativeOutsideScope($filters['representative_user_id']);
-            }
-
-            if (!empty($filters['manager_user_id'])) {
-                $this->abortIfRepresentativeOutsideScope($filters['manager_user_id']);
-            }
-
-            $filters['_allowed_representative_ids'] = $this->allowedRepresentativeIds();
-
-            $fileName = 'profit_loss_report_' . date('Y-m-d_His') . '.' . $format;
-
-            return Excel::download(new \App\Exports\ProfitLossReportExport($filters), $fileName);
-        } catch (\Exception $e) {
-            Log::error('Error exporting profit/loss report: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Error exporting profit/loss report: ' . $e->getMessage());
+    try {
+        if ($response = $this->abortLargeUnfilteredExport($request)) {
+            return $response;
         }
+
+        $format = $request->get('format', 'xlsx');
+        $filters = $request->except('format');
+
+        if (!empty($filters['representative_user_id'])) {
+            $this->assertProfitLossRepresentativeAllowed(
+                $filters['representative_user_id']
+            );
+        }
+
+        if (!empty($filters['manager_user_id'])) {
+            $this->assertProfitLossRepresentativeAllowed(
+                $filters['manager_user_id']
+            );
+        }
+
+        $filters['_allowed_representative_ids'] =
+            $this->profitLossAllowedRepresentativeIds();
+
+        $fileName = 'profit_loss_report_'
+            . date('Y-m-d_His')
+            . '.'
+            . $format;
+
+        return Excel::download(
+            new \App\Exports\ProfitLossReportExport($filters),
+            $fileName
+        );
+
+    } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+        throw $e;
+
+    } catch (\Exception $e) {
+        Log::error(
+            'Error exporting profit/loss report: ' . $e->getMessage()
+        );
+
+        return redirect()->back()->with(
+            'error',
+            'Error exporting profit/loss report. Please try again.'
+        );
     }
+}
 
     private function resolveTargetPeriod(Request $request): array
     {

@@ -604,41 +604,68 @@ private function leadSources(Carbon $month): array
     /* Sales pipeline funnel                                               */
     /* ------------------------------------------------------------------ */
 
-    private function funnel(Carbon $month): array
-    {
-        $start = $month->copy()->startOfMonth();
-        $nextMonth = $month->copy()->addMonth();
+  
+private function funnel(Carbon $month): array
+{
+    $start = $month->copy()->startOfMonth();
+    $nextMonth = $month->copy()->addMonth();
 
-        $monthlyLeads = Lead::query()
-            ->select('id')
-            ->where('created_at', '>=', $start)
-            ->where('created_at', '<', $nextMonth);
-        $new = (clone $monthlyLeads)->count();
+    $monthlyLeads = Lead::query()
+        ->select('id')
+        ->where('created_at', '>=', $start)
+        ->where('created_at', '<', $nextMonth);
 
-        $latestStatuses = DB::table('lead_followups')
-            ->whereIn('lead_id', $monthlyLeads)
-            ->whereRaw(
-                'id = (select latest.id from lead_followups as latest where latest.lead_id = lead_followups.lead_id order by latest.created_at desc, latest.id desc limit 1)'
-            )
-            ->selectRaw('status, COUNT(*) as total')
-            ->groupBy('status')
-            ->pluck('total', 'status');
-        $active = collect([
-            LeadFollowup::STATUS_INITIATED,
-            LeadFollowup::STATUS_ACTIVE,
-            LeadFollowup::STATUS_PENDING,
-            LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-        ])->sum(fn ($status) => (int) $latestStatuses->get($status, 0));
-        $confirmed = (int) $latestStatuses->get(LeadFollowup::STATUS_CONFIRMED, 0);
-        $paid = (int) $latestStatuses->get(LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, 0);
+    $new = (clone $monthlyLeads)->count();
 
-        return [
-            'new' => $new,
-            'active' => $active,
-            'confirmed' => $confirmed,
-            'paid' => $paid,
-        ];
-    }
+    // Statuses 10 and 11 are workflow-only.
+    // They must not overwrite the underlying business status.
+    $latestStatuses = DB::table('lead_followups')
+        ->whereIn('lead_id', $monthlyLeads)
+        ->whereNotIn('status', LeadFollowup::FOLLOWUP_ONLY_STATUSES)
+        ->whereRaw(
+            'id = (
+                select latest.id
+                from lead_followups as latest
+                where latest.lead_id = lead_followups.lead_id
+                  and latest.status not in (10, 11)
+                order by latest.created_at desc, latest.id desc
+                limit 1
+            )'
+        )
+        ->selectRaw('status, COUNT(*) as total')
+        ->groupBy('status')
+        ->pluck('total', 'status');
+
+    $active = collect([
+        LeadFollowup::STATUS_ACTIVE,
+        LeadFollowup::STATUS_PENDING,
+    ])->sum(fn ($status) => (int) $latestStatuses->get($status, 0));
+
+    $partial = (int) $latestStatuses->get(
+        LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED, 0
+    );
+
+    $full = (int) $latestStatuses->get(
+        LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, 0
+    );
+
+    $completed = (int) $latestStatuses->get(
+        LeadFollowup::STATUS_RIDE_COMPLETED, 0
+    );
+
+    $cancelled = (int) $latestStatuses->get(
+        LeadFollowup::STATUS_CANCELLED, 0
+    );
+
+    return [
+        'new' => $new,
+        'active' => $active,
+        'booked' => $partial + $full + $completed,
+        'partial' => $partial,
+        'full' => $full,
+        'cancelled' => $cancelled,
+    ];
+}
 
     /* ------------------------------------------------------------------ */
     /* Manager target attainment                                           */

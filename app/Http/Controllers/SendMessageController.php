@@ -279,8 +279,31 @@ class SendMessageController extends Controller
             return ['success' => false, 'error' => $err];
         }
 
-        $result = json_decode($response, true);
-        $statusMsg = ($result['success'] ?? false) ? '✓ SUCCESS' : '✗ FAILED';
+        
+$result = json_decode($response, true);
+
+if (!is_array($result)) {
+    $result = [
+        'success' => false,
+        'error' => 'WhatsApp provider returned invalid JSON.',
+    ];
+}
+
+if ($httpCode < 200 || $httpCode >= 300) {
+    $result['success'] = false;
+    $result['error'] = 'WhatsApp provider HTTP ' . $httpCode;
+}
+
+if (
+    array_key_exists('success', $result)
+    && in_array($result['success'], [false, 0, 'false'], true)
+) {
+    $result['success'] = false;
+}
+
+$statusMsg = ($result['success'] ?? false)
+    ? '✓ SUCCESS'
+    : '✗ FAILED';
         $details   = $result['metaResponse']['messages'][0]['message_status'] ?? ($result['error'] ?? 'unknown');
         $msgId     = $result['metaResponse']['messages'][0]['id'] ?? 'N/A';
 

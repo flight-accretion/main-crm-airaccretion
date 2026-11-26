@@ -264,9 +264,11 @@ class OwnerDashboardTest extends TestCase
         $funnel = $response->viewData('funnel');
 
         $this->assertSame(4, $funnel['new']);
-        $this->assertSame(1, $funnel['active']);
-        $this->assertSame(1, $funnel['confirmed']);
-        $this->assertSame(1, $funnel['paid']);
+        $this->assertSame(0, $funnel['active']);
+        $this->assertSame(3, $funnel['booked']);
+        $this->assertSame(1, $funnel['partial']);
+        $this->assertSame(1, $funnel['full']);
+        $this->assertSame(1, $funnel['cancelled']);
     }
 
     public function test_operations_rides_exclude_cancelled_leads(): void

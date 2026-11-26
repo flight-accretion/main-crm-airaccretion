@@ -464,6 +464,15 @@ if (!$existingRefund) {
                 \App\Services\Operations\RefundSummaryService::class
             )->summary();
 
+        $refundSummary['customer_pending_scope'] = 'global';
+
+        if ($requestedStatus === 'pending') {
+            // Match the same deduplicated, filtered customer refund
+            // rows that are rendered in the table.
+            $refundSummary['customer_pending'] = count($refundsData);
+            $refundSummary['customer_pending_scope'] = 'filtered';
+        }
+
             // Keep the customer pending card consistent with
             // the customer refund list's current filters.
             // $refundSummary['customer_pending'] = $customerPendingCount;

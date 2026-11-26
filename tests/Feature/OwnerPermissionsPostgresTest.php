@@ -95,39 +95,88 @@ class OwnerPermissionsPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame(UserType::OWNER, $owner->fresh()->userType->user_type);
     }
 
-    public function test_owner_can_manage_ordinary_roles_with_privileged_staff_boundaries_intact(): void
-    {
-        $owner = $this->staff('owner');
-        $admin = $this->staff('super-admin');
-        $this->actingAs($owner);
+    
+public function test_owner_can_manage_super_admin_equivalent_staff_access(): void
+{
+    $owner = $this->staff('owner');
+    $admin = $this->staff('super-admin');
 
-        $roleName = 'QA Staff '.Str::random(8);
-        $this->get(route('admin.user-types.create'))->assertOk();
-        $this->post(route('admin.user-types.store'), ['user_type' => $roleName, 'status' => 1])
-            ->assertSessionHasNoErrors()->assertRedirect(route('admin.user-types.create'));
-        $role = UserType::where('user_type', $roleName)->sole();
-        $this->putJson(route('admin.user-types.update', $role), [
-            'user_type' => $roleName, 'status' => 1, 'description' => 'Updated in isolated QA',
-        ])->assertOk();
-        $this->assertSame('Updated in isolated QA', $role->fresh()->description);
+    $this->actingAs($owner);
 
-        $this->getJson(route('admin.users.edit', $admin))->assertForbidden();
-        $this->patchJson(route('admin.users.toggle-status', $admin))->assertForbidden();
-        $this->deleteJson(route('admin.users.destroy', $admin))->assertForbidden();
+    // Owner can manage normal role definitions.
+    $roleName = 'QA Staff ' . Str::random(8);
+
+    $this->get(route('admin.user-types.create'))
+        ->assertOk();
+
+    $this->post(route('admin.user-types.store'), [
+        'user_type' => $roleName,
+        'status' => 1,
+    ])
+        ->assertSessionHasNoErrors()
+        ->assertRedirect(route('admin.user-types.create'));
+
+    $role = UserType::where('user_type', $roleName)->sole();
+
+    $this->putJson(route('admin.user-types.update', $role), [
+        'user_type' => $roleName,
+        'status' => 1,
+        'description' => 'Updated in isolated QA',
+    ])->assertOk();
+
+    $this->assertSame(
+        'Updated in isolated QA',
+        $role->fresh()->description
+    );
+
+    // Owner receives equivalent staff view/edit access.
+    $this->get(route('admin.users.edit', $admin))
+        ->assertOk()
+        ->assertSee('Edit Staff');
+
+    $this->getJson(route('admin.users.getUserforEdit', [
+        'user_id' => $admin->id,
+    ]))
+        ->assertOk()
+        ->assertJsonPath('id', $admin->id);
+
+    // Owner can access the existing role definition.
+    $this->getJson(route(
+        'admin.user-types.edit',
+        $admin->user_type_id
+    ))->assertOk();
+
+    // Do not mutate/deactivate the shared Super Admin fixture.
+    // Those actions require isolated regression fixtures.
+
+    // Other roles must not inherit elevated permissions.
+    foreach (
+        ['sales-executive', 'operations', 'accounts'] as $login
+    ) {
+        $this->actingAs($this->staff($login))
+            ->getJson(route('admin.users.create'))
+            ->assertForbidden();
+
         $this->postJson(route('admin.user-types.store'), [
-            'user_type' => UserType::SUPER_ADMIN, 'status' => 1,
+            'user_type' => $roleName,
+            'status' => 1,
         ])->assertForbidden();
-        $this->getJson(route('admin.user-types.edit', $admin->user_type_id))->assertForbidden();
-        $this->postJson(route('admin.user-types.toggle-status', $admin->user_type_id))->assertForbidden();
-
-        foreach (['sales-executive', 'operations', 'accounts'] as $login) {
-            $this->actingAs($this->staff($login))->getJson(route('admin.users.create'))->assertForbidden();
-            $this->postJson(route('admin.user-types.store'), ['user_type' => $roleName, 'status' => 1])->assertForbidden();
-        }
-        $this->actingAs($this->staff('hr'))->get(route('admin.users.create'))->assertOk();
-        $this->patchJson(route('admin.users.toggle-status', $owner))->assertForbidden();
-        $this->getJson(route('admin.user-types.create'))->assertForbidden();
     }
+
+    // HR's existing staff creation permission remains.
+    $this->actingAs($this->staff('hr'))
+        ->get(route('admin.users.create'))
+        ->assertOk();
+
+    // HR cannot change the Owner account.
+    $this->patchJson(route(
+        'admin.users.toggle-status',
+        $owner
+    ))->assertForbidden();
+
+    $this->getJson(route('admin.user-types.create'))
+        ->assertForbidden();
+}
 
     public function test_owner_keeps_dashboard_and_company_navigation(): void
     {

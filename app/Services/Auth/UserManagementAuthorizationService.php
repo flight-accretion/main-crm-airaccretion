@@ -16,7 +16,7 @@ class UserManagementAuthorizationService
 
         $excludedRoles = match ($actorRole) {
             UserType::SUPER_ADMIN => [UserType::OWNER],
-            UserType::OWNER => [UserType::SUPER_ADMIN],
+            UserType::OWNER => [UserType::OWNER],
             UserType::ADMIN, UserType::HR => [UserType::SUPER_ADMIN, UserType::OWNER],
             default => null,
         };
@@ -39,8 +39,8 @@ class UserManagementAuthorizationService
             abort(403, 'Super Admin cannot assign the Owner role.');
         }
 
-        if ($actorRole === UserType::OWNER && $targetRoleName === UserType::SUPER_ADMIN) {
-            abort(403, 'Owner cannot assign the Super Admin role.');
+        if ($actorRole === UserType::OWNER && $targetRoleName === UserType::OWNER) {
+            abort(403, 'Owner cannot assign the Owner role.');
         }
 
         if (
@@ -66,11 +66,16 @@ class UserManagementAuthorizationService
     {
         $actorRole = $actor->userType?->user_type;
 
-        return match ($target->userType?->user_type) {
-            UserType::SUPER_ADMIN => $actorRole === UserType::SUPER_ADMIN,
-            UserType::OWNER => in_array($actorRole, [UserType::SUPER_ADMIN, UserType::OWNER], true),
-            default => true,
-        };
+        
+return match ($target->userType?->user_type) {
+    UserType::SUPER_ADMIN,
+    UserType::OWNER => in_array(
+        $actorRole,
+        [UserType::SUPER_ADMIN, UserType::OWNER],
+        true
+    ),
+    default => true,
+};
     }
 
     public function assertCanManageRoleDefinition(User $actor, string ...$names): void
@@ -81,7 +86,24 @@ class UserManagementAuthorizationService
     }
 
     public function canManageRoleDefinition(User $actor, string $name): bool
-    {
-        return $actor->userType?->user_type !== UserType::OWNER || strcasecmp($name, UserType::SUPER_ADMIN) !== 0;
+{
+    $actorRole = $actor->userType?->user_type;
+
+    if (in_array($actorRole, [UserType::SUPER_ADMIN, UserType::OWNER], true)) {
+        return true;
     }
+
+    if (in_array($actorRole, [UserType::ADMIN, UserType::HR], true)) {
+        return !in_array(
+            strtolower($name),
+            [
+                strtolower(UserType::SUPER_ADMIN),
+                strtolower(UserType::OWNER),
+            ],
+            true
+        );
+    }
+
+    return false;
+}
 }

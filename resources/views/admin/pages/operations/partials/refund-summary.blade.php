@@ -10,8 +10,20 @@
     <p>Customer and vendor refunds</p>
 </header>
 <section class="refund-summary" aria-label="Refund summary">
-    <div class="refund-stat"><strong>{{ number_format($refundSummary['customer_pending']) }}</strong><span>Customer
-            refund pending</span><small>Not yet completed</small></div>
+    
+    <div class="refund-stat">
+        <strong>
+            {{ number_format($refundSummary['customer_pending']) }}
+        </strong>
+        <span>Customer refund pending</span>
+        <small>
+            @if(($refundSummary['customer_pending_scope'] ?? 'global') === 'filtered')
+                Matching pending customer refund rows
+            @else
+                All pending customer refunds
+            @endif
+        </small>
+    </div>
     <div class="refund-stat"><strong>{{ number_format($refundSummary['vendor_pending']) }}</strong><span>Vendor refund
             pending</span><small>Not yet completed</small></div>
     <div class="refund-stat">
@@ -20,7 +32,8 @@
     </div>
     <div class="refund-stat">
         <strong>{{ $refundSummary['average_days'] === null ? '--' : $refundSummary['average_days'] . ' days' }}</strong><span>Avg
-            time to process</span><small>Completed vendor refunds only</small></div>
+            time to process</span><small>Completed vendor refunds only</small>
+    </div>
 </section>
 <nav class="refund-tabs" aria-label="Refund type">
     <a href="{{ route('admin.refunds.index') }}"

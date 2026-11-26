@@ -37,15 +37,21 @@
         $attBar = fn($pct) => $pct === null ? '#98a2b3' : ($pct >= 80 ? '#178a4c' : ($pct >= 50 ? '#2f6fed' : '#e5484d'));
         $casePalette = ['#2f6fed', '#d97706', '#178a4c', '#7c3aed', '#e5484d', '#0ea5e9'];
         $heartStale = $automation['heartbeat_stale'] ?? true;
-        $failedJobs = (int) ($automation['failed_jobs'] ?? 0);
+        $failedJobsAvailable = is_numeric($automation['failed_jobs'] ?? null);
+        $failedJobs = $failedJobsAvailable
+            ? (int) $automation['failed_jobs']
+            : 0;
         $failedWarn = (int) config('crm.failed_jobs_warning', 50);
-        $automationHealth = $heartStale
-            ? ['label' => 'scheduler stale', 'tone' => 'warn']
-            : ($failedJobs === 0
-                ? ['label' => 'all systems operational', 'tone' => 'ok']
-                : ($failedJobs > $failedWarn
-                    ? ['label' => 'action required', 'tone' => 'warn']
-                    : ['label' => 'operational with warnings', 'tone' => 'warn']));
+        
+$automationHealth = !$failedJobsAvailable
+    ? ['label' => 'health data unavailable', 'tone' => 'warn']
+    : ($heartStale
+        ? ['label' => 'scheduler stale', 'tone' => 'warn']
+        : ($failedJobs === 0
+            ? ['label' => 'all systems operational', 'tone' => 'ok']
+            : ($failedJobs > $failedWarn
+                ? ['label' => 'action required', 'tone' => 'warn']
+                : ['label' => 'operational with warnings', 'tone' => 'warn'])));
         $ownerDashboardName = config('crm.owner_dashboard_name', 'Rahul');
         $attentionCount = array_sum(array_map(fn($item) => (int) ($item['count'] ?? 0), $attention));
     @endphp
@@ -506,17 +512,20 @@
                             <p>{{ $month->format('F Y') }} &middot; {{ number_format($funnel['new']) }} leads</p>
                         </div>
                         @if($funnel['new'] > 0)<span
-                            class="ow-pill">{{ round($funnel['confirmed'] / $funnel['new'] * 100) }}%
+                            class="ow-pill">{{ round($funnel['booked'] / $funnel['new'] * 100) }}%
                         conversion</span>@endif
                     </div>
                     <div class="ow-funnel">
                       @php
-                    $funnelRows = [
-                        'new' => 'New leads',
-                        'active' => 'Active',
-                        'confirmed' => 'Confirmed',
-                        'paid' => 'Paid in full',
-                    ];
+                    
+                $funnelRows = [
+                    'new' => 'New',
+                    'active' => 'Active',
+                    'booked' => 'Booked',
+                    'partial' => 'Paid Partial',
+                    'full' => 'paid full',
+                    'cancelled' => 'Cancelled',
+                ];
                 @endphp
 
                 @foreach($funnelRows as $key => $label)
@@ -760,10 +769,22 @@
                             <div><strong>Failed jobs / scheduler</strong>
                                 <p>vs warning threshold {{ $failedWarn }}</p>
                             </div>
-                            <div class="ow-auto-state"><b data-tnum>{{ number_format($failedJobs) }} failed</b><span
-                                    class="ow-status {{ $failedJobs > 0 ? 'warn' : 'ok' }}">{{ $failedJobs > $failedWarn ? 'Needs attention' : ($failedJobs > 0 ? 'Warning' : 'Healthy') }}</span>
+                            <div class="ow-auto-state">
+                            <b data-tnum>
+                                {{ $failedJobsAvailable
+                                    ? number_format($failedJobs) . ' failed'
+                                    : 'Unavailable' }}
+                            </b>
+                           
+                        <span class="ow-status {{ !$failedJobsAvailable || $failedJobs > 0 ? 'warn' : 'ok' }}">
+                            {{ !$failedJobsAvailable
+                                ? 'Unavailable'
+                                : ($failedJobs > $failedWarn
+                                    ? 'Needs attention'
+                                    : ($failedJobs > 0 ? 'Warning' : 'Healthy')) }}
+                        </span>
                             </div>
-                            @if($failedJobs > 0)
+                            @if($failedJobsAvailable && $failedJobs > 0)
                             <button
                                 type="button"
                                 class="ti-btn ti-btn-sm ti-btn-outline-primary"

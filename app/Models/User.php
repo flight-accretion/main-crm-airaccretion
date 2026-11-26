@@ -32,6 +32,8 @@ class User extends Authenticatable
         'contact_number',
         'joining_date',
         'last_login',
+        'profile_image_path',
+        'home_address',
     ];
 
     /**
