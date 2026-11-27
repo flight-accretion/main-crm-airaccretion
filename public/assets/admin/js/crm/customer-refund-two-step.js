@@ -156,9 +156,9 @@
         }
 
         // A zero-refund assessment is treated as finalized.
-        if (cents(settlement.refund_due) === 0) {
-            return false;
-        }
+        // if (cents(settlement.refund_due) === 0) {
+        //     return false;
+        // }
 
         return true;
     }

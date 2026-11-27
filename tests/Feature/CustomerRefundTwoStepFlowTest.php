@@ -141,6 +141,137 @@ class CustomerRefundTwoStepFlowTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_zero_customer_refund_can_be_edited_before_payment(): void
+{
+    $url = route(
+        'admin.rides.customer-refund.two-step.assessment',
+        $this->ride->id
+    );
+
+    $this->actingAs($this->operationsUser)
+        ->postJson($url, [
+            'cancellation_amount' => '30000.00',
+            'reason' => 'Original cancellation',
+        ])
+        ->assertOk()
+        ->assertJsonPath('settlement.refund_due', '0.00');
+
+    $settlement = DB::table('customer_refund_settlements')
+        ->where('lead_id', $this->ride->lead_id)
+        ->first();
+
+    $this->assertNotNull($settlement);
+
+    $this->assertDatabaseHas('lead_refunds', [
+        'id' => $settlement->lead_refund_id,
+        'status' => 2,
+    ]);
+
+    $this->actingAs($this->operationsUser)
+        ->postJson($url, [
+            'cancellation_amount' => '25000.00',
+            'reason' => 'Corrected cancellation amount',
+        ])
+        ->assertOk()
+        ->assertJsonPath('settlement.refund_due', '5000.00')
+        ->assertJsonPath('settlement.remaining', '5000.00')
+        ->assertJsonPath('settlement.label', 'Refund Pending');
+
+    $this->assertDatabaseHas('customer_refund_settlements', [
+        'id' => $settlement->id,
+        'cancellation_amount' => 25000,
+        'refund_due' => 5000,
+        'reason' => 'Corrected cancellation amount',
+    ]);
+
+    $this->assertDatabaseHas('lead_refunds', [
+        'id' => $settlement->lead_refund_id,
+        'refund_amount' => 5000,
+        'status' => 0,
+    ]);
+
+    $this->assertDatabaseCount('customer_refund_settlements', 1);
+    $this->assertDatabaseCount('lead_refunds', 1);
+    $this->assertDatabaseCount('customer_refund_transactions', 0);
+}
+
+
+public function test_customer_assessment_edit_resets_approval_only_when_changed(): void
+{
+    $url = route(
+        'admin.rides.customer-refund.two-step.assessment',
+        $this->ride->id
+    );
+
+    $this->actingAs($this->operationsUser)
+        ->postJson($url, [
+            'cancellation_amount' => '10000.00',
+            'reason' => 'Original customer cancellation',
+        ])
+        ->assertOk();
+
+    $settlement = DB::table('customer_refund_settlements')
+        ->where('lead_id', $this->ride->lead_id)
+        ->first();
+
+    $refundId = $settlement->lead_refund_id;
+
+    foreach (['approved', 'rejected'] as $decision) {
+        // Simulate an existing Accounts review decision.
+        DB::table('lead_refunds')
+            ->where('id', $refundId)
+            ->update([
+                'approval_status' => $decision,
+                'approval_decided_by' => $this->operationsUser->id,
+                'approval_decided_at' => now(),
+                'approval_note' => 'Previous review',
+            ]);
+
+        // Saving identical details must preserve approval.
+        $this->actingAs($this->operationsUser)
+            ->postJson($url, [
+                'cancellation_amount' => '10000.00',
+                'reason' => 'Original customer cancellation',
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseHas('lead_refunds', [
+            'id' => $refundId,
+            'approval_status' => $decision,
+            'approval_note' => 'Previous review',
+        ]);
+
+        // A real financial correction requires a fresh review.
+        $this->actingAs($this->operationsUser)
+            ->postJson($url, [
+                'cancellation_amount' => '12000.00',
+                'reason' => 'Revised customer cancellation',
+            ])
+            ->assertOk()
+            ->assertJsonPath('settlement.refund_due', '18000.00');
+
+        $this->assertDatabaseHas('lead_refunds', [
+            'id' => $refundId,
+            'approval_status' => 'pending',
+            'approval_note' => null,
+            'approval_decided_by' => null,
+            'approval_decided_at' => null,
+        ]);
+
+        // Restore original assessment before next decision.
+        $this->actingAs($this->operationsUser)
+            ->postJson($url, [
+                'cancellation_amount' => '10000.00',
+                'reason' => 'Original customer cancellation',
+            ])
+            ->assertOk();
+    }
+
+    $this->assertDatabaseCount('customer_refund_settlements', 1);
+    $this->assertDatabaseCount('lead_refunds', 1);
+    $this->assertDatabaseCount('customer_refund_transactions', 0);
+}
+
     private function fixture(string $role): array
     {
         $type = UserType::create(['id' => (string) Str::uuid(), 'user_type' => $role]);
@@ -180,6 +311,12 @@ class CustomerRefundTwoStepFlowTest extends TestCase
         Schema::create('payment_audit_trail', function (Blueprint $t) { $t->uuid('id')->primary(); $t->uuid('lead_followup_id'); $t->string('payment_status'); $t->decimal('paid_amount', 14, 2); $t->timestamps(); });
         Schema::create('lead_vendor_payments', function (Blueprint $t) { $t->uuid('id')->primary(); $t->uuid('lead_id'); $t->timestamps(); });
         Schema::create('lead_refunds', function (Blueprint $t) { $t->uuid('id')->primary(); $t->uuid('lead_followup_id'); $t->decimal('original_amount', 14, 2)->nullable(); $t->decimal('refund_amount', 14, 2)->nullable(); $t->string('refund_type')->nullable(); $t->date('refund_date')->nullable(); $t->text('refund_reason')->nullable(); $t->string('refund_proof')->nullable(); $t->integer('status')->default(0); $t->timestamps(); });
+        Schema::table('lead_refunds', function (Blueprint $t) {
+            $t->string('approval_status')->nullable();
+            $t->uuid('approval_decided_by')->nullable();
+            $t->timestamp('approval_decided_at')->nullable();
+            $t->text('approval_note')->nullable();
+        });
         Schema::create('customer_refund_settlements', function (Blueprint $t) { $t->uuid('id')->primary(); $t->uuid('lead_id')->unique(); $t->uuid('lead_followup_id'); $t->uuid('lead_refund_id')->unique(); $t->decimal('approved_paid', 14, 2); $t->decimal('cancellation_amount', 14, 2); $t->decimal('refund_due', 14, 2); $t->text('reason'); $t->uuid('assessed_by'); $t->timestamp('assessed_at'); $t->timestamps(); });
         Schema::create('customer_refund_transactions', function (Blueprint $t) { $t->uuid('id')->primary(); $t->uuid('settlement_id'); $t->uuid('request_id')->unique(); $t->decimal('amount', 14, 2); $t->string('refund_type'); $t->date('refund_date'); $t->string('refund_proof'); $t->text('remarks')->nullable(); $t->uuid('created_by'); $t->timestamp('reversed_at')->nullable(); $t->uuid('reversed_by')->nullable(); $t->text('reversal_reason')->nullable(); $t->timestamps(); });
     }

@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class PaymentAuditTrail extends Model
 {
@@ -30,6 +31,7 @@ class PaymentAuditTrail extends Model
         'paid_amount',
         'paid_date',
         'payment_method',
+        'payment_reference',
         //'file',
         'narration',
         'payment_status',
@@ -40,6 +42,11 @@ class PaymentAuditTrail extends Model
         'paid_amount' => 'decimal:2',
         'paid_date' => 'datetime',
     ];
+
+    public static function hasPaymentReferenceColumn(): bool
+    {
+        return Schema::hasColumn('payment_audit_trail', 'payment_reference');
+    }
 
     protected static function booted(): void
     {

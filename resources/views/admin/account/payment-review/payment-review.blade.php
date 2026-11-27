@@ -103,6 +103,7 @@
                             <th class="pr-col-client">Client</th>
                             <th>Service date</th>
                             <th class="pr-col-service">Product</th>
+                            <th>Payment Reference</th>
                             <th>Received / Total</th>
                             <th>Balance</th>
                             <!-- <th>Status</th> -->
@@ -144,6 +145,15 @@
                                 <td data-label="Product">
                                     <strong>{{ ($tableProductNames[$payment->lead_id] ?? '') ?: 'N/A' }}</strong>
                                     @if($payment->from_place || $payment->to_place)<small>{{ $payment->from_place ?: '—' }} &rarr; {{ $payment->to_place ?: '—' }}</small>@endif
+                                </td>
+                                <td data-label="Payment Reference">
+                                    @forelse(($payment->payment_references ?? []) as $reference)
+                                        <div style="max-width:220px;overflow-wrap:anywhere;">
+                                            <code style="font-weight: 600;color: #b26a00 !important;    font-size: 0.9rem !important;">{{ $reference }}</code>
+                                        </div>
+                                    @empty
+                                        <span class="text-muted">—</span>
+                                    @endforelse
                                 </td>
                                 <td data-label="Received / Total">
                                     <strong>₹{{ number_format($received, 2) }} / ₹{{ number_format($total, 2) }}</strong>
@@ -1324,6 +1334,16 @@
                                                 value="${today}"
                                                 required>
                                         </label>
+                                    <label class="pr-field-label pr-field-wide">
+                                        Payment Reference (Optional)
+                                        <input
+                                            type="text"
+                                            class="form-control form-control-sm payment-reference-input"
+                                            data-payment-id="${payment.id}"
+                                            maxlength="150"
+                                            placeholder="Razorpay ID / UTR / UPI / Bank Ref"
+                                            autocomplete="off">
+                                    </label>
                                         <label class="pr-field-label pr-field-wide">Narration (Optional)
                                             <textarea class="form-control form-control-sm narration-textarea"
                                                     data-payment-id="${payment.id}"
@@ -1350,6 +1370,23 @@
                                 <div><span>Date</span><strong>${auditEntry?.paid_date ? new Date(auditEntry.paid_date).toLocaleDateString('en-GB') : 'Not specified'}</strong></div>
                             </div>
                             ${auditEntry?.narration ? `<div class="pr-narr"><b>Narration</b>${auditEntry.narration}</div>` : ''}
+                           
+                        ${(auditEntry.payment_references || []).length
+                            ? `<div class="pr-narr">
+                                <b>Payment Reference</b>
+                                ${auditEntry.payment_references.map(reference =>
+                                    `<div>${String(reference).replace(/[&<>"']/g,
+                                        c => ({
+                                            '&': '&amp;',
+                                            '<': '&lt;',
+                                            '>': '&gt;',
+                                            '"': '&quot;',
+                                            "'": '&#39;'
+                                        }[c])
+                                    )}</div>`
+                                ).join('')}
+                            </div>`
+                            : ''}
                             ${receiptButtons}
                         `;
                     }
@@ -1630,6 +1667,10 @@
                     .val();
                 const narration = $(`.narration-textarea[data-payment-id="${paymentId}"]`).val();
 
+                const paymentReference = $(
+                `.payment-reference-input[data-payment-id="${paymentId}"]`
+            ).val().trim();
+
                 // Validate required fields
                 if (!paymentMethod || !receivedDate) {
                     showErrorModal('Validation Error',
@@ -1657,10 +1698,11 @@
                             headers: {
                                 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
                             },
-                            data: {
+                           data: {
                                 payment_method: paymentMethod,
                                 received_date: receivedDate,
-                                narration: narration
+                                narration: narration,
+                                payment_reference: paymentReference
                             },
                             success: function(response) {
                                 if (response.success) {

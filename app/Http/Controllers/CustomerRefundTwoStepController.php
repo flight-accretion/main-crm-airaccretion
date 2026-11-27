@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use App\Support\RefundApproval;
 
 class CustomerRefundTwoStepController extends Controller
 {
@@ -31,13 +32,23 @@ class CustomerRefundTwoStepController extends Controller
         abort_unless(in_array($role, $allowed, true) || $role === UserType::OWNER, 403);
     }
 
-    private function authorizeCorrection(): void
-    {
-        $this->authorizeUser();
-        $role = auth()->user()?->authorizationRole();
-        $allowed = array_merge(UserType::ADMIN_ROLES ?? [], UserType::ACCOUNTS_ROLES ?? []);
-        abort_unless(in_array($role, $allowed, true), 403);
-    }
+private function canCorrectRefund(): bool
+{
+    $role = auth()->user()?->authorizationRole();
+
+    return in_array($role, array_merge(
+        UserType::ADMIN_ROLES,
+        UserType::ACCOUNTS_ROLES,
+        UserType::OPERATIONS_ROLES
+    ), true);
+}
+
+private function authorizeCorrection(): void
+{
+    $this->authorizeUser();
+
+    abort_unless($this->canCorrectRefund(), 403);
+}
 
     private function ride($rideId): LeadRide
     {
@@ -128,8 +139,7 @@ $safeLegacy = $oldRefund
             'approval_status' => $oldRefund->approval_status,
         ] : null;
 
-        $role = auth()->user()?->authorizationRole();
-        $canCorrectPayment = in_array($role, array_merge(UserType::ADMIN_ROLES ?? [], UserType::ACCOUNTS_ROLES ?? []), true);
+        $canCorrectPayment = $this->canCorrectRefund();
 
         return response()->json([
             'success' => true,
@@ -247,16 +257,39 @@ $safeLegacy = $oldRefund
                     'assessed_at' => now(),
                 ]);
             } else {
-                $transactionCount = CustomerRefundTransaction::where('settlement_id', $settlement->id)->count();
-                if ($transactionCount > 0 || Workflow::cents($settlement->refund_due) === 0) {
-                    throw ValidationException::withMessages([
-                        'refund' => ['This assessment is finalized or has recorded payments and cannot be overwritten.'],
-                    ]);
-                }
-                $refund = LeadRefund::findOrFail($settlement->lead_refund_id);
-                if ((int) $refund->status === 2) {
-                    throw ValidationException::withMessages(['refund' => ['Completed refund cannot be reopened.']]);
-                }
+                $transactionCount = CustomerRefundTransaction::where(
+    'settlement_id',
+    $settlement->id
+)->count();
+
+if ($transactionCount > 0) {
+    throw ValidationException::withMessages([
+        'refund' => [
+            'Refund payment history exists. Use the audited correction workflow.'
+        ],
+    ]);
+}
+
+$refund = LeadRefund::whereKey(
+    $settlement->lead_refund_id
+)->lockForUpdate()->firstOrFail();
+
+// A zero-refund assessment may have status 2 even
+// though no refund payment was ever processed.
+// Do not treat that alone as an actual payment.
+$isZeroRefundAssessment =
+    Workflow::cents($settlement->refund_due) === 0;
+
+if (
+    (int) $refund->status === 2 &&
+    !$isZeroRefundAssessment
+) {
+    throw ValidationException::withMessages([
+        'refund' => [
+            'Completed refund cannot be reopened through assessment editing.'
+        ],
+    ]);
+}
                 $assessmentEdit = [
                     'old' => [
                         'approved_paid' => $settlement->approved_paid,
@@ -271,12 +304,40 @@ $safeLegacy = $oldRefund
                         'reason' => $data['reason'],
                     ],
                 ];
-                $refund->update([
-                    'original_amount' => Workflow::money($paid),
-                    'refund_amount' => Workflow::money($due),
-                    'refund_reason' => $data['reason'],
-                    'status' => $due === 0 ? 2 : 0,
-                ]);
+                $assessmentChanged =
+                Workflow::cents($settlement->approved_paid) !== $paid
+                || Workflow::cents($settlement->cancellation_amount) !== $charge
+                || Workflow::cents($settlement->refund_due) !== $due
+                || trim((string) $settlement->reason) !== trim($data['reason']);
+
+            $approvalReset = $assessmentChanged
+                && RefundApproval::available('lead_refunds')
+                && in_array(
+                    $refund->approval_status,
+                    [RefundApproval::APPROVED, RefundApproval::REJECTED],
+                    true
+                );
+
+            if ($approvalReset) {
+                $assessmentEdit['old']['approval_status'] = $refund->approval_status;
+                $assessmentEdit['old']['approval_note'] = $refund->approval_note;
+                $assessmentEdit['new']['approval_status'] = RefundApproval::PENDING;
+            }
+                $refundUpdate = [
+                'original_amount' => Workflow::money($paid),
+                'refund_amount' => Workflow::money($due),
+                'refund_reason' => $data['reason'],
+                'status' => $due === 0 ? 2 : 0,
+            ];
+
+            if ($approvalReset) {
+                $refundUpdate['approval_status'] = RefundApproval::PENDING;
+                $refundUpdate['approval_note'] = null;
+                $refundUpdate['approval_decided_by'] = null;
+                $refundUpdate['approval_decided_at'] = null;
+            }
+
+            $refund->update($refundUpdate);
                 $settlement->update([
                     'approved_paid' => Workflow::money($paid),
                     'cancellation_amount' => Workflow::money($charge),

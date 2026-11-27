@@ -6,20 +6,27 @@ use App\Models\LeadFollowup;
 use App\Models\PaymentAuditTrail;
 use App\Models\Service;
 use Maatwebsite\Excel\Concerns\FromGenerator;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-class PaymentReportExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents
+use App\Services\Payments\PaymentReferenceExtractor;
+
+class PaymentReportExport extends DefaultValueBinder implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents, WithCustomValueBinder
 {
     protected $filters;
     protected $servicesById;
 
-    public function __construct($filters = [])
+    public function __construct($filters = [], private bool $matchReviewVisibility = false)
     {
         $this->filters = $filters;
     }
@@ -57,9 +64,13 @@ class PaymentReportExport implements FromGenerator, WithHeadings, WithMapping, W
             }
 
             // Apply status filter
-            if (!empty($this->filters['status']) && $status != '') {
-                $query->where('status', intval($status));
-            }
+            if (
+            $status !== null &&
+            $status !== '' &&
+            $status !== 'all'
+        ) {
+            $query->where('status', (int) $status);
+        }
 
 // Match PaymentReviewController date-filter semantics.
 // from_date / to_date filter PAYMENT FOLLOW-UP created_at,
@@ -97,6 +108,122 @@ if ($serviceDate) {
         }
     );
 }
+
+
+$paymentStatus = $this->filters['payment_status'] ?? null;
+$search = trim((string) ($this->filters['search'] ?? ''));
+
+$referenceLeadIds = [];
+
+if ($search !== '') {
+    $referenceLeadIds =
+        \App\Http\Controllers\PaymentReviewController
+            ::paymentReferenceLeadIds($search);
+
+    $serviceIds = Service::where(
+        'service',
+        'ilike',
+        '%' . $search . '%'
+    )->pluck('id')->all();
+
+    $extraServiceIds = \App\Models\ExtraService::where(
+        'extra_service',
+        'ilike',
+        '%' . $search . '%'
+    )->pluck('id')->all();
+
+    $query->where(function ($q) use (
+        $search,
+        $referenceLeadIds,
+        $serviceIds,
+        $extraServiceIds
+    ) {
+        $q->where('followup_note', 'ilike', '%' . $search . '%')
+            ->orWhere('payment_method', 'ilike', '%' . $search . '%')
+            ->orWhereIn('lead_id', $referenceLeadIds)
+            ->orWhereHas('enquiry.client', function ($client) use ($search) {
+                $client->where('name', 'ilike', '%' . $search . '%')
+                    ->orWhere('email', 'ilike', '%' . $search . '%')
+                    ->orWhere('contact_number', 'ilike', '%' . $search . '%')
+                    ->orWhere('alternate_number', 'ilike', '%' . $search . '%');
+            })
+            ->orWhereHas('enquiry.rideSegments', function ($ride) use ($search) {
+                $ride->where('from_place', 'ilike', '%' . $search . '%')
+                    ->orWhere('to_place', 'ilike', '%' . $search . '%');
+            });
+
+        foreach ($serviceIds as $serviceId) {
+            $q->orWhereRaw(
+                'service_ids::text ILIKE ?',
+                ['%' . $serviceId . '%']
+            );
+        }
+
+        foreach ($extraServiceIds as $extraServiceId) {
+            $q->orWhereRaw(
+                'extra_service_ids::text ILIKE ?',
+                ['%' . $extraServiceId . '%']
+            );
+        }
+    });
+}
+
+if ($paymentStatus === 'approved') {
+    $query->whereHas('paymentAuditTrail', function ($q) {
+        $q->where(
+            'payment_status',
+            PaymentAuditTrail::STATUS_APPROVED
+        );
+    });
+} elseif ($paymentStatus === 'rejected') {
+    $query->whereHas('paymentAuditTrail', function ($q) {
+        $q->where(
+            'payment_status',
+            PaymentAuditTrail::STATUS_REJECTED
+        );
+    });
+} elseif ($paymentStatus === 'pending') {
+    $query->whereDoesntHave('paymentAuditTrail', function ($q) {
+        $q->withReversed()
+            ->whereIn(
+                'payment_status',
+                PaymentAuditTrail::FINAL_REVIEW_STATUSES
+            );
+    });
+}
+
+// The Payment Review download must mirror the on-screen queue.
+if ($this->matchReviewVisibility && (
+    $status === null
+    || (
+        $status !== ''
+        && $status !== 'all'
+        && (string) $status !== '3'
+        && (string) $status !== '4'
+    )
+)) {
+    $visibleLeadIds = (clone $query)
+        ->setEagerLoads([])
+        ->select('lead_id')
+        ->whereDoesntHave('paymentAuditTrail', function ($q) {
+            $q->withReversed()
+                ->whereIn(
+                    'payment_status',
+                    PaymentAuditTrail::FINAL_REVIEW_STATUSES
+                );
+        });
+
+    $query->where(function ($q) use (
+        $visibleLeadIds,
+        $referenceLeadIds
+    ) {
+        $q->whereIn('lead_id', $visibleLeadIds);
+
+        if (!empty($referenceLeadIds)) {
+            $q->orWhereIn('lead_id', $referenceLeadIds);
+        }
+    });
+}
         return $query;
     }
 
@@ -132,16 +259,50 @@ if ($serviceDate) {
         }
 
             $allPayments = $query->orderBy('created_at', 'desc')->get();
+
+
+$batchLeadIds = $allPayments
+    ->pluck('lead_id')
+    ->filter()
+    ->unique()
+    ->values();
+
+$referencesByLead = PaymentAuditTrail::withReversed()
+    ->join(
+        'lead_followups as reference_followups',
+        'reference_followups.id',
+        '=',
+        'payment_audit_trail.lead_followup_id'
+    )
+    ->whereIn('reference_followups.lead_id', $batchLeadIds)
+    ->get([
+        'reference_followups.lead_id',
+        PaymentAuditTrail::hasPaymentReferenceColumn()
+            ? 'payment_audit_trail.payment_reference'
+            : DB::raw('NULL AS payment_reference'),
+        'payment_audit_trail.narration',
+    ])
+    ->groupBy('lead_id')
+    ->map(function ($audits) {
+        return $audits
+            ->flatMap(fn ($audit) =>
+                PaymentReferenceExtractor::forPayment(
+                    $audit->payment_reference,
+                    $audit->narration
+                )
+            )
+            ->unique()
+            ->values()
+            ->all();
+    });
             // T-069: Current booking price comes from the latest valid
             // pricing revision, not the latest payment submission.
             $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
                 $allPayments->pluck('lead_id')
             );
             $followupIds = $allPayments->pluck('id')->filter()->unique()->values();
-            $auditTrailsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $followupIds)
-                ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-                ->get()
-                ->groupBy('lead_followup_id');
+            $approvedByLead = app(\App\Services\EffectiveCustomerPayments::class)
+    ->approvedTotalsByLead($batchLeadIds);
             $latestAuditByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $followupIds)
                 ->orderBy('created_at', 'desc')
                 ->get()
@@ -152,11 +313,12 @@ if ($serviceDate) {
             $payments = $allPayments
                 ->groupBy('lead_id')
                 ->map(function ($group) use (
-                $exportData,
-                $auditTrailsByFollowup,
-                $latestAuditByFollowup,
-                $pricingSnapshots
-            ) {
+                    $exportData,
+                    $approvedByLead,
+                    $latestAuditByFollowup,
+                    $pricingSnapshots,
+                    $referencesByLead,
+                ) {
                     // Get the latest followup entry
                     $latest = $group->sortByDesc('created_at')->first();
                     $client = $latest->enquiry->client ?? null;
@@ -168,10 +330,7 @@ if ($serviceDate) {
                         : (float) ($latest->total_amount ?? 0);
 
                     // Calculate received amount only from approved payments (audit trail status = 1)
-                    $approvedPayments = $group->pluck('id')
-                        ->flatMap(fn($followupId) => $auditTrailsByFollowup->get($followupId, collect()));
-
-                    $totalReceived = $approvedPayments->sum('paid_amount');
+                   $totalReceived = round((float) $approvedByLead->get($latest->lead_id, 0), 2);
 
                     // Determine payment status based on approved amount
                     $paymentStatus = 'Unpaid';
@@ -212,7 +371,11 @@ if ($serviceDate) {
                         'created_at' => $latest->created_at,
                         'payment_status' => $paymentStatus,
                         'service_ids' => $latest->service_ids,
-                        'audit_status' => $auditStatus
+                        'audit_status' => $auditStatus,
+                        'payment_references' => $referencesByLead->get(
+                            $latest->lead_id,
+                            []
+                        ),
                     ]);
 
                     return [
@@ -236,45 +399,42 @@ if ($serviceDate) {
                         'created_at' => $latest->created_at,
                         'payment_status' => $paymentStatus,
                         'service_ids' => $latest->service_ids,
-                        'audit_status' => $auditStatus
+                        'audit_status' => $auditStatus,
+                        'payment_references' => $referencesByLead->get(
+                        $latest->lead_id,
+                        []
+                        ),
                     ];
                 })
                 ->values(); // Reset keys for view
 
-            // Filter out leads where approved payments already cover the total amount,
-            // unless the caller explicitly requested Full Paid (status == 3)
-            $exportData = $exportData->filter(function ($row) use ($status) {
-                // If the caller asked specifically for Full Paid entries (status == 3), keep them
-                if ($status !== null && (int) $status === 3) {
-                    return true;
-                }
+           
+        if (!$this->matchReviewVisibility && (int) $status !== LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED) {
+            return $exportData->filter(fn ($row) =>
+                $row['total_amount'] <= 0 || $row['received_amount'] < $row['total_amount']
+            )->values();
+        }
 
-                $total = isset($row['total_amount']) ? (float) $row['total_amount'] : 0;
-                $received = isset($row['received_amount']) ? (float) $row['received_amount'] : 0;
-                if ($total > 0 && $received >= $total) {
-                    return false; // exclude fully paid/approved
-                }
-                return true;
-            })->values();
         return $exportData;
   
     }
 
 
     public function headings(): array
-    {
-        return [ 
-            'S. No',
-            'Name',
-            'Phone',
-            'Service Date',
-            'Service',
-            'Received Amount',
-            'Total Amount',
-            'Status',
-            'Payment Status' 
-        ];
-    }
+{
+    return [
+        'S. No',
+        'Name',
+        'Phone',
+        'Service Date',
+        'Service',
+        'Payment Reference',
+        'Received Amount',
+        'Total Amount',
+        'Status',
+        'Payment Status',
+    ];
+}
 
     public function map($row): array
     {
@@ -310,13 +470,27 @@ if ($serviceDate) {
             $index,
             $row['first_name'],
             $row['phone_number'],
-            $row['from_date'] ? \Carbon\Carbon::parse($row['from_date'])->format('d-m-Y') : 'N/A' ,
+            $row['from_date']
+                ? \Carbon\Carbon::parse($row['from_date'])->format('d-m-Y')
+                : 'N/A',
             $services,
+            implode(', ', $row['payment_references'] ?? []),
             '₹' . number_format($row['received_amount'], 2),
-            '₹' . number_format($row['total_amount'], 2), 
+            '₹' . number_format($row['total_amount'], 2),
             $followupStatusLabels[$row['status']] ?? 'Unknown',
-            $payment_status, 
+            $payment_status,
         ];
+    }
+
+    public function bindValue(Cell $cell, $value): bool
+    {
+        if ($cell->getColumn() === 'F' && is_string($value)) {
+            $cell->setValueExplicit($value, DataType::TYPE_STRING);
+
+            return true;
+        }
+
+        return parent::bindValue($cell, $value);
     }
 
     public function styles(Worksheet $sheet)
@@ -334,7 +508,7 @@ if ($serviceDate) {
                 $sheet = $event->sheet->getDelegate();
 
                 // Apply header style: bold white text on blue background
-                $sheet->getStyle('A1:I1')->applyFromArray([
+                $sheet->getStyle('A1:J1')->applyFromArray([
                     'font' => ['bold' => true, 'color' => ['rgb' => 'FFFFFF']],
                     'fill' => [
                         'fillType' => \PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID,
@@ -348,26 +522,39 @@ if ($serviceDate) {
                 $sheet->getColumnDimension('C')->setWidth(20);  // phone
                 $sheet->getColumnDimension('D')->setWidth(20);  // service date
                 $sheet->getColumnDimension('E')->setWidth(25);  // service
-                $sheet->getColumnDimension('F')->setWidth(25);  // received payment
-                $sheet->getColumnDimension('G')->setWidth(25);  // total payment
-                $sheet->getColumnDimension('H')->setWidth(18);  // status
-                $sheet->getColumnDimension('I')->setWidth(18);  // payment status
+                $sheet->getColumnDimension('F')->setWidth(35); // Reference
+                $sheet->getColumnDimension('G')->setWidth(25); // Received
+                $sheet->getColumnDimension('H')->setWidth(25); // Total
+                $sheet->getColumnDimension('I')->setWidth(18); // Status
+                $sheet->getColumnDimension('J')->setWidth(18); // Payment status
           
 
+                
                 // Apply number formats and alignment for data rows
                 $highestRow = $sheet->getHighestRow();
-                $dataRange = 'A2:I' . $highestRow;
+                $dataRange = 'A2:J' . $highestRow;
 
-                // Right align numeric currency columns (E, H, I, J) and center A, P
-                $sheet->getStyle('A2:A' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
-                $sheet->getStyle('H2:I' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_LEFT);
-                $sheet->getStyle('F2:G' . $highestRow)->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT); 
+                // Center serial number
+                $sheet->getStyle('A2:A' . $highestRow)
+                    ->getAlignment()
+                    ->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
 
-                // Apply autofilter
-                $sheet->setAutoFilter('A1:I' . $highestRow);
+                // Left-align Status and Payment Status
+                $sheet->getStyle('I2:J' . $highestRow)
+                    ->getAlignment()
+                    ->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_LEFT);
+
+                // Right-align Received Amount and Total Amount
+                $sheet->getStyle('G2:H' . $highestRow)
+                    ->getAlignment()
+                    ->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_RIGHT);
+
+                // Enable filtering across all 10 columns
+                $sheet->setAutoFilter('A1:J' . $highestRow);
 
                 // Freeze the header row
                 $sheet->freezePane('A2');
+
             },
         ];
     }

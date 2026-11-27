@@ -2,6 +2,8 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Collection;
+use App\Models\PaymentAuditTrail;
 
 class EffectiveCustomerPayments
 {
@@ -23,6 +25,22 @@ class EffectiveCustomerPayments
         return round((float) \App\Models\PaymentAuditTrail::whereHas('leadFollowup',
             fn ($q) => $q->where('lead_id', $leadId))->where('payment_status', 1)->sum('paid_amount'), 2);
     }
+
+    public function approvedTotalsByLead(Collection $leadIds): Collection
+{
+    return PaymentAuditTrail::query()
+        ->join(
+            'lead_followups as paid_followup',
+            'paid_followup.id',
+            '=',
+            'payment_audit_trail.lead_followup_id'
+        )
+        ->whereIn('paid_followup.lead_id', $leadIds)
+        ->where('payment_audit_trail.payment_status', PaymentAuditTrail::STATUS_APPROVED)
+        ->groupBy('paid_followup.lead_id')
+        ->selectRaw('paid_followup.lead_id, SUM(payment_audit_trail.paid_amount) AS approved_amount')
+        ->pluck('approved_amount', 'paid_followup.lead_id');
+}
 
     public function cashForPeriod($from, $to, ?array $representatives = null): float
     {

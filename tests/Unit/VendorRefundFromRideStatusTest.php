@@ -529,6 +529,170 @@ class VendorRefundFromRideStatusTest extends TestCase
         $this->assertSame(10000.0, (float) $assessment->cancellation_amount);
     }
 
+    public function test_zero_vendor_refund_can_be_edited_before_receipt(): void
+{
+    [$ride, $payment] = $this->createVendorPaymentScenario([
+        'vendor_amount' => 70000,
+        'paid_amount' => 30000,
+    ]);
+
+    $first = $this->saveVendorRefund($ride->id, [
+        'stage' => 'cancellation',
+        'lead_vendor_payment_id' => $payment->id,
+        'cancellation_amount' => 30000,
+        'refund_amount' => 0,
+        'refund_reason' => 'Original vendor cancellation',
+    ]);
+
+    $this->assertTrue($first->getData(true)['success']);
+
+    $assessment = VendorRefund::where(
+        'lead_vendor_payment_id',
+        $payment->id
+    )->firstOrFail();
+
+    $this->assertTrue((bool) $assessment->no_refund_required);
+
+    $second = $this->saveVendorRefund($ride->id, [
+        'stage' => 'cancellation',
+        'lead_vendor_payment_id' => $payment->id,
+        'cancellation_amount' => 10000,
+        'refund_amount' => 0,
+        'refund_reason' => 'Corrected vendor cancellation',
+    ]);
+
+    $this->assertTrue($second->getData(true)['success']);
+
+    $assessment->refresh();
+
+    $this->assertSame(
+        10000.0,
+        (float) $assessment->cancellation_amount
+    );
+
+    $this->assertSame(
+        'Corrected vendor cancellation',
+        $assessment->refund_reason
+    );
+
+    $this->assertFalse((bool) $assessment->no_refund_required);
+
+    $this->assertSame(
+        0.0,
+        (float) $assessment->refund_amount
+    );
+
+    $this->assertSame(
+        1,
+        VendorRefund::where(
+            'lead_vendor_payment_id',
+            $payment->id
+        )->count()
+    );
+
+    $this->assertSame(
+        20000.0,
+        (float) $second->getData(true)['total_paid']
+            - (float) $second->getData(true)['adjusted_vendor_payable']
+    );
+}
+
+
+public function test_vendor_assessment_edit_resets_approval_only_when_changed(): void
+{
+    [$ride, $payment] = $this->createVendorPaymentScenario([
+        'vendor_amount' => 70000,
+        'paid_amount' => 30000,
+    ]);
+
+    $original = [
+        'stage' => 'cancellation',
+        'lead_vendor_payment_id' => $payment->id,
+        'cancellation_amount' => 10000,
+        'refund_amount' => 0,
+        'refund_reason' => 'Original vendor cancellation',
+    ];
+
+    $this->assertTrue(
+        $this->saveVendorRefund($ride->id, $original)
+            ->getData(true)['success']
+    );
+
+    $assessment = VendorRefund::where(
+        'lead_vendor_payment_id',
+        $payment->id
+    )->firstOrFail();
+
+    foreach (['approved', 'rejected'] as $decision) {
+        $assessment->update([
+            'approval_status' => $decision,
+            'approval_decided_by' => auth()->id(),
+            'approval_decided_at' => now(),
+            'approval_note' => 'Previous review',
+        ]);
+
+        // No actual change: approval must remain untouched.
+        $same = $this->saveVendorRefund($ride->id, $original);
+        $this->assertTrue($same->getData(true)['success']);
+
+        $assessment->refresh();
+
+        $this->assertSame(
+            $decision,
+            $assessment->approval_status
+        );
+
+        $this->assertSame(
+            'Previous review',
+            $assessment->approval_note
+        );
+
+        // Correcting the cancellation requires fresh approval.
+        $changed = $this->saveVendorRefund($ride->id, [
+            'stage' => 'cancellation',
+            'lead_vendor_payment_id' => $payment->id,
+            'cancellation_amount' => 12000,
+            'refund_amount' => 0,
+            'refund_reason' => 'Revised vendor cancellation',
+        ]);
+
+        $this->assertTrue($changed->getData(true)['success']);
+
+        $assessment->refresh();
+
+        $this->assertSame(
+            'pending',
+            $assessment->approval_status
+        );
+
+        $this->assertNull($assessment->approval_note);
+        $this->assertNull($assessment->approval_decided_by);
+        $this->assertNull($assessment->approval_decided_at);
+
+        $this->assertSame(
+            12000.0,
+            (float) $assessment->cancellation_amount
+        );
+
+        // Restore the baseline for the second decision.
+        $this->saveVendorRefund($ride->id, $original);
+        $assessment->refresh();
+    }
+
+    $this->assertSame(
+        1,
+        VendorRefund::where(
+            'lead_vendor_payment_id',
+            $payment->id
+        )->count()
+    );
+
+    $this->assertSame(
+        0.0,
+        (float) $assessment->refund_amount
+    );
+}
+
     private function saveVendorRefund(string $rideId, array $data)
     {
         $file = $data['refund_proof'] ?? null;
@@ -780,6 +944,13 @@ class VendorRefundFromRideStatusTest extends TestCase
             $table->uuid('completed_by')->nullable();
             $table->uuid('created_by')->nullable();
             $table->timestamps();
+        });
+
+        Schema::table('vendor_refunds', function (Blueprint $table) {
+            $table->string('approval_status')->nullable();
+            $table->uuid('approval_decided_by')->nullable();
+            $table->timestamp('approval_decided_at')->nullable();
+            $table->text('approval_note')->nullable();
         });
     }
 }

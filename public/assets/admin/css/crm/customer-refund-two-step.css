@@ -143,3 +143,10 @@
     .crm-ride-status .cr2-actions .ti-btn { width: 100%; }
 }
 
+
+
+.crm-ride-status #cr2-edit-assessment[hidden],
+.crm-ride-status #cr2-assess-btn[hidden],
+.crm-ride-status #cr2-cancel-assessment-edit[hidden] {
+    display: none !important;
+}

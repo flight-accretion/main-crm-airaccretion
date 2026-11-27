@@ -2504,7 +2504,6 @@ $assessmentFinalized = $savedAssessment
     && (
         (int) $savedAssessment->status === VendorRefund::STATUS_COMPLETED
         || $savedAssessment->completed_at !== null
-        || (bool) $savedAssessment->no_refund_required
     );
 
 return [
@@ -4976,11 +4975,10 @@ public function saveVendorRefundFromRideStatus(
                     ]);
                 }
 
-                if ($stage === 'cancellation' && $savedCancellation && (
-                    (int) $savedCancellation->status === VendorRefund::STATUS_COMPLETED
-                    || $savedCancellation->completed_at !== null
-                    || (bool) $savedCancellation->no_refund_required
-                )) {
+               if ($stage === 'cancellation' && $savedCancellation && (
+                (int) $savedCancellation->status === VendorRefund::STATUS_COMPLETED
+                || $savedCancellation->completed_at !== null
+            )) {
                     throw ValidationException::withMessages([
                         'stage' => 'Cancellation cannot be edited because this vendor refund assessment is finalized.',
                     ]);
@@ -5341,7 +5339,30 @@ public function saveVendorRefundFromRideStatus(
                             'refund_reason' => $existingVendorSettlement->refund_reason,
                             'status' => $existingVendorSettlement->status,
                         ];
+                    $vendorAssessmentChanged =
+                        round((float) $existingVendorSettlement->cancellation_amount, 2)
+                            !== round((float) $cancellationAmount, 2)
+                        || trim((string) $existingVendorSettlement->refund_reason)
+                            !== trim((string) $request->refund_reason);
 
+                    $vendorApprovalReset = $stage === 'cancellation'
+                        && $vendorAssessmentChanged
+                        && \App\Support\RefundApproval::available('vendor_refunds')
+                        && in_array(
+                            $existingVendorSettlement->approval_status,
+                            [
+                                \App\Support\RefundApproval::APPROVED,
+                                \App\Support\RefundApproval::REJECTED,
+                            ],
+                            true
+                        );
+
+                    if ($vendorApprovalReset) {
+                        $oldVendorRefundValues['approval_status'] =
+                            $existingVendorSettlement->approval_status;
+                        $oldVendorRefundValues['approval_note'] =
+                            $existingVendorSettlement->approval_note;
+                    }
 
                         $settlementPayload = [
                             'lead_id' =>
@@ -5398,6 +5419,15 @@ public function saveVendorRefundFromRideStatus(
                                 'no_refund_required'
                             ] = false;
                         }
+
+                        if ($vendorApprovalReset) {
+                        $settlementPayload['approval_status'] =
+                            \App\Support\RefundApproval::PENDING;
+
+                        $settlementPayload['approval_note'] = null;
+                        $settlementPayload['approval_decided_by'] = null;
+                        $settlementPayload['approval_decided_at'] = null;
+                    }
 
 
                         $existingVendorSettlement
@@ -5497,6 +5527,8 @@ public function saveVendorRefundFromRideStatus(
                                 'refund_amount' => $existingVendorSettlement->refund_amount,
                                 'refund_reason' => $existingVendorSettlement->refund_reason,
                                 'status' => $existingVendorSettlement->status,
+                                'approval_status' => $existingVendorSettlement->approval_status,
+                                'approval_note' => $existingVendorSettlement->approval_note,
                             ],
                             [
                                 'lead_id' => $lead->id,

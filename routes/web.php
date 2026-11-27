@@ -1894,8 +1894,11 @@ Route::post(
         Route::post('/ride-status/{rideId}/customer-refund/payment', [CustomerRefundTwoStepController::class, 'payment'])
             ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')
             ->name('admin.rides.customer-refund.two-step.payment');
-        Route::post('/ride-status/{rideId}/customer-refund/payment/correct', [CustomerRefundTwoStepController::class, 'correctPayment'])
-            ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES')
+        Route::post(
+            '/ride-status/{rideId}/customer-refund/payment/correct',
+            [CustomerRefundTwoStepController::class, 'correctPayment']
+        )
+            ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')
             ->name('admin.rides.customer-refund.two-step.correct-payment');
     Route::post(
     '/ride-status/{rideId}/save-vendor-refund',

@@ -14,11 +14,89 @@ use Illuminate\Support\Str;
 use App\Exports\PaymentReportExport;
 use App\Services\ActivityAuditService;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Models\Lead;
 
 class PaymentReviewController extends Controller
 {
+
+public static function paymentReferenceLeadIds(string $search): array
+{
+    $search = trim($search);
+
+    // Only reference-like search input is considered.
+    if (
+        strlen($search) > 150 ||
+        !preg_match('/^[A-Za-z0-9_\/-]+$/D', $search)
+    ) {
+        return [];
+    }
+
+    $needle = strtolower($search);
+    $hasReferenceColumn = PaymentAuditTrail::hasPaymentReferenceColumn();
+    $searchNarration = strlen($needle) >= 8;
+    if (!$hasReferenceColumn && !$searchNarration) {
+        return [];
+    }
+
+    // Escape LIKE wildcard characters.
+    $escaped = str_replace(
+        ['!', '%', '_'],
+        ['!!', '!%', '!_'],
+        $needle
+    );
+
+    $matchingLeadIds = [];
+
+    $query = DB::table('payment_audit_trail as ref_audits')
+        ->join(
+            'lead_followups as ref_followups',
+            'ref_followups.id',
+            '=',
+            'ref_audits.lead_followup_id'
+        )
+        ->select([
+            'ref_followups.lead_id',
+            $hasReferenceColumn ? 'ref_audits.payment_reference' : DB::raw('NULL AS payment_reference'),
+            'ref_audits.narration',
+        ])
+        ->where(function ($query) use ($needle, $escaped, $hasReferenceColumn, $searchNarration) {
+            // Dedicated reference: exact, case-insensitive.
+            if ($hasReferenceColumn) {
+                $query->whereRaw(
+                    'LOWER(ref_audits.payment_reference) = ?',
+                    [$needle]
+                );
+            }
+
+            // Historical narration: candidate search only.
+            // The extractor below verifies the actual ID.
+            if ($searchNarration) {
+                $query->orWhereRaw(
+                    "LOWER(COALESCE(ref_audits.narration, '')) LIKE ? ESCAPE '!'",
+                    ['%' . $escaped . '%']
+                );
+            }
+        });
+
+    foreach ($query->cursor() as $audit) {
+        $references =
+            \App\Services\Payments\PaymentReferenceExtractor::forPayment(
+                $audit->payment_reference,
+                $audit->narration
+            );
+
+        foreach ($references as $reference) {
+            if (strcasecmp($reference, $search) === 0) {
+                $matchingLeadIds[] = $audit->lead_id;
+                break;
+            }
+        }
+    }
+
+    return array_values(array_unique($matchingLeadIds));
+}
     private function abortLargeUnfilteredExport(Request $request)
     {
         $filters = collect($request->except(['format', '_token', 'page']))
@@ -114,6 +192,10 @@ class PaymentReviewController extends Controller
      */
     private function approveSubmittedPayment(LeadFollowup $followup, ?PaymentAuditTrail $latestAudit, string $paidDate, Request $request, string $defaultNarration): PaymentAuditTrail
     {
+        $reference = $request->filled('payment_reference')
+            ? ['payment_reference' => trim($request->input('payment_reference'))]
+            : [];
+
         if ($latestAudit) {
             PaymentAuditTrail::where('lead_followup_id', $followup->id)
                 ->update([
@@ -121,7 +203,8 @@ class PaymentReviewController extends Controller
                     'payment_method' => $request->payment_method,
                     'paid_date' => $paidDate,
                     'narration' => $request->narration,
-                    'updated_at' => now()
+                    'updated_at' => now(),
+                    ...$reference,
                 ]);
 
             return PaymentAuditTrail::where('lead_followup_id', $followup->id)->firstOrFail();
@@ -136,7 +219,17 @@ class PaymentReviewController extends Controller
             'narration' => $request->narration ?? $defaultNarration,
             'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
             'created_by' => auth()->id(),
+            ...$reference,
         ]);
+    }
+
+    private function ensurePaymentReferenceAvailable(Request $request): void
+    {
+        if ($request->filled('payment_reference') && !PaymentAuditTrail::hasPaymentReferenceColumn()) {
+            throw ValidationException::withMessages([
+                'payment_reference' => 'Payment references are temporarily unavailable. Try again after the database update.',
+            ]);
+        }
     }
 
     /**
@@ -189,6 +282,17 @@ class PaymentReviewController extends Controller
         return null;
     }
 
+    private function paymentReviewStatus(Request $request): int|string|null
+{
+    if (!$request->has('status')) {
+        return null;
+    }
+
+    $status = $request->query('status');
+
+    return $status === null || $status === '' ? 'all' : (int) $status;
+}
+
     public function index(Request $request)
     {
         // Ensure user is authenticated
@@ -201,12 +305,7 @@ class PaymentReviewController extends Controller
             $serviceDate = $request->input('service_date');
             $serviceName = $request->input('service_name');
             $paymentStatus = $request->input('payment_status'); // Approval status: pending, approved, rejected
-            if ($request->has('status')) {
-                $rawStatus = $request->query('status', null);
-                $status = ($rawStatus === null || $rawStatus === '') ? 'all' : intval($rawStatus);
-            } else {
-                $status = null;
-            }
+             $status = $this->paymentReviewStatus($request);
             $fromDate = $request->input('from_date');
             $toDate = $request->input('to_date');
             $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
@@ -235,14 +334,23 @@ class PaymentReviewController extends Controller
                 $query->where('created_at', '<=', Carbon::parse($toDate)->endOfDay());
             }
 
+            $referenceLeadIds = [];
+
             if ($request->filled('search')) {
                 $search = trim($request->input('search'));
+                $referenceLeadIds = self::paymentReferenceLeadIds($search);
                 $serviceIds = Service::where('service', 'ilike', '%' . $search . '%')->pluck('id')->all();
                 $extraServiceIds = ExtraService::where('extra_service', 'ilike', '%' . $search . '%')->pluck('id')->all();
 
-                $query->where(function ($q) use ($search, $serviceIds, $extraServiceIds) {
+                $query->where(function ($q) use (
+                $search,
+                $serviceIds,
+                $extraServiceIds,
+                $referenceLeadIds,
+            ) {
                     $q->where('followup_note', 'ilike', '%' . $search . '%')
                         ->orWhere('payment_method', 'ilike', '%' . $search . '%')
+                        ->orWhereIn('lead_id', $referenceLeadIds)
                         ->orWhereHas('enquiry.client', function ($clientQuery) use ($search) {
                             $clientQuery->where('name', 'ilike', '%' . $search . '%')
                                 ->orWhere('email', 'ilike', '%' . $search . '%')
@@ -311,12 +419,39 @@ class PaymentReviewController extends Controller
 }
             }
 
-            // Apply the existing reviewed-lead visibility rule before counting or slicing pages.
-            if ($status !== 'all' && $status !== 3 && $status !== 4) {
-                $visibleLeadIds = (clone $query)->setEagerLoads([])->select('lead_id')
-                    ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
-                $query->whereIn('lead_id', $visibleLeadIds);
-            }
+           if ($status !== 'all' && $status !== 3 && $status !== 4) {
+
+    $visibleLeadIds = (clone $query)
+        ->setEagerLoads([])
+        ->select('lead_id')
+        ->whereDoesntHave(
+            'paymentAuditTrail',
+            fn ($q) => $q->withReversed()
+                ->whereIn(
+                    'payment_status',
+                    PaymentAuditTrail::FINAL_REVIEW_STATUSES
+                )
+        );
+
+    $query->where(function ($visibilityQuery) use (
+        $visibleLeadIds,
+        $referenceLeadIds
+    ) {
+        // Preserve the existing normal listing rule.
+        $visibilityQuery->whereIn(
+            'lead_id',
+            $visibleLeadIds
+        );
+
+        // Exact reference search can locate reviewed bookings.
+        if (!empty($referenceLeadIds)) {
+            $visibilityQuery->orWhereIn(
+                'lead_id',
+                $referenceLeadIds
+            );
+        }
+    });
+}
 
             $paymentsPaginator = (clone $query)
                 ->setEagerLoads([])
@@ -343,22 +478,46 @@ class PaymentReviewController extends Controller
             $auditsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $allPayments->pluck('id'))
                 ->orderBy('created_at', 'desc')->get()->groupBy('lead_followup_id');
 
+                $referencesByLead = PaymentAuditTrail::withReversed()
+    ->join(
+        'lead_followups as reference_followups',
+        'reference_followups.id',
+        '=',
+        'payment_audit_trail.lead_followup_id'
+    )
+    ->whereIn('reference_followups.lead_id', $pageLeadIds->all())
+    ->get([
+        'reference_followups.lead_id',
+        PaymentAuditTrail::hasPaymentReferenceColumn()
+            ? 'payment_audit_trail.payment_reference'
+            : DB::raw('NULL AS payment_reference'),
+        'payment_audit_trail.narration',
+    ])
+    ->groupBy('lead_id')
+    ->map(function ($audits) {
+        return $audits
+            ->flatMap(function ($audit) {
+                return \App\Services\Payments\PaymentReferenceExtractor::forPayment(
+                    $audit->payment_reference,
+                    $audit->narration
+                );
+            })
+            ->unique()
+            ->values()
+            ->all();
+    });
+
             // Filters select bookings, not which installments contribute to their balance.
             // PaymentAuditTrail's effective scope excludes audited reversals, as in
             // EffectiveCustomerPayments. Batch both readers for the current page.
-            $approvedByLead = PaymentAuditTrail::query()
-                ->join('lead_followups as paid_followup', 'paid_followup.id', '=', 'payment_audit_trail.lead_followup_id')
-                ->whereIn('paid_followup.lead_id', $pageLeadIds)
-                ->where('payment_audit_trail.payment_status', PaymentAuditTrail::STATUS_APPROVED)
-                ->groupBy('paid_followup.lead_id')
-                ->selectRaw('paid_followup.lead_id, SUM(payment_audit_trail.paid_amount) AS approved_amount')
-                ->pluck('approved_amount', 'paid_followup.lead_id');
+         $approvedByLead = app(\App\Services\EffectiveCustomerPayments::class)
+    ->approvedTotalsByLead($pageLeadIds);
             $pricingByLead = LeadFollowup::latestPricingSnapshotsForLeads($pageLeadIds);
 
             // Group by lead_id and process
             $mappedPayments = $allPayments
                 ->groupBy('lead_id')
-                ->map(function ($group) use ($auditsByFollowup, $approvedByLead, $pricingByLead) {
+                ->map(function ($group) use ($auditsByFollowup, $approvedByLead, $pricingByLead,$referencesByLead) {
                     // Get the latest followup entry
                     $latest = $group->sortByDesc('created_at')->first();
                     $client = $latest->enquiry->client ?? null;
@@ -410,6 +569,10 @@ class PaymentReviewController extends Controller
                     return (object) [
                         'followup_id' => $latest->id,
                         'lead_id' => $latest->lead_id,
+                        'payment_references' => $referencesByLead->get(
+                            $latest->lead_id,
+                            []
+                        ),
                         'first_name' => $client->name ?? '',
                         'phone_number' => $client->contact_number ?? '',
                         'email' => $client->email ?? '',
@@ -580,11 +743,17 @@ class PaymentReviewController extends Controller
                     'payment_method' => $followupRecord ? $followupRecord->payment_method : $auditTrail->payment_method,
                     'paid_date' => $followupRecord ? $followupRecord->paid_date : $auditTrail->paid_date,
                     'audit_trail' => [
-                        'payment_method' => $auditTrail->payment_method,
-                        'paid_date' => $auditTrail->paid_date,
-                        'narration' => $auditTrail->narration,
-                        'payment_status' => $auditTrail->payment_status
-                    ]
+                    'payment_method' => $auditTrail->payment_method,
+                    'paid_date' => $auditTrail->paid_date,
+                    'narration' => $auditTrail->narration,
+                    'payment_reference' => $auditTrail->payment_reference,
+                    'payment_references' =>
+                        \App\Services\Payments\PaymentReferenceExtractor::forPayment(
+                            $auditTrail->payment_reference,
+                            $auditTrail->narration
+                        ),
+                    'payment_status' => $auditTrail->payment_status
+                ]
                 ];
             });
 
@@ -672,7 +841,13 @@ return response()->json([
         $validator = $request->validate([
             'payment_method' => 'required|string',
             'received_date' => 'required|date|before_or_equal:today',
-            'narration' => 'nullable|string'
+            'narration' => 'nullable|string',
+            'payment_reference' => [
+            'nullable',
+            'string',
+            'max:150',
+            'regex:/^[A-Za-z0-9_\/-]+$/',
+             ],
         ]);
 
         if (!$validator) {
@@ -681,6 +856,8 @@ return response()->json([
                 'message' => 'Validation failed'
             ], 422);
         }
+
+        $this->ensurePaymentReferenceAvailable($request);
 
        $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
             \App\Models\UserType::SUPER_ADMIN,
@@ -882,8 +1059,16 @@ return response()->json([
         $request->validate([
             'payment_method' => 'required|string',
             'received_date' => 'required|date|before_or_equal:today',
-            'narration' => 'nullable|string'
+            'narration' => 'nullable|string',
+            'payment_reference' => [
+            'nullable',
+            'string',
+            'max:150',
+            'regex:/^[A-Za-z0-9_\/-]+$/',
+            ],
         ]);
+
+        $this->ensurePaymentReferenceAvailable($request);
 
        $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
             \App\Models\UserType::SUPER_ADMIN,
@@ -1359,18 +1544,19 @@ try {
                 return $response;
             }
 
-            $filters = [
-                'service_date' => $request->input('service_date'),
-                'service_name' => $request->input('service_name'),
-                'status' => $request->input('status'),
-                'payment_status' => $request->input('payment_status'),
-                'from_date' => $request->input('from_date'),
-                'to_date' => $request->input('to_date'),
-            ];
+           $filters = [
+            'service_date' => $request->input('service_date'),
+            'service_name' => $request->input('service_name'),
+            'status' => $this->paymentReviewStatus($request),
+            'payment_status' => $request->input('payment_status'),
+            'search' => $request->input('search'),
+            'from_date' => $request->input('from_date'),
+            'to_date' => $request->input('to_date'),
+        ];
 
             $fileName = 'payment_reports_' . date('Y-m-d_H-i-s') . '.xlsx';
 
-            return Excel::download(new PaymentReportExport($filters), $fileName);
+            return Excel::download(new PaymentReportExport($filters, matchReviewVisibility: true), $fileName);
         } catch (\Exception $e) {
             Log::error('Error exporting payment report: ' . $e->getMessage());
             return redirect()->back()->with('error', 'Error exporting payment report: ' . $e->getMessage());

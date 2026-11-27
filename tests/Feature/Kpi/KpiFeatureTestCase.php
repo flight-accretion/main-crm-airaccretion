@@ -290,6 +290,7 @@ abstract class KpiFeatureTestCase extends TestCase
             $table->decimal('paid_amount', 15, 2)->nullable();
             $table->timestamp('paid_date')->nullable();
             $table->string('payment_method')->nullable();
+            $table->string('payment_reference', 150)->nullable()->index();
             $table->text('file')->nullable();
             $table->text('narration')->nullable();
             $table->integer('payment_status')->nullable();
