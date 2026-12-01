@@ -117,6 +117,7 @@ class HrDashboardDataService
         $targets = $targets->filter(fn ($target) => $target->incentive_enabled);
         $service = app(\App\Services\TargetIncentiveService::class);
         $service->primeTeams($targets->where('incentive_basis', 'team')->pluck('sales_executive_id'));
+        $service->primeEligibility($targets);
         $end = $period->isSameMonth(now()) ? now() : $period->copy()->endOfMonth();
         $ledger = $targets->isEmpty() ? collect() : $service->ledgerForPeriod($period->copy()->startOfMonth(), $end);
         $amounts = $targets->map(fn ($target) => $service->calculate($target, $ledger)['incentive']);

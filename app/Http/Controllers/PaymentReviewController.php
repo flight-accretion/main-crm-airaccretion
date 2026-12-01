@@ -25,27 +25,22 @@ public static function paymentReferenceLeadIds(string $search): array
 {
     $search = trim($search);
 
-    // Only reference-like search input is considered.
-    if (
-        strlen($search) > 150 ||
-        !preg_match('/^[A-Za-z0-9_\/-]+$/D', $search)
-    ) {
+    // Payment references may use any provider format.
+    if ($search === '' || mb_strlen($search) > 150) {
         return [];
     }
 
-    $needle = strtolower($search);
+    // Policy (App\Support\PaymentReviewSearch): exact, ASCII-only
+    // case-insensitive; non-ASCII characters must match exactly.
+    $needle = \App\Support\PaymentReviewSearch::asciiLower($search);
     $hasReferenceColumn = PaymentAuditTrail::hasPaymentReferenceColumn();
     $searchNarration = strlen($needle) >= 8;
     if (!$hasReferenceColumn && !$searchNarration) {
         return [];
     }
 
-    // Escape LIKE wildcard characters.
-    $escaped = str_replace(
-        ['!', '%', '_'],
-        ['!!', '!%', '!_'],
-        $needle
-    );
+    // Escape LIKE wildcard characters (% and _ are literal).
+    $escaped = \App\Support\PaymentReviewSearch::escapeLike($needle);
 
     $matchingLeadIds = [];
 
@@ -65,7 +60,7 @@ public static function paymentReferenceLeadIds(string $search): array
             // Dedicated reference: exact, case-insensitive.
             if ($hasReferenceColumn) {
                 $query->whereRaw(
-                    'LOWER(ref_audits.payment_reference) = ?',
+                    \App\Support\PaymentReviewSearch::asciiLowerSql('ref_audits.payment_reference') . ' = ?',
                     [$needle]
                 );
             }
@@ -74,7 +69,7 @@ public static function paymentReferenceLeadIds(string $search): array
             // The extractor below verifies the actual ID.
             if ($searchNarration) {
                 $query->orWhereRaw(
-                    "LOWER(COALESCE(ref_audits.narration, '')) LIKE ? ESCAPE '!'",
+                    \App\Support\PaymentReviewSearch::asciiLowerSql("COALESCE(ref_audits.narration, '')") . " LIKE ? ESCAPE '!'",
                     ['%' . $escaped . '%']
                 );
             }
@@ -223,6 +218,25 @@ public static function paymentReferenceLeadIds(string $search): array
         ]);
     }
 
+    /**
+     * Log full exception detail server-side and return a fixed, safe message
+     * for the browser (no SQL, driver or stack text). The caller has already
+     * rolled the transaction back, so nothing partial is saved.
+     */
+    private function safeDecisionError(string $action, \Throwable $e): string
+    {
+        Log::error('Payment review decision failed', [
+            'action' => $action,
+            'route' => optional(request()->route())->getName(),
+            'user_id' => auth()->id(),
+            'exception' => get_class($e),
+            'error' => $e->getMessage(),
+            'file' => $e->getFile() . ':' . $e->getLine(),
+        ]);
+
+        return 'The payment could not be ' . $action . ' because of a server error. No changes were saved. Please try again or contact support.';
+    }
+
     private function ensurePaymentReferenceAvailable(Request $request): void
     {
         if ($request->filled('payment_reference') && !PaymentAuditTrail::hasPaymentReferenceColumn()) {
@@ -300,6 +314,15 @@ public static function paymentReferenceLeadIds(string $search): array
             return redirect()->route('login');
         }
 
+        $request->validate([
+            'approved_from' => ['nullable', 'date_format:Y-m-d'],
+            'approved_to' => [
+                'nullable',
+                'date_format:Y-m-d',
+                'after_or_equal:approved_from',
+            ],
+        ]);
+
         try {
             // Get query parameters for filtering
             $serviceDate = $request->input('service_date');
@@ -308,6 +331,9 @@ public static function paymentReferenceLeadIds(string $search): array
              $status = $this->paymentReviewStatus($request);
             $fromDate = $request->input('from_date');
             $toDate = $request->input('to_date');
+            $approvedFrom = $request->input('approved_from');
+            $approvedTo = $request->input('approved_to');
+            $hasApprovalDateFilter = filled($approvedFrom) || filled($approvedTo);
             $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
 
             // Base query for payment-related followups
@@ -315,13 +341,9 @@ public static function paymentReferenceLeadIds(string $search): array
                 'enquiry.client.country',
                 'enquiry.client.city',
                 'enquiry.rideSegments'
-            ])
-                ->whereNotNull('received_amount')
-                ->where('received_amount', '>', 0)
-                ->whereIn('status', [
-                    LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
-                    LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                ]);
+            ]);
+            // Shared with the export: includes Approve All installments exactly once.
+            \App\Support\PaymentReviewSearch::applyPaymentRows($query);
 
             if ($fromDate && $toDate) {
                 $query->whereBetween('created_at', [
@@ -334,42 +356,58 @@ public static function paymentReferenceLeadIds(string $search): array
                 $query->where('created_at', '<=', Carbon::parse($toDate)->endOfDay());
             }
 
+
+if ($hasApprovalDateFilter) {
+    $query->whereHas('paymentAuditTrail', function ($auditQuery) use (
+        $approvedFrom,
+        $approvedTo
+    ) {
+        $auditQuery->where(
+            'payment_status',
+            PaymentAuditTrail::STATUS_APPROVED
+        );
+
+        $auditQuery->whereExists(function ($eventQuery) use (
+            $approvedFrom,
+            $approvedTo
+        ) {
+            $eventQuery->selectRaw('1')
+                ->from('activity_audits as approval_events')
+                ->whereColumn(
+                    'approval_events.entity_id',
+                    'payment_audit_trail.id'
+                )
+                ->where(
+                    'approval_events.entity_type',
+                    PaymentAuditTrail::class
+                )
+                ->where('approval_events.module', 'payment')
+                ->where('approval_events.action', 'approved');
+
+            if ($approvedFrom) {
+                $eventQuery->whereDate(
+                    'approval_events.created_at',
+                    '>=',
+                    $approvedFrom
+                );
+            }
+
+            if ($approvedTo) {
+                $eventQuery->whereDate(
+                    'approval_events.created_at',
+                    '<=',
+                    $approvedTo
+                );
+            }
+        });
+    });
+}
+
             $referenceLeadIds = [];
 
             if ($request->filled('search')) {
-                $search = trim($request->input('search'));
-                $referenceLeadIds = self::paymentReferenceLeadIds($search);
-                $serviceIds = Service::where('service', 'ilike', '%' . $search . '%')->pluck('id')->all();
-                $extraServiceIds = ExtraService::where('extra_service', 'ilike', '%' . $search . '%')->pluck('id')->all();
-
-                $query->where(function ($q) use (
-                $search,
-                $serviceIds,
-                $extraServiceIds,
-                $referenceLeadIds,
-            ) {
-                    $q->where('followup_note', 'ilike', '%' . $search . '%')
-                        ->orWhere('payment_method', 'ilike', '%' . $search . '%')
-                        ->orWhereIn('lead_id', $referenceLeadIds)
-                        ->orWhereHas('enquiry.client', function ($clientQuery) use ($search) {
-                            $clientQuery->where('name', 'ilike', '%' . $search . '%')
-                                ->orWhere('email', 'ilike', '%' . $search . '%')
-                                ->orWhere('contact_number', 'ilike', '%' . $search . '%')
-                                ->orWhere('alternate_number', 'ilike', '%' . $search . '%');
-                        })
-                        ->orWhereHas('enquiry.rideSegments', function ($rideQuery) use ($search) {
-                            $rideQuery->where('from_place', 'ilike', '%' . $search . '%')
-                                ->orWhere('to_place', 'ilike', '%' . $search . '%');
-                        });
-
-                    foreach ($serviceIds as $serviceId) {
-                        $q->orWhereRaw('service_ids::text ILIKE ?', ['%' . $serviceId . '%']);
-                    }
-
-                    foreach ($extraServiceIds as $extraServiceId) {
-                        $q->orWhereRaw('extra_service_ids::text ILIKE ?', ['%' . $extraServiceId . '%']);
-                    }
-                });
+                // Shared with PaymentReportExport; LIKE wildcards are literal.
+                $referenceLeadIds = \App\Support\PaymentReviewSearch::apply($query, (string) $request->input('search'));
             }
             // Apply service date filter
             if ($serviceDate) {
@@ -419,7 +457,12 @@ public static function paymentReferenceLeadIds(string $search): array
 }
             }
 
-           if ($status !== 'all' && $status !== 3 && $status !== 4) {
+          if (
+    !$hasApprovalDateFilter
+    && $status !== 'all'
+    && $status !== 3
+    && $status !== 4
+) {
 
     $visibleLeadIds = (clone $query)
         ->setEagerLoads([])
@@ -632,9 +675,31 @@ public static function paymentReferenceLeadIds(string $search): array
         $oldestStale = (clone $stale)->with('enquiry.client')->orderBy('created_at')->first();
         $oldest = (clone $pending)->min('created_at');
 
-        $approvedToday = PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
-            ->whereBetween('updated_at', [now()->startOfDay(), now()->endOfDay()])->get(['paid_amount', 'created_at', 'updated_at']);
-        $decisionHours = $approvedToday->map(fn ($a) => $a->created_at && $a->updated_at ? $a->created_at->diffInMinutes($a->updated_at) / 60 : null)->filter(fn ($h) => $h !== null);
+        // Approval time comes from the recorded approval event (same source as the
+        // approved_from/approved_to filter), never from created_at/updated_at.
+        $approvalEvents = function ($events) {
+            $events->from('activity_audits as approval_events')
+                ->whereColumn('approval_events.entity_id', 'payment_audit_trail.id')
+                ->where('approval_events.entity_type', PaymentAuditTrail::class)
+                ->where('approval_events.module', 'payment')
+                ->where('approval_events.action', 'approved');
+        };
+        // ActivityAuditService records approvals best-effort; without its table there
+        // is no reliable approval time, so the card shows none instead of failing.
+        $approvedToday = !\Illuminate\Support\Facades\Schema::hasTable('activity_audits') ? collect() : PaymentAuditTrail::where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
+            ->select(['payment_audit_trail.id', 'payment_audit_trail.paid_amount', 'payment_audit_trail.created_at'])
+            ->selectSub(function ($events) use ($approvalEvents) {
+                $approvalEvents($events);
+                $events->selectRaw('MAX(approval_events.created_at)');
+            }, 'approved_event_at')
+            ->whereExists(function ($events) use ($approvalEvents) {
+                $approvalEvents($events);
+                $events->selectRaw('1')
+                    ->whereBetween('approval_events.created_at', [now()->startOfDay(), now()->endOfDay()]);
+            })
+            ->get();
+        $decisionHours = $approvedToday->map(fn ($a) => $a->created_at && $a->approved_event_at
+            ? $a->created_at->diffInMinutes(Carbon::parse($a->approved_event_at)) / 60 : null)->filter(fn ($h) => $h !== null);
 
         return [
             'pending_count' => (clone $pending)->count(),
@@ -693,15 +758,20 @@ public static function paymentReferenceLeadIds(string $search): array
             ->sum('paid_amount');
 
         // Get payment history for this lead from PaymentAuditTrail (to avoid duplicates)
-        $paymentHistory = PaymentAuditTrail::withReversed()->with(['leadFollowup.followedBy'])->when(app(\App\Services\EffectiveCustomerPayments::class)->available(), fn ($q) => $q->with('reversal'))
+        // Resolved once per request, not per history row or per field.
+        $reversalsAvailable = \App\Support\PaymentReversalPresenter::available();
+        $actorCanReverse = $reversalsAvailable && \App\Support\PaymentApprovalAccess::allows(auth()->user());
+        $paymentHistory = PaymentAuditTrail::withReversed()
+            ->with(array_merge(['leadFollowup.followedBy'], \App\Support\PaymentReversalPresenter::with($reversalsAvailable)))
             ->whereHas('leadFollowup', function ($query) use ($followup) {
                 $query->where('lead_id', $followup->lead_id);
             })
             ->orderBy('created_at', 'desc')
             ->get()
-            ->map(function ($auditTrail) {
+            ->map(function ($auditTrail) use ($reversalsAvailable, $actorCanReverse) {
                 $followupRecord = $auditTrail->leadFollowup;
-                $reversal = app(\App\Services\EffectiveCustomerPayments::class)->available() ? $auditTrail->reversal : null;
+                $reversal = $reversalsAvailable ? $auditTrail->reversal : null;
+                $reversalDetails = \App\Support\PaymentReversalPresenter::details($auditTrail, $reversalsAvailable);
 
                 // Determine status text based on audit trail payment_status
                 $statusText = '';
@@ -727,10 +797,13 @@ public static function paymentReferenceLeadIds(string $search): array
                      'amount' => $auditTrail->paid_amount,
                     'payment_audit_id' => $auditTrail->id,
                     'reversed' => $reversal !== null,
-                    'reversal' => $reversal,
-                    'can_reverse' => app(\App\Services\EffectiveCustomerPayments::class)->available()
-                        && $reversal === null && (int) $auditTrail->payment_status === 1 && (float) $auditTrail->paid_amount > 0
-                        && in_array(auth()->user()?->userType?->user_type, [\App\Models\UserType::SUPER_ADMIN, \App\Models\UserType::OWNER], true),
+                    'reversal' => $reversal?->makeHidden('actor'),
+                    'can_reverse' => $actorCanReverse
+                        && $reversal === null && (int) $auditTrail->payment_status === 1 && (float) $auditTrail->paid_amount > 0,
+                    'reversal_reason' => $reversalDetails['reversal_reason'],
+                    'reversed_at' => $reversalDetails['reversed_at'],
+                    'reversed_by_name' => $reversalDetails['reversed_by_name'],
+                    'reversed_by_role' => $reversalDetails['reversed_by_role'],
                     'total_amount' => $followupRecord ? $followupRecord->total_amount : 0,
                     'status' => $auditTrail->payment_status,
                     'status_text' => $statusText,
@@ -839,16 +912,31 @@ return response()->json([
         }
 
         $validator = $request->validate([
-            'payment_method' => 'required|string',
+            'payment_method' => ['required', 'string', new \App\Rules\SafeText()],
             'received_date' => 'required|date|before_or_equal:today',
-            'narration' => 'nullable|string',
+            'narration' => ['nullable', 'string', new \App\Rules\SafeText()],
+            // Any banking/provider format (spaces, punctuation, leading zeros) is
+            // stored exactly; only NUL/control bytes and invalid UTF-8 are refused.
             'payment_reference' => [
-            'nullable',
-            'string',
-            'max:150',
-            'regex:/^[A-Za-z0-9_\/-]+$/',
-             ],
+                'nullable',
+                'string',
+                // Implicit rule: also runs for trim-empty input (NUL, VT, spaces),
+                // which Laravel otherwise skips for max/SafeText. Max 150 chars.
+                new \App\Rules\PaymentReferenceInput(),
+            ],
         ]);
+
+        // PaymentReferenceInput has checked the original input before normalization.
+        // Keep the previous business behavior: trim outer whitespace only.
+        if ($request->has('payment_reference')
+            && is_string($request->input('payment_reference'))) {
+
+            $reference = trim($request->input('payment_reference'));
+
+            $request->merge([
+                'payment_reference' => $reference === '' ? null : $reference,
+            ]);
+        }
 
         if (!$validator) {
             return response()->json([
@@ -958,7 +1046,7 @@ return response()->json([
             DB::rollback();
             return response()->json([
                 'success' => false,
-                'message' => 'Error approving payment: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('approved', $e)
             ], 500);
         }
     }
@@ -1044,7 +1132,7 @@ return response()->json([
             DB::rollback();
             return response()->json([
                 'success' => false,
-                'message' => 'Error rejecting payment: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('rejected', $e)
             ], 500);
         }
     }
@@ -1057,16 +1145,31 @@ return response()->json([
         }
 
         $request->validate([
-            'payment_method' => 'required|string',
+            'payment_method' => ['required', 'string', new \App\Rules\SafeText()],
             'received_date' => 'required|date|before_or_equal:today',
-            'narration' => 'nullable|string',
+            'narration' => ['nullable', 'string', new \App\Rules\SafeText()],
+            // Any banking/provider format (spaces, punctuation, leading zeros) is
+            // stored exactly; only NUL/control bytes and invalid UTF-8 are refused.
             'payment_reference' => [
-            'nullable',
-            'string',
-            'max:150',
-            'regex:/^[A-Za-z0-9_\/-]+$/',
+                'nullable',
+                'string',
+                // Implicit rule: also runs for trim-empty input (NUL, VT, spaces),
+                // which Laravel otherwise skips for max/SafeText. Max 150 chars.
+                new \App\Rules\PaymentReferenceInput(),
             ],
         ]);
+
+        // PaymentReferenceInput has checked the original input before normalization.
+        // Keep the previous business behavior: trim outer whitespace only.
+        if ($request->has('payment_reference')
+            && is_string($request->input('payment_reference'))) {
+
+            $reference = trim($request->input('payment_reference'));
+
+            $request->merge([
+                'payment_reference' => $reference === '' ? null : $reference,
+            ]);
+        }
 
         $this->ensurePaymentReferenceAvailable($request);
 
@@ -1160,7 +1263,7 @@ return response()->json([
             Log::error('Error approving payment history: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Error approving payment: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('approved', $e)
             ], 500);
         }
     }
@@ -1249,7 +1352,7 @@ return response()->json([
             Log::error('Error rejecting payment history: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Error rejecting payment: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('rejected', $e)
             ], 500);
         }
     }
@@ -1260,11 +1363,28 @@ return response()->json([
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
+        // Same field rules as individual/history approval. References are per
+        // installment (payment_references[<followup id>]) because each installment
+        // can carry a different bank/UPI ID; all input is validated before any write.
         $request->validate([
-            'payment_method' => 'required|string',
+            'payment_method' => ['required', 'string', new \App\Rules\SafeText()],
             'received_date' => 'required|date|before_or_equal:today',
-            'narration' => 'nullable|string'
+            'narration' => ['nullable', 'string', new \App\Rules\SafeText()],
+            'payment_references' => ['nullable', 'array', 'max:100'],
+            'payment_references.*' => ['nullable', 'string', new \App\Rules\PaymentReferenceInput()],
         ]);
+        $bulkReferences = [];
+        foreach ((array) $request->input('payment_references', []) as $followupKey => $value) {
+            $value = is_string($value) ? trim($value) : '';
+            if ($value !== '') {
+                $bulkReferences[(string) $followupKey] = $value;
+            }
+        }
+        if ($bulkReferences && !PaymentAuditTrail::hasPaymentReferenceColumn()) {
+            throw ValidationException::withMessages([
+                'payment_references' => 'Payment references are temporarily unavailable. Try again after the database update.',
+            ]);
+        }
 
        $canSelectPastDate = in_array(auth()->user()->authorizationRole(), [
             \App\Models\UserType::SUPER_ADMIN,
@@ -1326,6 +1446,18 @@ try {
     return !$alreadyFinalized;
 });
 
+            // Every supplied reference must belong to an installment approved by
+            // this request; otherwise nothing is written.
+            $unknownReferences = array_diff(
+                array_keys($bulkReferences),
+                $followupsToProcess->pluck('id')->map(fn ($followupId) => (string) $followupId)->all()
+            );
+            if ($unknownReferences) {
+                throw ValidationException::withMessages([
+                    'payment_references' => 'Payment references were supplied for installments that are not awaiting approval on this booking. No payments were approved.',
+                ]);
+            }
+
           foreach ($followupsToProcess as $followup) {
 
     $followup = LeadFollowup::whereKey($followup->id)
@@ -1360,6 +1492,10 @@ try {
                     $auditTrail->payment_method = $request->payment_method;
                     $auditTrail->paid_date = $parsedPaidDate;
                     $auditTrail->narration = $request->narration ?? ($auditTrail->narration . ' [Approved via Approve All]');
+                    // A supplied reference replaces; otherwise the stored one is kept.
+                    if (isset($bulkReferences[(string) $followup->id])) {
+                        $auditTrail->payment_reference = $bulkReferences[(string) $followup->id];
+                    }
                     $auditTrail->save();
                     Log::info('Audit trail updated for followup ID: ' . $followup->id);
                 } else {
@@ -1371,7 +1507,9 @@ try {
                         'payment_method' => $request->payment_method,
                         'narration' => $request->narration ?? 'Payment approved via Approve All',
                         'payment_status' => 1, // 1 = Approve
-                        'created_by' => auth()->id()
+                        'created_by' => auth()->id(),
+                        ...(isset($bulkReferences[(string) $followup->id])
+                            ? ['payment_reference' => $bulkReferences[(string) $followup->id]] : []),
                     ]);
                 }
 
@@ -1399,12 +1537,16 @@ try {
                 'success' => true,
                 'message' => "Successfully approved {$processedCount} payments."
             ]);
+        } catch (ValidationException $e) {
+            // Invalid bulk input: nothing was written.
+            DB::rollback();
+            throw $e;
         } catch (\Exception $e) {
             DB::rollback();
             Log::error('Error approving all payments: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Error approving payments: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('approved', $e)
             ], 500);
         }
     }
@@ -1532,14 +1674,28 @@ try {
             Log::error('Error rejecting all payments: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Error rejecting payments: ' . $e->getMessage()
+                'message' => $this->safeDecisionError('rejected', $e)
             ], 500);
         }
     }
 
-    public function export(Request $request)
-    {
-        try {
+
+public function export(Request $request)
+{
+    $request->validate([
+        'approved_from' => [
+            'nullable',
+            'date_format:Y-m-d',
+        ],
+        'approved_to' => [
+            'nullable',
+            'date_format:Y-m-d',
+            'after_or_equal:approved_from',
+        ],
+    ]);
+
+    try {
+
             if ($response = $this->abortLargeUnfilteredExport($request)) {
                 return $response;
             }
@@ -1552,6 +1708,8 @@ try {
             'search' => $request->input('search'),
             'from_date' => $request->input('from_date'),
             'to_date' => $request->input('to_date'),
+            'approved_from' => $request->input('approved_from'),
+             'approved_to' => $request->input('approved_to'),
         ];
 
             $fileName = 'payment_reports_' . date('Y-m-d_H-i-s') . '.xlsx';
@@ -1559,7 +1717,7 @@ try {
             return Excel::download(new PaymentReportExport($filters, matchReviewVisibility: true), $fileName);
         } catch (\Exception $e) {
             Log::error('Error exporting payment report: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Error exporting payment report: ' . $e->getMessage());
+            return redirect()->back()->with('error', 'The payment report could not be exported because of a server error. Please try again or contact support.');
         }
     }
 }

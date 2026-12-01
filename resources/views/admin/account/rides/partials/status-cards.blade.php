@@ -235,7 +235,14 @@
                             </span>
 
 
-                            @if($refundDue > 0)
+                            @if(isset($refund['assessed']) && (float) $refund['assessed'] > 0)
+
+                                {{-- Distinct figures: authorized vs actual refund cash vs balance. --}}
+                                <span class="rs-refund-timeline-due" data-refund-assessed>Assessed ₹{{ number_format((float) $refund['assessed'], 2) }}</span>
+                                <span class="rs-refund-timeline-due" data-refund-paid>Paid ₹{{ number_format((float) ($refund['paid'] ?? 0), 2) }}</span>
+                                <span class="rs-refund-timeline-due" data-refund-outstanding>Outstanding ₹{{ number_format($refundDue, 2) }}</span>
+
+                            @elseif($refundDue > 0)
 
                                 <span class="rs-refund-timeline-due">
 

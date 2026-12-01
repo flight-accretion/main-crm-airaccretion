@@ -96,6 +96,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
         'enquiry.vouchers',
         'serviceAddress'
     ])
+    ->active()
     ->whereHas('enquiry.vouchers', function ($q) {
         $q->where('status', 1);
     })
@@ -4597,6 +4598,22 @@ if ($transactionId !== null) {
                     'message' =>
                         'This customer refund is already completed. You can view the saved refund details, but it cannot be reopened from this form.',
                 ], 409);
+            }
+
+            // Shared financial guard (under the lead lock), same rules as the
+            // Refund Queue: never above current effective approved cash.
+            $guardError = app(\App\Services\Rides\LegacyCustomerRefundGuard::class)->saveError(
+                (string) $followup->lead_id,
+                $existingRefund,
+                $request->original_amount,
+                $request->refund_amount
+            );
+            if ($guardError) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $guardError,
+                    'errors' => ['refund_amount' => [$guardError]],
+                ], 422);
             }
 
             // Preserve the existing legacy payload.

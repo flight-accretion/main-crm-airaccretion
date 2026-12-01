@@ -387,7 +387,19 @@ if (!$existingRefund) {
                     $staffName = $lead->representative->name ?? 'N/A';
                 }
 
+                // Distinct Assessed / Paid / Outstanding / Status (shared rule).
+                $refundPosition = app(\App\Services\Rides\CustomerRefundWorkflowService::class)->position(
+                    $existingRefund,
+                    $customerSettlement,
+                    \App\Services\Rides\CustomerRefundWorkflowService::cents($receivedAmount)
+                );
+
                 $refundsData[] = [
+                    'refund_assessed' => $refundPosition['assessed'],
+                    'refund_paid' => $refundPosition['paid'],
+                    'refund_outstanding' => $refundPosition['outstanding'],
+                    'refund_status_label' => $refundPosition['status'],
+                    'refund_stale' => $refundPosition['stale'],
                     'id' => $ride->id,
                     'lead_id' => $ride->lead_id,
                     'invoice_id' => $invoiceIdValue,
@@ -1008,6 +1020,27 @@ if ($selectedRefundId) {
                 ], 409);
             }
 
+            // Shared financial guard (under the lead lock): the legacy refund
+            // may never exceed current effective approved customer cash.
+            // Operations/Admin own Original Amount; Accounts saves are checked
+            // against the stored assessment.
+            $guardOriginal = ($isOperations || $isAdmin)
+                ? $request->original_amount
+                : ($existingRefund?->original_amount ?? $request->original_amount);
+            $guardError = app(\App\Services\Rides\LegacyCustomerRefundGuard::class)->saveError(
+                (string) $followup->lead_id,
+                $existingRefund,
+                $guardOriginal,
+                $request->refund_amount
+            );
+            if ($guardError) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $guardError,
+                    'errors' => ['refund_amount' => [$guardError]],
+                ], 422);
+            }
+
             // Build update/create payload only with allowed fields for the current role
             $payload = [];
 
@@ -1265,6 +1298,17 @@ if ($selectedRefundId) {
                         'message' =>
                             'This refund is managed in Ride Status. Please check the saved refund payment and outstanding balance there.',
                     ], 409);
+                }
+
+                // Duplicate completion, stale assessment (cash fell after the
+                // assessment) and over-refund are rejected by the shared guard.
+                $guardError = app(\App\Services\Rides\LegacyCustomerRefundGuard::class)
+                    ->completionError((string) $leadId, $refund);
+                if ($guardError) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $guardError,
+                    ], (int) $refund->status === 2 ? 409 : 422);
                 }
 
                 foreach (
@@ -1651,7 +1695,10 @@ if (!$updated) {
             'original_invoice' => $originalInvoice,
             'voucher' => $voucher,
             'refund_date' => $refund->refund_date ? $refund->refund_date->format('d-m-Y') : Carbon::now()->format('d-m-Y'),
-            'refund_invoice_id' => $refund->refund_invoice_id
+            'refund_invoice_id' => $refund->refund_invoice_id,
+            // Authorized (assessed) vs actual effective refund cash vs balance.
+            // Display only; stored refund and invoice ID are unchanged.
+            'position' => app(\App\Services\Rides\CustomerRefundWorkflowService::class)->positionFor($refund),
         ];
     }
 

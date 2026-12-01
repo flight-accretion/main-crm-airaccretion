@@ -27,7 +27,7 @@ class ProcessWhatsAppAiRepliesCommandTest extends TestCase
             'whatsapp:process-ai-replies',
             [
                 '--limit' => 5,
-                '--watch' => 0.03,
+                '--watch' => 0.5,
                 '--sleep' => 0.01,
             ]
         )->assertExitCode(0);

@@ -47,7 +47,8 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         });
         require_once base_path('database/migrations/2025_09_06_160536_create_targets_table.php');
         require_once base_path('database/migrations/2026_10_14_180000_add_incentive_settings_to_targets.php');
-        (new \CreateTargetsTable())->up(); (new \AddIncentiveSettingsToTargets())->up();
+        require_once base_path('database/migrations/2026_11_28_120000_add_incentive_eligibility_slab_amount_to_targets.php');
+        (new \CreateTargetsTable())->up(); (new \AddIncentiveSettingsToTargets())->up(); (new \AddIncentiveEligibilitySlabAmountToTargets())->up();
         foreach (['manager'=>'manager','sales'=>'own','operations'=>'operations','unconfigured'=>'own'] as $name=>$role) {
             $this->people[$name]=User::create(['name'=>$name==='sales'?'=Sales Person':ucfirst($name).' Person','user_type_id'=>$role,'status'=>1]);
         }
@@ -57,7 +58,9 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         $this->saleIds['manager']=$this->sale('manager',500,0,0);
         foreach (['sales'=>'individual','manager'=>'team','operations'=>'company'] as $person=>$basis) {
             Target::create(['id'=>(string)Str::uuid(),'sales_executive_id'=>$this->people[$person]->id,'assigned_by'=>'hr','year'=>2026,'month'=>10,
-                'target_amount'=>100000,'status'=>'active','incentive_enabled'=>true,'incentive_basis'=>$basis,
+                // Slab 500: sales (own 800) and manager (own exactly 500) unlock; operations
+                // has no own sales, so its company incentive stays locked (approved rule 10).
+                'target_amount'=>100000,'incentive_eligibility_slab_amount'=>500,'status'=>'active','incentive_enabled'=>true,'incentive_basis'=>$basis,
                 'incentive_multiplier'=>0.002,'incentive_team_multiplier'=>$basis==='team'?0.005:null,
                 'incentive_product_ids'=>$basis==='company'?[$this->product]:null]);
         }
@@ -65,7 +68,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         DB::table('leads')->where('id',$this->saleIds['manager'])->update(['product_ids'=>'[]']);
     }
 
-    private function sale(string $person, float $gross, float $fee, float $refund, string $paid='2026-10-03', int $status=3): string
+    protected function sale(string $person, float $gross, float $fee, float $refund, string $paid='2026-10-03', int $status=3): string
     {
         $id=(string)Str::uuid(); $followup=(string)Str::uuid();
         DB::table('clients')->insert(['id'=>$id,'name'=>'Client '.$person,'contact_number'=>'9876543210','email'=>'client@example.test']);
@@ -77,7 +80,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         return $id;
     }
 
-    private function download(string $type='csv', ?string $person=null, int $month=10, string $role='hr'): string
+    protected function download(string $type='csv', ?string $person=null, int $month=10, string $role='hr'): string
     {
         auth()->setUser(User::findOrFail($role));
         $request=Request::create('/admin/targets/download-incentive','GET',['year'=>2026,'month'=>$month,'file_type'=>$type,'person_id'=>$person]);
@@ -86,7 +89,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         ob_start(); try { $response->sendContent(); return ob_get_contents(); } finally { ob_end_clean(); }
     }
 
-    private function csv(?string $person=null, int $month=10): array
+    protected function csv(?string $person=null, int $month=10): array
     {
         $csv=$this->download('csv',$person,$month);
         $stream=fopen('php://temp','r+'); fwrite($stream,$csv); rewind($stream); $rows=[];
@@ -94,7 +97,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         fclose($stream); return $rows;
     }
 
-    private function amount($value): float { return (float) str_replace(',', '', (string) $value); }
+    protected function amount($value): float { return (float) str_replace(',', '', (string) $value); }
 
     public function test_detail_preserves_sales_report_columns_net_amounts_and_unique_sales(): void
     {
@@ -105,14 +108,15 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         $this->assertSame(800.0,(float)$data['Client sales'][7]);
         $this->assertSame(1.6,(float)$data['Client sales'][17]);
         $this->assertSame(4.0,(float)$data['Client sales'][19]);
-        $this->assertSame(1.6,(float)$data['Client sales'][20]);
-        $this->assertSame(7.2,(float)$data['Client sales'][21]);
+        // Operations has no own sales: its company incentive is locked by the slab (rule 10).
+        $this->assertSame(0.0,(float)$data['Client sales'][20]);
+        $this->assertSame(5.6,(float)$data['Client sales'][21]);
         $this->assertSame(1.0,(float)$data['Client manager'][18]);
         $this->assertSame(0.0,(float)$data['Client manager'][17]);
         $this->assertSame(0.0,(float)$data['Client manager'][19]);
         $this->assertSame(true,str_contains($data['Client sales'][22],'Manager Person (Team: 4.00)'));
         $total=end($rows); $this->assertSame('TOTAL',$total[0]);
-        $this->assertSame(1300.0,$this->amount($total[7])); $this->assertSame(8.2,$this->amount($total[21]));
+        $this->assertSame(1300.0,$this->amount($total[7])); $this->assertSame(6.6,$this->amount($total[21]));
         $this->assertSame(false,str_starts_with($total[21],'='));
         foreach ((new SalesReportExport(['year'=>2026,'month'=>10]))->generator() as $sale) {
             $expected=array_map(fn($value)=>$value===null?'':(string)$value,(new SalesReportExport())->map($sale));
@@ -134,7 +138,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         $salesRow = collect(array_slice($rows, 1, -1))->firstWhere(0, 'Client sales');
         $this->assertSame(1000.0, $this->amount($salesRow[5]));
         $this->assertSame(800.0, $this->amount($salesRow[7]));
-        $this->assertSame(7.2, $this->amount($salesRow[21]));
+        $this->assertSame(5.6, $this->amount($salesRow[21]));
 
         $path = tempnam(sys_get_temp_dir(), 'incentive-zero-total-');
         try {
@@ -175,7 +179,8 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
 
     public function test_selected_person_uses_their_own_team_or_company_sales_without_other_payouts(): void
     {
-        foreach (['sales'=>[1,1.6],'manager'=>[2,5.0],'operations'=>[1,1.6]] as $person=>[$count,$amount]) {
+        // Operations keeps its eligible company sale visible but earns 0 below its own slab.
+        foreach (['sales'=>[1,1.6],'manager'=>[2,5.0],'operations'=>[1,0.0]] as $person=>[$count,$amount]) {
             $rows=$this->csv($this->people[$person]->id); $this->assertSame($count+2,count($rows));
             $total=end($rows); $this->assertSame($amount,(float)$total[21]);
         }
@@ -195,7 +200,8 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
     {
         DB::table('payment_audit_trail')->delete();
         foreach (range(1,3) as $i) $this->sale('sales',1,0,0);
-        Target::where('sales_executive_id',$this->people['sales']->id)->update(['incentive_multiplier'=>0.005]);
+        // Own sales are exactly 3; a slab of 3 unlocks at the boundary so paise allocation is exercised.
+        Target::where('sales_executive_id',$this->people['sales']->id)->update(['incentive_multiplier'=>0.005,'incentive_eligibility_slab_amount'=>3]);
         $rows=$this->csv($this->people['sales']->id);
         $this->assertSame(0.02,(float)end($rows)[17]);
         $cents=array_map(fn($row)=>(int)round((float)$row[17]*100),array_slice($rows,1,-1)); sort($cents);
@@ -215,10 +221,10 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
             $book->getCalculationEngine()->clearCalculationCache();
             $this->assertSame(['Sales Detail','Employee Summary'],$book->getSheetNames());
             $detail=$book->getSheet(0); $summary=$book->getSheet(1);
-            $this->assertSame(8.2,(float)$detail->getCell('V4')->getOldCalculatedValue());
+            $this->assertSame(6.6,(float)$detail->getCell('V4')->getOldCalculatedValue());
             $this->assertSame('=SUM(V2:V3)',$detail->getCell('V4')->getValue());
             $last=$summary->getHighestDataRow();
-            $this->assertSame(['detail'=>8.2,'summary'=>8.2],['detail'=>(float)$detail->getCell('V4')->getCalculatedValue(),'summary'=>(float)$summary->getCell('K'.$last)->getCalculatedValue()]);
+            $this->assertSame(['detail'=>6.6,'summary'=>6.6],['detail'=>(float)$detail->getCell('V4')->getCalculatedValue(),'summary'=>(float)$summary->getCell('K'.$last)->getCalculatedValue()]);
             $this->assertSame('A2',$detail->getFreezePane());
             $this->assertSame('4CAF50',$detail->getStyle('A1')->getFill()->getStartColor()->getRGB());
             $this->assertSame('#,##0.00',$detail->getStyle('V2')->getNumberFormat()->getFormatCode());
@@ -296,10 +302,14 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         $second=(string)Str::uuid(); DB::table('products')->insert(['id'=>$second,'product'=>'Yacht']);
         DB::table('leads')->where('id',$this->saleIds['sales'])->update(['product_ids'=>json_encode([$this->product,$second])]);
         Target::where('sales_executive_id',$this->people['operations']->id)->update(['incentive_product_ids'=>json_encode([$this->product,$second])]);
-        $rows=$this->csv($this->people['operations']->id); $this->assertSame(1.6,(float)end($rows)[20]);
-        Target::where('sales_executive_id',$this->people['operations']->id)->update(['incentive_product_ids'=>null]);
+        // Below its own slab (no own sales) operations earns nothing on the company base.
+        $rows=$this->csv($this->people['operations']->id); $this->assertSame(0.0,(float)end($rows)[20]);
+        // With own sales at the slab it unlocks; the two-product sale is still paid once.
+        $this->sale('operations',500,0,0);
         $rows=$this->csv($this->people['operations']->id); $this->assertSame(2.6,(float)end($rows)[20]);
-        $this->assertSame(1300.0,$this->amount(end($rows)[7]));
+        Target::where('sales_executive_id',$this->people['operations']->id)->update(['incentive_product_ids'=>null]);
+        $rows=$this->csv($this->people['operations']->id); $this->assertSame(3.6,(float)end($rows)[20]);
+        $this->assertSame(1800.0,$this->amount(end($rows)[7]));
     }
 
     public function test_unconfigured_employee_has_real_sales_but_no_invented_incentive(): void

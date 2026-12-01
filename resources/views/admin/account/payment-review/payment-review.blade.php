@@ -15,7 +15,7 @@
     $currentApproval = request('payment_status', '');
     $chipUrl = fn ($value) => route('admin.account.payment-review', array_filter(array_merge(request()->except(['page', 'payment_status']), ['payment_status' => $value]), fn ($v) => $v !== null && $v !== ''));
 @endphp
-<link rel="stylesheet" href="{{ asset('assets/admin/css/crm/payment-review.css') }}?v=2">
+<link rel="stylesheet" href="{{ asset('assets/admin/css/crm/payment-review.css') }}?v=3">
 <div class="crm-payment-review">
     <header class="pr-heading">
         <div>
@@ -61,6 +61,20 @@
         @if(request('search'))<input type="hidden" name="search" value="{{ request('search') }}">@endif
         <label class="pr-field">Created from<input type="date" name="from_date" value="{{ request('from_date') }}"></label>
         <label class="pr-field">Created to<input type="date" name="to_date" value="{{ request('to_date') }}"></label>
+
+        <label class="pr-field">
+            Approved from
+            <input type="date"
+                name="approved_from"
+                value="{{ request('approved_from') }}">
+        </label>
+
+        <label class="pr-field">
+            Approved to
+            <input type="date"
+                name="approved_to"
+                value="{{ request('approved_to') }}">
+        </label>
         <label class="pr-field">Service
             <select name="service_name">
                 <option value="">All services</option>
@@ -171,6 +185,16 @@
                                 <td data-label="Action">
                                     <a aria-label="Review payment for {{ $payment->first_name }}" class="pr-primary pr-row-btn view-payment-btn"
                                         data-id="{{ $payment->followup_id }}" data-hs-overlay="#view-payment-review">Review</a>
+
+                                    <a
+                                        href="{{ route('admin.leads.view', $payment->lead_id) }}#ld-payments"
+                                        class="pr-ghost"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title="Open payment history and attachments"
+                                    >
+                                        View Attachment
+                                    </a>
                                 </td>
                             </tr>
                         @empty
@@ -266,6 +290,10 @@
                             <!-- Payment history will be populated dynamically -->
                         </div>
                     </section>
+                    {{-- Active booking marker read by prCanActOnFollowup(); set only after a
+                         successful details load and cleared on every new load/failure.
+                         (The old bulk form below stays commented out.) --}}
+                    <input type="hidden" id="payment-followup-id" value="" autocomplete="off">
                 </div>
                 <!-- <div class="box">
                         <div class="box-header flex justify-between items-center">
@@ -392,7 +420,7 @@
                                             <option value="Other">Other</option>
                                             <option value="Net Banking">Net Banking</option>
                                             <option value="Website">Website</option>
-
+                                            <option value="TDS">TDS</option>
                                         </select>
                                     </div>
                                     <div class="xl:col-span-12 col-span-12">
@@ -487,6 +515,26 @@
 
 @push('scripts')
 <script>
+    // Map an AJAX failure to a safe {title, message}. Only JSON string messages
+    // from the server are used (shown with .text()); HTML error pages and 500
+    // details are never displayed. Callers keep the form open, so input stays.
+        function prAjaxError(xhr, action) {
+            const status = xhr ? Number(xhr.status) : 0;
+            const body = xhr && xhr.responseJSON && typeof xhr.responseJSON === 'object' ? xhr.responseJSON : {};
+            const clip = text => String(text).slice(0, 500);
+            const serverMessage = typeof body.message === 'string' ? clip(body.message) : '';
+            const validation = Object.values(body.errors || {}).flat().filter(m => typeof m === 'string').map(clip);
+
+            if (status === 0) return {title: 'Connection Problem', message: 'Could not reach the server. Check your connection and try again. Your entries are kept.'};
+            if (status === 422) return {title: 'Validation Error', message: validation.join(' ') || serverMessage || 'Please check the payment details and try again.'};
+            if (status === 403) return {title: 'Permission Denied', message: serverMessage && serverMessage !== 'Unauthorized.' ? serverMessage : 'You do not have permission to ' + action + '.'};
+            if (status === 401) return {title: 'Signed Out', message: 'You are signed out. Sign in again and retry; nothing was saved.'};
+            if (status === 419) return {title: 'Session Expired', message: 'Your session has expired. Reload the page and try again; nothing was saved.'};
+            if (status === 409) return {title: 'Already Processed', message: serverMessage || 'This payment was already processed. Reload to see the latest status.'};
+            if (status >= 500) return {title: 'Server Error', message: 'The server could not ' + action + '. No changes were saved. Please try again or contact support.'};
+            return {title: 'Request Failed', message: serverMessage || 'Could not ' + action + '. Please try again.'};
+        }
+
     // Function to show error modal
         function showErrorModal(title, message) {
             $('#error-message-title').text(title || 'Error');
@@ -619,10 +667,51 @@
                 }
             });
 
+            let prDetailsRequestVersion = 0;
+            let prReviewReady = false;
+            let prCurrentFollowupId = null;
 
+            function prDisablePaymentActions() {
+                prReviewReady = false;
+                prCurrentFollowupId = null;
+
+                $('#payment-followup-id').val('');
+
+                $('#approve-payment-btn, #reject-payment-btn')
+                    .prop('disabled', true)
+                    .addClass('opacity-50 cursor-not-allowed');
+
+                $('#payment-history-container')
+                    .empty()
+                    .text('Loading payment history...');
+
+                $('#pr-open-lead').attr('href', '#').prop('hidden', true);
+                $('#pr-review-status, #pr-verdict-note').prop('hidden', true);
+
+                $('#total-amount, #paid-amount, #balance-amount').text('—');
+
+                $('#client-name, #client-phone, #client-whatsapp, #client-email, #client-country, #client-city, #client-address')
+                    .text('-');
+
+                $('#travel-information-container, #service-name, #extra-services')
+                    .empty();
+
+                $('#pr-received-at').text('');
+            }
+
+            function prCanActOnFollowup(followupId) {
+                return prReviewReady &&
+                    prCurrentFollowupId !== null &&
+                    String(prCurrentFollowupId) === String(followupId) &&
+                    String($('#payment-followup-id').val()) === String(followupId);
+            }
             // Load payment details function
             function loadPaymentDetails(followupId) {
-                $.ajax({
+            const requestVersion = ++prDetailsRequestVersion;
+
+            prDisablePaymentActions();
+
+            $.ajax({
                     url: `/admin/account/payment-review/${followupId}`,
                     type: 'GET',
                     dataType: 'json',
@@ -637,7 +726,21 @@
                         $('#pr-received-at').text('');
                     },
                     success: function(response) {
-                        const {
+                    if (requestVersion !== prDetailsRequestVersion) {
+                        return;
+                    }
+
+                    if (!response || !response.followup ||
+                        String(response.followup.id) !== String(followupId)) {
+                        prDisablePaymentActions();
+                        showErrorModal(
+                            'Payment Details Error',
+                            'The requested payment could not be verified.'
+                        );
+                        return;
+                    }
+
+                    const {
                         followup,
                         client,
                         representative,
@@ -747,12 +850,25 @@
                         // Status 3 = Full Payment Received, 4 = Partial Payment Received
                         // These payments need to be approved or rejected for audit purposes
                         $('#approve-payment-btn, #reject-payment-btn').show();
+
+                        prCurrentFollowupId = followup.id;
+                        prReviewReady = true;
                     },
-                    error: function(xhr, status, error) {
-                        console.error('Error loading payment details:', error);
-                        alert('Error loading payment details. Please try again.');
-                    }
-                });
+                  error: function(xhr, status, error) {
+                if (requestVersion !== prDetailsRequestVersion) {
+                    return;
+                }
+
+                prDisablePaymentActions();
+
+                $('#client-name-header').text('Unable to load payment');
+                $('#pr-sales-person-name').text('-');
+
+                const failure = prAjaxError(xhr, 'load the payment details');
+
+                showErrorModal(failure.title, failure.message);
+            }
+                            });
             }
 
             // Fills the dialog's status pill, lead link, received time and match note. Reads only; changes nothing.
@@ -875,6 +991,13 @@
 
             // Submit payment action
             function submitPaymentAction(followupId, action, data) {
+     if (!prCanActOnFollowup(followupId)) {
+            showErrorModal(
+                'Invalid Payment Selection',
+                'Reload the correct booking before processing payment.'
+            );
+            return;
+        }
                 $.ajax({
                     url: `/admin/account/payment-review/${followupId}/${action}`,
                     type: 'POST',
@@ -895,13 +1018,15 @@
                         }
                     },
                     error: function(xhr, status, error) {
-                        console.error('Error submitting payment action:', error);
-                        console.error(xhr.responseText);
-                        showErrorModal('Network Error',
-                            'Error submitting payment action. Please try again.');
+                        console.error('Error submitting payment action:', xhr.status, error);
+                        const failure = prAjaxError(xhr, 'process the payment action');
+                        showErrorModal(failure.title, failure.message);
                     },
                     complete: function() {
-                        $('#approve-payment-btn, #reject-payment-btn').prop('disabled', false);
+                        if (prCanActOnFollowup(followupId)) {
+                            $('#approve-payment-btn, #reject-payment-btn')
+                                .prop('disabled', false);
+                        }
                     }
                 });
             }
@@ -978,7 +1103,7 @@
                     </div>
                     <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                         <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">From Place</label>
-                        <p class="text-gray-800 dark:text-white">${ride.from_place || '-'}</p>
+                        <p class="text-gray-800 dark:text-white">${prEsc(ride.from_place || '-')}</p>
                     </div>
                     <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                         <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">To Date</label>
@@ -986,7 +1111,7 @@
                     </div>
                     <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                         <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">To Place</label>
-                        <p class="text-gray-800 dark:text-white">${ride.to_place || '-'}</p>
+                        <p class="text-gray-800 dark:text-white">${prEsc(ride.to_place || '-')}</p>
                     </div>
                 </div>
             `;
@@ -1025,7 +1150,7 @@
                             <div class="w-8 h-8 bg-theme text-white rounded-full flex items-center justify-center text-sm font-semibold">
                                 ${index + 1}
                             </div>
-                            <span>Trip Segment ${index + 1}: ${ride.from_place || '-'} → ${ride.to_place || '-'}</span>
+                            <span>Trip Segment ${index + 1}: ${prEsc(ride.from_place || '-')} → ${prEsc(ride.to_place || '-')}</span>
                         </div>
                         <svg class="hs-accordion-active:hidden block size-4" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                         <svg class="hs-accordion-active:block hidden size-4" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>
@@ -1036,7 +1161,7 @@
                                 <div class="xl:col-span-3 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                     <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Departure</label>
                                     <div class="bg-white p-2 rounded border">
-                                        <p class="text-gray-800 dark:text-white font-medium text-sm">${ride.from_place || '-'}</p>
+                                        <p class="text-gray-800 dark:text-white font-medium text-sm">${prEsc(ride.from_place || '-')}</p>
                                         <p class="text-gray-600 text-xs">${fromDate}${fromTime ? ' • ' + fromTime : ''}</p>
                                     </div>
                                 </div>
@@ -1051,7 +1176,7 @@
                                 <div class="xl:col-span-3 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                     <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Arrival</label>
                                     <div class="bg-white p-2 rounded border">
-                                        <p class="text-gray-800 dark:text-white font-medium text-sm">${ride.to_place || '-'}</p>
+                                        <p class="text-gray-800 dark:text-white font-medium text-sm">${prEsc(ride.to_place || '-')}</p>
                                         <p class="text-gray-600 text-xs">${toDate}${toTime ? ' • ' + toTime : ''}</p>
                                     </div>
                                 </div>
@@ -1085,12 +1210,12 @@
                         <div class="grid grid-cols-12 gap-4 text-sm">
                             <div class="xl:col-span-3 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Start:</label>
-                                <p class="text-gray-800 dark:text-white">${firstRide.from_place || '-'}</p>
+                                <p class="text-gray-800 dark:text-white">${prEsc(firstRide.from_place || '-')}</p>
                                 <p class="text-gray-800 dark:text-white">${firstRide.from_date ? new Date(firstRide.from_date).toLocaleDateString('en-GB') : '-'}</p>
                             </div>
                             <div class="xl:col-span-3 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">End:</label>
-                                <p class="text-gray-800 dark:text-white">${lastRide.to_place || '-'}</p>
+                                <p class="text-gray-800 dark:text-white">${prEsc(lastRide.to_place || '-')}</p>
                                 <p class="text-gray-800 dark:text-white">${lastRide.to_date ? new Date(lastRide.to_date).toLocaleDateString('en-GB') : '-'}</p>
                             </div>
                             <div class="xl:col-span-3 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
@@ -1155,24 +1280,48 @@
 
             // Function to update payment history
             let reversingInstallment = false;
+            const prReversalDrafts = new Map();
+            // Draft per booking + installment: { reason, reference }. A failed request keeps
+            // the draft so a retry pre-fills the reason and reuses the SAME reference (an
+            // uncertain retry can never create a second reversal; the server also refuses
+            // a second reversal of the installment). Cancel or success clears it.
+            function prReversalDraftKey(auditId) {
+                return String(prCurrentFollowupId) + '|' + String(auditId);
+            }
             $(document).on('click', '.reverse-installment', async function () {
                 if (reversingInstallment) return;
                 const button = this;
+                if (!prReviewReady || !prCurrentFollowupId
+                    || !document.getElementById('payment-history-container').contains(button)) {
+                    window.alert('Reload the booking before reversing an installment.');
+                    return;
+                }
+                const auditId = button.dataset.auditId;
+                const draftKey = prReversalDraftKey(auditId);
+                const draft = prReversalDrafts.get(draftKey) || { reason: '', reference: crypto.randomUUID() };
                 const amount = Number(button.dataset.originalAmount || 0);
-                const reason = window.prompt(`Reason for reversing installment of Rs.${amount.toFixed(2)} (minimum 10 characters):`);
-                if (reason === null) return;
-                if (reason.trim().length < 10) { window.alert('Enter a reason of at least 10 characters.'); return; }
-                if (!window.confirm(`Reverse ONLY this Rs.${amount.toFixed(2)} installment? Original payment evidence will be retained.`)) return;
+                const reason = window.prompt(`Reason for reversing installment of Rs.${amount.toFixed(2)} (10 to 2000 characters):`, draft.reason);
+                if (reason === null) { prReversalDrafts.delete(draftKey); return; }
+                draft.reason = reason;
+                prReversalDrafts.set(draftKey, draft);
+                if (reason.trim().length < 10 || reason.length > 2000) { window.alert('Enter a reason of 10 to 2000 characters.'); return; }
+                if (!window.confirm(`Reverse ONLY this Rs.${amount.toFixed(2)} installment? Original payment evidence will be retained.`)) {
+                    prReversalDrafts.delete(draftKey);
+                    return;
+                }
                 reversingInstallment = true;
                 button.disabled = true;
                 try {
-                    await $.ajax({url: '/admin/payments/' + encodeURIComponent(button.dataset.auditId) + '/reverse',
-                        method: 'POST', data: {reason: reason.trim(), reference: crypto.randomUUID(),
+                    await $.ajax({url: '/admin/payments/' + encodeURIComponent(auditId) + '/reverse',
+                        method: 'POST', data: {reason: reason.trim(), reference: draft.reference,
                             _token: document.querySelector('meta[name="csrf-token"]')?.content}});
+                    prReversalDrafts.delete(draftKey);
                     window.alert('Installment reversed. Original history is retained.');
                     window.location.reload();
                 } catch (error) {
-                    window.alert(error.responseJSON?.message || 'Reversal failed. Reload payment history before retrying.');
+                    // Draft (reason + reference) is kept for a retry of this installment only.
+                    const failure = prAjaxError(error, 'reverse this installment');
+                    window.alert(failure.title + ': ' + failure.message);
                     button.disabled = false;
                 } finally { reversingInstallment = false; }
             });
@@ -1189,6 +1338,8 @@
                     return;
                 }
 
+                // Every dynamic value goes through prEsc (defined beside
+                // followupReceiptUrl) before it is placed in HTML.
                 let historyHtml = '';
                 paymentHistory.forEach((payment, index) => {
                     // payment object is used below to render history
@@ -1272,26 +1423,32 @@
                         (payment.created_by_name || payment.user?.name || createdByInfo) ? 'recorded by ' + (payment.created_by_name || payment.user?.name || createdByInfo) : ''
                     ].filter(Boolean);
                     const receiptButtons = `
-                        ${payment.can_reverse ? `<button type="button" class="pr-ghost pr-small reverse-installment" data-audit-id="${payment.payment_audit_id}" data-original-amount="${amount}">Reverse this installment</button>` : ''}
+                        ${payment.can_reverse ? `<button type="button" class="pr-ghost pr-small reverse-installment" data-audit-id="${prEsc(payment.payment_audit_id)}" data-original-amount="${prEsc(amount)}">Reverse this installment</button>` : ''}
 
                                 <div class="pr-receipt-row">
                                     <button type="button" class="pr-ghost pr-small view-receipt-btn"
-                                            data-payment-id="${payment.id}"
-                                            data-file="${payment.file || ''}"
+                                            data-payment-id="${prEsc(payment.id)}"
+                                            data-file="${prEsc(payment.file || '')}"
                                             ${!payment.file ? 'disabled' : ''}>
                                         <i class="ri-eye-line" aria-hidden="true"></i>${payment.file ? 'View receipt' : 'No receipt'}
                                     </button>
-                                    ${payment.file ? `<a href="${followupReceiptUrl(payment.file)}" class="pr-ghost pr-small download-receipt-btn" download><i class="ri-download-line" aria-hidden="true"></i>Download</a>` : ''}
+                                    ${payment.file ? `<a href="${prEsc(followupReceiptUrl(payment.file))}" class="pr-ghost pr-small download-receipt-btn" download><i class="ri-download-line" aria-hidden="true"></i>Download</a>` : ''}
                                 </div>`;
 
                     historyHtml += `
-                        <div class="payment-card pr-pentry ${isRejected ? 'is-rejected' : ''}">
+                        <div class="payment-card pr-pentry ${isRejected ? 'is-rejected' : ''} ${payment.reversed ? 'is-reversed' : ''}" ${payment.reversed ? 'data-reversed="1" style="opacity:.7;background:#f5f5f5"' : ''}>
                             <div class="pr-ptop">
-                                <span class="pr-pamt">₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                                <span class="pr-pill ${pillTone}">${pillText}</span>
+                                <span class="pr-pamt" ${payment.reversed ? 'style="text-decoration:line-through"' : ''}>₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                                <span class="pr-pill ${payment.reversed ? 'red' : pillTone}">${pillText}</span>
                             </div>
-                            ${metaParts.length ? `<div class="pr-pmeta">${metaParts.join(' · ')}</div>` : ''}
-                            ${payment.followup_note ? `<div class="pr-narr"><b>Note</b>${payment.followup_note}</div>` : ''}
+                            ${metaParts.length ? `<div class="pr-pmeta">${metaParts.map(prEsc).join(' · ')}</div>` : ''}
+                            ${payment.reversed ? `<div class="pr-narr pr-reversal-detail"><b>Reversed</b>${[
+                                payment.reversed_at ? new Date(payment.reversed_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '',
+                                payment.reversed_by_name ? 'by ' + $('<div>').text(payment.reversed_by_name).html() + (payment.reversed_by_role ? ' (' + $('<div>').text(payment.reversed_by_role).html() + ')' : '') : '',
+                                payment.audit_trail?.payment_reference ? 'ref ' + $('<div>').text(payment.audit_trail.payment_reference).html() : '',
+                                payment.reversal_reason ? 'Reason: ' + $('<div>').text(payment.reversal_reason).html() : ''
+                            ].filter(Boolean).join(' · ')}</div>` : ''}
+                            ${payment.followup_note ? `<div class="pr-narr" style="white-space:pre-line"><b>Note</b>${prEsc(payment.followup_note)}</div>` : ''}
                     `;
 
                     if (!isApproved && !isRejected) {
@@ -1318,6 +1475,7 @@
                                                 <option value="Other">Other</option>
                                                 <option value="Net Banking">Net Banking</option>
                                                 <option value="Website">Website</option>
+                                                <option value="TDS">TDS</option>
                                                     @php
                                                         $currentUserType = auth()->user()->authorizationRole();
                                                         $vendorAllowedRoles = array_merge(\App\Models\UserType::OPERATIONS_ROLES, \App\Models\UserType::ACCOUNTS_ROLES);
@@ -1366,25 +1524,15 @@
                         // Approved / rejected: read-only details.
                         historyHtml += `
                             <div class="pr-pgrid">
-                                <div><span>Payment method</span><strong>${auditEntry?.payment_method || 'Not specified'}</strong></div>
-                                <div><span>Date</span><strong>${auditEntry?.paid_date ? new Date(auditEntry.paid_date).toLocaleDateString('en-GB') : 'Not specified'}</strong></div>
+                                <div><span>Payment method</span><strong>${prEsc(auditEntry?.payment_method || 'Not specified')}</strong></div>
+                                <div><span>Date</span><strong>${auditEntry?.paid_date ? prEsc(new Date(auditEntry.paid_date).toLocaleDateString('en-GB')) : 'Not specified'}</strong></div>
                             </div>
-                            ${auditEntry?.narration ? `<div class="pr-narr"><b>Narration</b>${auditEntry.narration}</div>` : ''}
-                           
+                            ${auditEntry?.narration ? `<div class="pr-narr" style="white-space:pre-line" data-pr-narration><b>Narration</b>${prEsc(auditEntry.narration)}</div>` : ''}
+
                         ${(auditEntry.payment_references || []).length
-                            ? `<div class="pr-narr">
+                            ? `<div class="pr-narr" data-pr-references>
                                 <b>Payment Reference</b>
-                                ${auditEntry.payment_references.map(reference =>
-                                    `<div>${String(reference).replace(/[&<>"']/g,
-                                        c => ({
-                                            '&': '&amp;',
-                                            '<': '&lt;',
-                                            '>': '&gt;',
-                                            '"': '&quot;',
-                                            "'": '&#39;'
-                                        }[c])
-                                    )}</div>`
-                                ).join('')}
+                                ${auditEntry.payment_references.map(reference => `<div>${prEsc(reference)}</div>`).join('')}
                             </div>`
                             : ''}
                             ${receiptButtons}
@@ -1512,6 +1660,14 @@
 
             const followupReceiptBaseUrl = "{{ route('admin.followups.file', ['filename' => '__file__'], false) }}".replace('/__file__', '');
 
+            // HTML-escape any dynamic text or attribute value before it is put into
+            // markup built with template strings. Stored values are never modified.
+            function prEsc(value) {
+                return String(value ?? '').replace(/[&<>"'`]/g, c => ({
+                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;'
+                }[c]));
+            }
+
             function followupReceiptUrl(fileName) {
                 const normalizedFileName = String(fileName || '')
                     .replace(/\\/g, '/')
@@ -1528,42 +1684,56 @@
                 const fileUrl = followupReceiptUrl(fileName);
                 const fileExtension = fileName.split('.').pop().toLowerCase();
 
-                let content = '';
+               const $container = $('#receipt-content').empty();
+                const $wrapper = $('<div>').addClass('text-center');
 
-                if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(fileExtension)) {
-                    // Image file - only show the image without download functionality
-                    content = `
-                <div class="text-center">
-                    <img src="${fileUrl}" alt="Payment Receipt" class="max-w-full h-auto rounded-lg shadow-lg" style="max-height: 70vh;" 
-                         onerror="this.parentElement.innerHTML='<div class=\\'p-4 border rounded-lg\\'><i class=\\'ri-image-line text-6xl text-gray-400 mb-4\\'></i><p class=\\'text-gray-600\\'>Image not found or failed to load</p><p class=\\'text-sm text-gray-500\\'>File: ${fileName}</p><p class=\\'text-xs text-red-500\\'>URL: ${fileUrl}</p></div>';">
-                </div>
-            `;
-                } else if (fileExtension === 'pdf') {
-                    // PDF file - only show the PDF without download functionality
-                    content = `
-                <div class="text-center">
-                    <iframe src="${fileUrl}" width="100%" height="500px" class="rounded-lg shadow-lg" 
-                            onerror="this.parentElement.innerHTML='<div class=\\'p-4 border rounded-lg\\'><i class=\\'ri-file-pdf-line text-6xl text-gray-400 mb-4\\'></i><p class=\\'text-gray-600\\'>PDF not found or failed to load</p><p class=\\'text-sm text-gray-500\\'>File: ${fileName}</p><p class=\\'text-xs text-red-500\\'>URL: ${fileUrl}</p></div>';"></iframe>
-                </div>
-            `;
-                } else {
-                    // Other file types
-                    content = `
-                <div class="text-center">
-                    <div class="p-4 border rounded-lg">
-                        <i class="ri-file-line text-6xl text-gray-400 mb-4"></i>
-                        <p class="text-gray-600">File type not supported for preview</p>
-                        <p class="text-sm text-gray-500">File: ${fileName}</p>
-                        <p class="text-xs text-red-500">URL: ${fileUrl}</p>
-                    </div>
-                </div>
-            `;
+                function showError(message) {
+                    $container.empty();
+
+                    const $box = $('<div>').addClass('p-4 border rounded-lg');
+
+                    $('<p>').text(message).appendTo($box);
+                    $('<p>').text('File: ' + fileName).appendTo($box);
+
+                    $container.append($box);
                 }
 
-                $('#receipt-content').html(content);
+                if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(fileExtension)) {
+                    const $image = $('<img>')
+                        .attr('src', fileUrl)
+                        .attr('alt', 'Payment Receipt')
+                        .addClass('max-w-full h-auto rounded-lg shadow-lg')
+                        .css('max-height', '70vh');
+
+                    $image.on('error', function () {
+                        showError('Image not found or failed to load.');
+                    });
+
+                    $container.append($wrapper.append($image));
+
+                } else if (fileExtension === 'pdf') {
+                    const $frame = $('<iframe>')
+                        .attr('src', fileUrl)
+                        .attr('title', 'Payment Receipt PDF')
+                        .attr('width', '100%')
+                        .attr('height', '500')
+                        .addClass('rounded-lg shadow-lg');
+
+                    $container.append($wrapper.append($frame));
+
+                } else {
+                    showError('File type not supported for preview.');
+                }
 
                 // Set the download button URL in the modal footer
                 $('#download-receipt-modal-btn').attr('href', fileUrl);
+
+                // Capture the parent review dialog's state BEFORE opening the receipt
+                // overlay: opening another overlay can hide the parent first.
+                var parentWasOpen = (function () {
+                    var parent = document.getElementById('view-payment-review');
+                    return !!(parent && !parent.classList.contains('hidden'));
+                })();
 
                 // Show modal
                 window.HSOverlay.open(document.getElementById('receipt-viewer-modal'));
@@ -1574,8 +1744,25 @@
                     var receiptModalEl = document.getElementById('receipt-viewer-modal');
                     var parentModalEl = document.getElementById('view-payment-review');
 
-                    // Record whether parent was visible before opening receipt
-                    receiptModalEl._reopenParentIfClosed = !!(parentModalEl && !parentModalEl.classList.contains('hidden'));
+                    // Whether the parent was visible before the receipt opened (captured above).
+                    // Cleared after the first restore so several close signals reopen it once.
+                    receiptModalEl._reopenParentIfClosed = parentWasOpen;
+
+                    // One restore routine for every close signal below: reopen the parent
+                    // only if it was open before, the receipt is really closed now and the
+                    // parent is still hidden; then clear the flag so it happens once.
+                    function restoreParentOnce() {
+                        try {
+                            if (receiptModalEl._reopenParentIfClosed
+                                && receiptModalEl.classList.contains('hidden')
+                                && parentModalEl && parentModalEl.classList.contains('hidden')) {
+                                receiptModalEl._reopenParentIfClosed = false;
+                                window.HSOverlay.open(parentModalEl);
+                            }
+                        } catch (e) {
+                            console.error('Failed to reopen parent modal after receipt closed:', e);
+                        }
+                    }
 
                     // Remove previously attached listener if any
                     if (receiptModalEl._hsClosedListener) {
@@ -1583,16 +1770,8 @@
                     }
 
                     receiptModalEl._hsClosedListener = function() {
-                        // Wait a tiny bit for overlay state to settle, then reopen parent only if it was open before
-                        setTimeout(function() {
-                            try {
-                                if (receiptModalEl._reopenParentIfClosed && parentModalEl && parentModalEl.classList.contains('hidden')) {
-                                    window.HSOverlay.open(parentModalEl);
-                                }
-                            } catch (e) {
-                                console.error('Failed to reopen parent modal after receipt closed:', e);
-                            }
-                        }, 100);
+                        // Wait a tiny bit for overlay state to settle.
+                        setTimeout(restoreParentOnce, 100);
                     };
 
                     receiptModalEl.addEventListener('hs.overlay.closed', receiptModalEl._hsClosedListener);
@@ -1605,11 +1784,7 @@
                         for (var mutation of mutationsList) {
                             if (mutation.attributeName === 'class') {
                                 if (receiptModalEl.classList.contains('hidden')) {
-                                    setTimeout(function() {
-                                        if (receiptModalEl._reopenParentIfClosed && parentModalEl && parentModalEl.classList.contains('hidden')) {
-                                            window.HSOverlay.open(parentModalEl);
-                                        }
-                                    }, 100);
+                                    setTimeout(restoreParentOnce, 100);
                                 }
                             }
                         }
@@ -1625,11 +1800,7 @@
                         });
                     }
                     receiptModalEl._closeBtnHandler = function() {
-                        setTimeout(function() {
-                            if (receiptModalEl._reopenParentIfClosed && parentModalEl && parentModalEl.classList.contains('hidden')) {
-                                window.HSOverlay.open(parentModalEl);
-                            }
-                        }, 100);
+                        setTimeout(restoreParentOnce, 100);
                     };
                     closeBtns.forEach(function(btn) {
                         btn.addEventListener('click', receiptModalEl._closeBtnHandler);
@@ -1662,6 +1833,13 @@
             // Handle individual payment approve
             $(document).on('click', '.approve-individual-payment-btn', function() {
                 const paymentId = $(this).data('payment-id');
+                const selectedVersion = prDetailsRequestVersion;
+                const selectedFollowupId = prCurrentFollowupId;
+
+                if (!prReviewReady || !selectedFollowupId) {
+                    showErrorModal('Payment Not Ready', 'Reload the booking.');
+                    return;
+                }
                 const paymentMethod = $(`.payment-method-select[data-payment-id="${paymentId}"]`).val();
                 const receivedDate = $(`.received-date-input[data-payment-id="${paymentId}"]`)
                     .val();
@@ -1669,7 +1847,7 @@
 
                 const paymentReference = $(
                 `.payment-reference-input[data-payment-id="${paymentId}"]`
-            ).val().trim();
+              ).val() ?? '';
 
                 // Validate required fields
                 if (!paymentMethod || !receivedDate) {
@@ -1691,6 +1869,18 @@
                     'Confirm Payment Approval',
                     'Are you sure you want to approve this payment?',
                     function() {
+
+                    if (
+                    selectedVersion !== prDetailsRequestVersion ||
+                    !prCanActOnFollowup(selectedFollowupId) ||
+                    !$(`#payment-history-container .approve-individual-payment-btn`)
+                        .filter(function () {
+                            return String($(this).data('payment-id')) === String(paymentId);
+                        }).length
+                ) {
+                    showErrorModal('Booking Changed', 'Reload payment details before approving.');
+                    return;
+                }
                         // Execute the approval
                         $.ajax({
                             url: `/admin/account/payment-history/${paymentId}/approve`,
@@ -1714,10 +1904,10 @@
                                 }
                             },
                             error: function(xhr) {
-                                console.error('Error approving payment:', xhr);
-                                showErrorModal('Network Error',
-                                    'Error approving payment. Please try again.');
-                            }
+                            console.error('Error approving payment:', xhr.status);
+                            const failure = prAjaxError(xhr, 'approve this payment');
+                            showErrorModal(failure.title, failure.message);
+                        }
                         });
                     } // Close the confirmation callback function
                 ); // Close the showConfirmationModal call
@@ -1727,11 +1917,30 @@
             $(document).on('click', '.reject-individual-payment-btn', function() {
                 const paymentId = $(this).data('payment-id');
                 const narration = $(`.narration-textarea[data-payment-id="${paymentId}"]`).val();
+                // Same booking/version guard as individual approval.
+                const selectedVersion = prDetailsRequestVersion;
+                const selectedFollowupId = prCurrentFollowupId;
+
+                if (!prReviewReady || !selectedFollowupId) {
+                    showErrorModal('Payment Not Ready', 'Reload the booking.');
+                    return;
+                }
 
                 showConfirmationModal(
                     'Confirm Payment Rejection',
                     'Are you sure you want to reject this payment?',
                     function() {
+                        if (
+                            selectedVersion !== prDetailsRequestVersion ||
+                            !prCanActOnFollowup(selectedFollowupId) ||
+                            !$(`#payment-history-container .reject-individual-payment-btn`)
+                                .filter(function () {
+                                    return String($(this).data('payment-id')) === String(paymentId);
+                                }).length
+                        ) {
+                            showErrorModal('Booking Changed', 'Reload payment details before rejecting.');
+                            return;
+                        }
                         $.ajax({
                             url: `/admin/account/payment-history/${paymentId}/reject`,
                             type: 'POST',
@@ -1752,9 +1961,9 @@
                                 }
                             },
                             error: function(xhr) {
-                                console.error('Error rejecting payment:', xhr);
-                                showErrorModal('Network Error',
-                                    'Error rejecting payment. Please try again.');
+                                console.error('Error rejecting payment:', xhr.status);
+                                const failure = prAjaxError(xhr, 'reject this payment');
+                                showErrorModal(failure.title, failure.message);
                             }
                         });
                     } // Close the confirmation callback function
@@ -1803,10 +2012,9 @@ $(document).on('focus', '.received-date-input', function() {
                             }
                         },
                         error: function(xhr) {
-                            console.error('Error rejecting payment:', xhr);
-                            console.error(xhr.responseText);
-                            showErrorModal('Rejection Error',
-                                'Error rejecting payment. Please try again.');
+                            console.error('Error rejecting payment:', xhr.status);
+                            const failure = prAjaxError(xhr, 'reject this payment');
+                            showErrorModal(failure.title, failure.message);
                         }
                     });
                 }

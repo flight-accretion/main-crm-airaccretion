@@ -10,11 +10,13 @@ use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use App\Services\Sales\SalesBookingCohortService;
+use App\Services\Incentives\IncentiveEligibilityService;
 
 class TargetIncentiveService
 {
     private array $ledgers = [];
     private array $teams = [];
+    private ?IncentiveEligibilityService $eligibility = null;
 
     public function forTarget(Target $target): array
     {
@@ -22,11 +24,20 @@ class TargetIncentiveService
             ? $this->ledger((int) $target->year, (int) $target->month) : collect());
     }
 
+    /**
+     * Earned incentive for one target. The Incentive Eligibility Slab gate
+     * (IncentiveEligibilityService) decides whether anything is earned; the
+     * payout base, multipliers and rounding below are unchanged. When locked,
+     * every incentive amount is 0 while eligible sales stay visible.
+     */
     public function calculate(Target $target, Collection $ledger): array
     {
         if (!$target->incentive_enabled || $target->status !== 'active') {
-            return ['sales_amount' => 0.0, 'incentive' => 0.0];
+            return ['sales_amount' => 0.0, 'incentive' => 0.0, 'unlocked' => false,
+                'eligibility' => $this->eligibility()->evaluate($target)];
         }
+        $eligibility = $this->eligibility()->evaluate($target);
+        $unlocked = $eligibility['unlocked'];
         $basis = $target->incentive_basis;
         $owner = (string) $target->sales_executive_id;
         $amount = $this->eligibleSales($target, $ledger)->sum('amount');
@@ -34,12 +45,40 @@ class TargetIncentiveService
         if ($basis === 'team') {
             $ownSales = $ledger->where('owner', $owner)->sum('amount');
             $teamSales = max(0, $amount - $ownSales);
-            $ownIncentive = round($ownSales * (float) $target->incentive_multiplier, 2);
-            $teamIncentive = round($teamSales * (float) $target->incentive_team_multiplier, 2);
+            $ownIncentive = $unlocked ? round($ownSales * (float) $target->incentive_multiplier, 2) : 0.0;
+            $teamIncentive = $unlocked ? round($teamSales * (float) $target->incentive_team_multiplier, 2) : 0.0;
             return ['sales_amount' => round($amount, 2), 'own_sales' => round($ownSales, 2), 'team_sales' => round($teamSales, 2),
-                'own_incentive' => $ownIncentive, 'team_incentive' => $teamIncentive, 'incentive' => round($ownIncentive + $teamIncentive, 2)];
+                'own_incentive' => $ownIncentive, 'team_incentive' => $teamIncentive, 'incentive' => round($ownIncentive + $teamIncentive, 2),
+                'unlocked' => $unlocked, 'eligibility' => $eligibility];
         }
-        return ['sales_amount' => round($amount, 2), 'incentive' => round($amount * (float) $target->incentive_multiplier, 2)];
+        return ['sales_amount' => round($amount, 2),
+            'incentive' => $unlocked ? round($amount * (float) $target->incentive_multiplier, 2) : 0.0,
+            'unlocked' => $unlocked, 'eligibility' => $eligibility];
+    }
+
+    /** Batch-load the slab gate's own achievement for many targets. */
+    public function primeEligibility(Collection $targets): void
+    {
+        $this->eligibility()->prime($targets);
+    }
+
+    /**
+     * Refresh the persisted targets.achieved_amount for a list of targets with
+     * one achievement query set per period (instead of one per row), and keep
+     * the same values memoized for the slab gate so forTarget() does not
+     * recalculate them. Values equal Target::updateAchievedAmount().
+     */
+    public function refreshAchievedAmounts(Collection $targets): void
+    {
+        $this->eligibility()->prime($targets, true);
+        foreach ($targets as $target) {
+            $target->update(['achieved_amount' => $this->eligibility()->ownAchievementFor($target)]);
+        }
+    }
+
+    private function eligibility(): IncentiveEligibilityService
+    {
+        return $this->eligibility ??= app(IncentiveEligibilityService::class);
     }
 
     public function eligibleSales(Target $target, Collection $ledger): Collection
@@ -82,8 +121,10 @@ class TargetIncentiveService
    
 public function ledgerForPeriod(Carbon $from, Carbon $to): Collection
 {
+    // Current paid bookings only: a fully reversed booking earns nothing
+    // (rule 13) while keeping its original cohort month (rules 12, 14).
     $paidLeadIds = app(SalesBookingCohortService::class)
-        ->leadIdsForPeriod($from, $to);
+        ->effectiveLeadIdsForPeriod($from, $to);
 
     $ledger = collect();
 

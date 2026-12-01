@@ -56,6 +56,30 @@ class LeadStatusTransitionService
             ->exists();
     }
 
+
+public function canManageTravelSegmentsAfterPayment(
+    \App\Models\Lead $lead,
+    \App\Models\User $user
+): bool {
+    $user->loadMissing('userType');
+
+    $role = \App\Models\UserType::authorizationRole(
+        $user->userType?->user_type
+    );
+
+    $allowedRoles = array_merge(
+        \App\Models\UserType::OPERATIONS_ROLES,
+        [\App\Models\UserType::SUPER_ADMIN]
+    );
+
+    if (!in_array($role, $allowedRoles, true)) {
+        return false;
+    }
+
+    return $this->hasApprovedPayment($lead)
+        || $lead->vouchers()->exists();
+}
+
     public function latestPaymentAttemptStatus(Lead $lead): ?int
     {
         $status = PaymentAuditTrail::query()

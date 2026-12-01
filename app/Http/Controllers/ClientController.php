@@ -363,7 +363,9 @@ class ClientController extends Controller
         }
 
         $followups = $lead->leadFollowups()
-            ->with(['paymentAuditTrail', 'followedBy'])
+            ->with(['paymentAuditTrail', 'followedBy',
+                // Display-only history including reversed originals (Add Follow-up history list).
+                'paymentAuditHistory' => fn ($query) => $query->with(\App\Support\PaymentReversalPresenter::with())])
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->get();
@@ -1047,22 +1049,21 @@ if ($isSuperAdmin) {
                 ->first();
         }
 
-        $existingClients = $this->applyClientDirectoryScope(Client::with('country'))
-            ->where('status', 1)
-            ->orderBy('name')
-            ->get([
-                'id',
-                'name',
-                'email',
-                'company_name',
-                'gst_number',
-                'contact_number',
-                'alternate_number',
-                'date_of_birth',
-                'country_id',
-                'city_id',
-                'address'
-            ]);
+        // C-014: the client directory is fetched on search (searchClients), not
+        // preloaded. Only an already-selected client (repeat lead or old input
+        // after a validation error) is rendered so the form can be restored.
+        $preselectedClientIds = collect([old('client_id'), $repeatClientId])
+            ->filter(fn ($id) => is_string($id) && Str::isUuid($id))
+            ->unique()
+            ->values();
+
+        $existingClients = $preselectedClientIds->isEmpty()
+            ? collect()
+            : $this->applyClientDirectoryScope(Client::with('country'))
+                ->where('status', 1)
+                ->whereIn('id', $preselectedClientIds->all())
+                ->orderBy('name')
+                ->get(self::ADD_LEAD_CLIENT_COLUMNS);
 
         $selectedCountryId = old(
             'country_id',
@@ -4392,7 +4393,10 @@ if (
         $workspaceCities = $lead->client?->country_id
             ? City::where('country_id', $lead->client->country_id)->where('status', 1)->orderBy('name')->get()
             : collect();
-        $workspaceTrips = $lead->rideSegments->map(function ($segment) {
+        $workspaceTrips = $lead->rideSegments()
+        ->active()
+        ->get()
+        ->map(function ($segment) {
             return [
                 'id' => $segment->id,
                 'from_date' => $segment->from_date ? Carbon::parse($segment->from_date)->format('Y-m-d\\TH:i') : '',
@@ -6268,7 +6272,8 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
 
     // Verify all existing trip segments remain unchanged.
     $existingTrips = $lead->rideSegments()
-        ->get()
+    ->active()
+    ->get()
         ->keyBy(fn ($trip) => (string) $trip->id);
 
     $submittedTrips = $request->input('trips', []);
@@ -6280,6 +6285,34 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
         throw \Illuminate\Validation\ValidationException::withMessages([
             'trips' =>
                 'Travel Details cannot be added or removed after payment approval.',
+        ]);
+    }
+
+
+    $submittedExistingIds = collect($submittedTrips)
+        ->pluck('id')
+        ->map(fn ($id) => (string) $id)
+        ->all();
+
+    $savedExistingIds = $existingTrips->keys()
+        ->map(fn ($id) => (string) $id)
+        ->all();
+
+    if (
+        count($submittedExistingIds)
+            !== count(array_unique($submittedExistingIds))
+    ) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'trips' => 'Duplicate travel segment IDs are not allowed.',
+        ]);
+    }
+
+    sort($submittedExistingIds);
+    sort($savedExistingIds);
+
+    if ($submittedExistingIds !== $savedExistingIds) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'trips' => 'Travel segments are locked after payment approval.',
         ]);
     }
 
@@ -6569,55 +6602,91 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
                 }
             }
 
-            // Sync trip segments
-            $existingTripIds = $lead->rideSegments->pluck('id')->toArray();
-            $updatedTripIds = [];
+           
+            // Sync travel segments: create/update only.
+            // Existing segments must never be deleted by an omitted form ID.
+            // Removal is handled by the dedicated, audited endpoint.
 
-            // If trips are missing or empty and Call Not Connected, remove all existing trip segments
-            if (empty($request->trips) || !is_array($request->trips)) {
-                if (!empty($existingTripIds)) {
-                    LeadRide::whereIn('id', $existingTripIds)->delete();
+            $submittedTrips = $request->input('trips');
+
+            if ($submittedTrips !== null) {
+                if (!is_array($submittedTrips)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'trips' => 'Invalid travel segment data.',
+                    ]);
                 }
-            } else {
-                foreach ($request->trips as $tripData) {
-                    // Skip entirely empty rows
-                    if (empty(array_filter($tripData))) continue;
 
-                    // If no ID is provided or it's empty, create a new segment
+                $existingTripIds = $lead->rideSegments()
+                ->active()
+                ->pluck('id')
+                    ->map(fn ($id) => (string) $id)
+                    ->all();
+
+                $submittedIds = [];
+
+                foreach ($submittedTrips as $tripData) {
+                    if (!is_array($tripData)) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'trips' => 'Invalid travel segment.',
+                        ]);
+                    }
+
+                    if (empty(array_filter($tripData))) {
+                        continue;
+                    }
+
+                    if (!empty($tripData['id'])) {
+                        $submittedIds[] = (string) $tripData['id'];
+                    }
+                }
+
+                if (count($submittedIds) !== count(array_unique($submittedIds))) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'trips' => 'Duplicate travel segment IDs are not allowed.',
+                    ]);
+                }
+
+                if (array_diff($existingTripIds, $submittedIds)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'trips' => 'Existing travel segments must be removed using the Delete action.',
+                    ]);
+                }
+
+                if (array_diff($submittedIds, $existingTripIds)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'trips' => 'An invalid travel segment was submitted.',
+                    ]);
+                }
+
+                foreach ($submittedTrips as $tripData) {
+                    if (empty(array_filter($tripData))) {
+                        continue;
+                    }
+
                     if (empty($tripData['id'])) {
-                        $tripId = Str::uuid();
                         $tripSegment = new LeadRide([
-                            'id' => $tripId,
+                            'id' => (string) Str::uuid(),
                             'lead_id' => $lead->id,
                             'from_date' => $tripData['from_date'] ?? null,
                             'to_date' => $tripData['to_date'] ?? null,
                             'from_place' => $tripData['from_place'] ?? null,
                             'to_place' => $tripData['to_place'] ?? null,
                         ]);
+
                         $tripSegment->save();
-                  
-                        } else {
-                            // Update only a trip that belongs to this lead.
-                            // Do not create a new trip for an unknown ID.
-                            $tripSegment = LeadRide::query()
-                                ->where('lead_id', $lead->id)
-                                ->findOrFail($tripData['id']);
+                    } else {
+                        $tripSegment = LeadRide::query()
+                        ->where('lead_id', $lead->id)
+                        ->active()
+                        ->findOrFail($tripData['id']);
 
-                            $tripSegment->update([
-                                'from_date' => $tripData['from_date'] ?? null,
-                                'to_date' => $tripData['to_date'] ?? null,
-                                'from_place' => $tripData['from_place'] ?? null,
-                                'to_place' => $tripData['to_place'] ?? null,
-                            ]);
-                        }
-
-                    $updatedTripIds[] = $tripSegment->id;
-                }
-
-                // Delete removed trip segments
-                $tripsToDelete = array_diff($existingTripIds, $updatedTripIds);
-                if (!empty($tripsToDelete)) {
-                    LeadRide::whereIn('id', $tripsToDelete)->delete();
+                        $tripSegment->update([
+                            'from_date' => $tripData['from_date'] ?? null,
+                            'to_date' => $tripData['to_date'] ?? null,
+                            'from_place' => $tripData['from_place'] ?? null,
+                            'to_place' => $tripData['to_place'] ?? null,
+                        ]);
+                    }
                 }
             }
 
@@ -6679,6 +6748,127 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
             return back()->withInput()->with('error', 'Error updating lead: ' . $e->getMessage());
         }
     }
+
+   
+
+public function destroyTravelSegment(
+    Request $request,
+    Lead $lead,
+    \App\Models\LeadRide $segment
+) {
+    $this->abortUnlessCanAccessLead($lead);
+
+    $user = $request->user();
+    $policy = app(LeadStatusTransitionService::class);
+
+    abort_unless(
+        $user && $policy->canManageTravelSegmentsAfterPayment($lead, $user),
+        403,
+        'You cannot remove this travel segment.'
+    );
+
+    $wasCancelled = DB::transaction(function () use (
+        $lead,
+        $segment,
+        $user,
+        $policy
+    ) {
+        $lockedLead = Lead::query()
+            ->whereKey($lead->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $trip = LeadRide::query()
+            ->where('lead_id', $lockedLead->id)
+            ->whereKey($segment->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        abort_unless(
+            $policy->canManageTravelSegmentsAfterPayment(
+                $lockedLead,
+                $user
+            ),
+            403
+        );
+
+        // Idempotent request: already cancelled.
+        if ($trip->cancelled_at !== null) {
+            return false;
+        }
+
+        // A completed ride's itinerary is historical evidence.
+        abort_if(
+            $lockedLead->leadFollowups()
+                ->where(
+                    'status',
+                    LeadFollowup::STATUS_RIDE_COMPLETED
+                )
+                ->exists(),
+            409,
+            'Completed ride details require an audited correction.'
+        );
+
+        // A booking must retain at least one active segment.
+        $activeCount = LeadRide::query()
+            ->where('lead_id', $lockedLead->id)
+            ->active()
+            ->count();
+
+        abort_if(
+            $activeCount <= 1,
+            409,
+            'The last travel segment cannot be removed. ' .
+            'Add a replacement or use the booking cancellation process.'
+        );
+
+        $oldDetails = [
+            'id' => $trip->id,
+            'from_date' => $trip->from_date,
+            'to_date' => $trip->to_date,
+            'from_place' => $trip->from_place,
+            'to_place' => $trip->to_place,
+        ];
+
+        // Query update avoids model delete events and preserves
+        // the ride ID and its historical relationships.
+        LeadRide::query()
+            ->whereKey($trip->id)
+            ->whereNull('cancelled_at')
+            ->update([
+                'cancelled_at' => now(),
+                'cancelled_by' => $user->id,
+                'cancellation_reason' =>
+                    'Removed from active booking itinerary',
+                'updated_at' => now(),
+            ]);
+
+        LeadAuditTrail::create([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $lockedLead->id,
+            'field_name' => 'travel_segment_cancelled',
+            'old_value' => json_encode($oldDetails),
+            'new_value' => json_encode([
+                'id' => $trip->id,
+                'cancelled_at' => now()->toDateTimeString(),
+                'cancelled_by' => $user->id,
+            ]),
+            'changed_by' => $user->id,
+            'created_at' => now(),
+        ]);
+
+        return true;
+    });
+
+    return redirect()
+        ->route('admin.leads.follow-up.create', $lead)
+        ->with(
+            'success',
+            $wasCancelled
+                ? 'Travel segment removed from active itinerary.'
+                : 'Travel segment was already removed.'
+        );
+}
 
     public function viewLead(Lead $lead)
     {
@@ -6771,13 +6961,16 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
         $clientPaymentHistory = [];
         if ($canViewAccountsActivity) {
         try {
-            $clientPaymentHistory = \App\Models\PaymentAuditTrail::with(['leadFollowup.followedBy'])
+            // History only: include reversed originals so they stay findable; never used for totals.
+            $reversalsAvailable = \App\Support\PaymentReversalPresenter::available(); // once per request
+            $clientPaymentHistory = \App\Models\PaymentAuditTrail::withReversed()
+                ->with(array_merge(['leadFollowup.followedBy'], \App\Support\PaymentReversalPresenter::with($reversalsAvailable)))
                 ->whereHas('leadFollowup', function ($query) use ($lead) {
                     $query->where('lead_id', $lead->id);
                 })
                 ->orderBy('created_at', 'desc')
                 ->get()
-                ->map(function ($auditTrail) {
+                ->map(function ($auditTrail) use ($reversalsAvailable) {
                     $followupRecord = $auditTrail->leadFollowup;
 
                     // If audit trail has no file, fallback to followup's file (some uploads may be stored on followup)
@@ -6797,7 +6990,7 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
                         }
                     }
 
-                    return [
+                    return array_merge([
                         'id' => $auditTrail->id,
                         'lead_followup_id' => $auditTrail->lead_followup_id,
                         'amount' => $auditTrail->paid_amount,
@@ -6805,17 +6998,18 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
                         'payment_method' => $auditTrail->payment_method,
                         'narration' => $auditTrail->narration,
                         'payment_status' => $auditTrail->payment_status,
+                        'payment_reference' => $auditTrail->payment_reference ?? null,
                         'file' => $filePath,
                         'file_url' => $fileUrl,
                         'created_at' => $auditTrail->created_at,
                         'created_by_name' => $followupRecord && $followupRecord->followedBy ? $followupRecord->followedBy->name : null,
-                    ];
+                    ], \App\Support\PaymentReversalPresenter::details($auditTrail, $reversalsAvailable));
                 });
         } catch (\Exception $e) {
             Log::warning('Could not load client payment history for lead view: ' . $e->getMessage());
         }
         } else {
-            $followups->each(fn ($followup) => $followup->setRelation('paymentAuditTrail', collect()));
+            $followups->each(fn ($followup) => $followup->setRelation('paymentAuditTrail', collect())->setRelation('paymentAuditHistory', collect()));
         }
 
         $auditTimeline = $canViewAccountsActivity ? ActivityAudit::where('lead_id', $lead->id)
@@ -7312,7 +7506,18 @@ public function searchClients(Request $request)
     $data = $request->validate([
         'q' => ['nullable', 'string', 'max:100'],
         'page' => ['nullable', 'integer', 'min:1', 'max:1000'],
+        'phone' => ['nullable', 'string', 'max:30'],
     ]);
+
+    // Exact phone lookup for the Add Lead duplicate-client hint.
+    if ($request->has('phone')) {
+        return response()->json([
+            'results' => $this->clientsMatchingPhone((string) ($data['phone'] ?? ''))
+                ->map(fn ($client) => $this->addLeadClientResult($client))
+                ->values(),
+            'pagination' => ['more' => false],
+        ]);
+    }
 
     $term = trim($data['q'] ?? '');
 
@@ -7339,21 +7544,79 @@ public function searchClients(Request $request)
         ->orderBy('id')
         ->offset(($page - 1) * $limit)
         ->limit($limit + 1)
-        ->get(['id', 'name', 'contact_number', 'email']);
+        ->get(self::ADD_LEAD_CLIENT_COLUMNS);
 
     $hasMore = $clients->count() > $limit;
 
     return response()->json([
-        'results' => $clients->take($limit)->map(function ($client) {
-            return [
-                'id' => $client->id,
-                'text' => $client->name
-                    . ' | ' . ($client->contact_number ?: '-')
-                    . ' | ' . ($client->email ?: '-'),
-            ];
-        })->values(),
+        'results' => $clients->take($limit)
+            ->map(fn ($client) => $this->addLeadClientResult($client))
+            ->values(),
         'pagination' => ['more' => $hasMore],
     ]);
+}
+
+/** Client columns the Add Lead form uses to prefill a selected client. */
+private const ADD_LEAD_CLIENT_COLUMNS = [
+    'id', 'name', 'email', 'company_name', 'gst_number', 'contact_number',
+    'alternate_number', 'date_of_birth', 'country_id', 'city_id', 'address',
+];
+
+/**
+ * One Select2 result: the same text and prefill fields the Add Lead page
+ * previously rendered as <option data-*> for every preloaded client.
+ */
+private function addLeadClientResult(Client $client): array
+{
+    $contact = explode('-', (string) ($client->contact_number ?? ''));
+    $alternate = explode('-', (string) ($client->alternate_number ?? ''));
+
+    return [
+        'id' => $client->id,
+        'text' => $client->name
+            . ' | ' . ($client->contact_number ?: '-')
+            . ' | ' . ($client->email ?: '-'),
+        'client' => [
+            'normalized_phone' => preg_replace('/\D+/', '', (string) ($client->contact_number ?? '')),
+            'email' => $client->email,
+            'phone' => $contact[1] ?? $client->contact_number,
+            'phone_country_code' => $contact[0] ?? '',
+            'alt_phone' => $alternate[1] ?? $client->alternate_number,
+            'alt_phone_country_code' => $alternate[0] ?? '',
+            'dob' => $client->date_of_birth,
+            'country' => $client->country_id,
+            'city' => $client->city_id,
+            'company_name' => $client->company_name,
+            'gst_number' => $client->gst_number,
+            'address' => $client->address,
+        ],
+    ];
+}
+
+/**
+ * Active clients in the user's directory scope whose contact number has
+ * exactly the given digits (formatting such as +, spaces, dashes ignored).
+ */
+private function clientsMatchingPhone(string $phone)
+{
+    $digits = preg_replace('/\D+/', '', $phone);
+    if (strlen($digits) < 5 || strlen($digits) > 20) {
+        return collect();
+    }
+
+    $query = $this->applyClientDirectoryScope(Client::query())->where('status', 1);
+
+    if (DB::getDriverName() === 'pgsql') {
+        $query->whereRaw("regexp_replace(coalesce(contact_number, ''), '[^0-9]', '', 'g') = ?", [$digits]);
+    } else {
+        $query->where('contact_number', 'like', '%' . substr($digits, -4) . '%');
+    }
+
+    return $query->orderBy('name')->orderBy('id')->limit(50)
+        ->get(self::ADD_LEAD_CLIENT_COLUMNS)
+        ->filter(fn ($client) => preg_replace('/\D+/', '', (string) $client->contact_number) === $digits)
+        ->take(20)
+        ->values();
 }
 
 

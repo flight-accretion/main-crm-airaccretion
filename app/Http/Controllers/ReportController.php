@@ -24,6 +24,7 @@ use Illuminate\Database\Eloquent\Builder;
 use App\Services\Sales\SalesBookingCohortService;
 use App\Services\Sales\SalesAchievementService;
 use App\Services\Reports\ProfitLossSummaryService;
+use App\Services\Owner\OwnerReportingPeriod;
 use App\Services\TargetResolverService;
 
 class ReportController extends Controller
@@ -994,16 +995,9 @@ private function assertProfitLossRepresentativeAllowed(
                 //     }
                 // }
 
-                $firstPayment = $approvedPayments->sortBy('paid_date')->first();
-                $paidDate = 'N/A';
-
-                if ($firstPayment && !empty($firstPayment->paid_date)) {
-                    try {
-                        $paidDate = \Carbon\Carbon::parse($firstPayment->paid_date)->format('d-m-Y');
-                    } catch (\Exception $e) {
-                        $paidDate = $firstPayment->created_at ? $firstPayment->created_at->format('d-m-Y') : 'N/A';
-                    }
-                }
+                // Shared rule (App\Support\SurvivingReceiptDate). 'N/A' = no surviving
+                // receipt (row dropped below); 'Unknown' = survivor without any timestamp (kept).
+                $paidDate = \App\Support\SurvivingReceiptDate::display($approvedPayments) ?? 'N/A';
 
                 $salesPerson = $latest->enquiry->representative ?? null;
                 $salesPersonName = $salesPerson ? $salesPerson->name : 'N/A';
@@ -1536,17 +1530,7 @@ private function assertProfitLossRepresentativeAllowed(
     {
         $this->abortIfSalesRoleForSensitiveReport();
 
-        $request->validate([
-        'from_payment_date' => [
-            'nullable',
-            'date_format:Y-m-d',
-        ],
-        'to_payment_date' => [
-            'nullable',
-            'date_format:Y-m-d',
-            'after_or_equal:from_payment_date',
-        ],
-    ]);
+        $this->validateProfitLossFilters($request);
 
         if (!auth()->check()) {
             return redirect()->route('login');
@@ -1588,59 +1572,41 @@ private function assertProfitLossRepresentativeAllowed(
 
         $query = $this->applyProfitLossRepresentativeScope($query);
 
-        // Apply filters
-     if (
-    $request->filled(
-        'from_payment_date'
-    )
-    ||
-    $request->filled(
-        'to_payment_date'
-    )
-) {
-    $fromDate =
-        $request->filled(
-            'from_payment_date'
-        )
-            ? Carbon::parse(
-                $request
-                    ->from_payment_date
-            )
-            ->startOfDay()
-            : Carbon::create(
-                1970,
-                1,
-                1
-            )
-            ->startOfDay();
+        if ($request->filled('from_payment_date') || $request->filled('to_payment_date')) {
+            $fromDate = $request->filled('from_payment_date')
+                ? Carbon::parse($request->input('from_payment_date'))->startOfDay()
+                : Carbon::create(1970, 1, 1)->startOfDay();
+            $toDate = $request->filled('to_payment_date')
+                ? Carbon::parse($request->input('to_payment_date'))->endOfDay()
+                : now()->endOfDay();
 
-    $toDate =
-        $request->filled(
-            'to_payment_date'
-        )
-            ? Carbon::parse(
-                $request
-                    ->to_payment_date
-            )
-            ->endOfDay()
-            : now()
-                ->endOfDay();
+            $periodLeadIds = app(SalesBookingCohortService::class)->leadIdsForPeriod(
+                $fromDate,
+                $toDate,
+                $representatives
+            );
 
-    $periodLeadIds =
-        app(
-            SalesBookingCohortService::class
-        )
-        ->leadIdsForPeriod(
-            $fromDate,
-            $toDate,
-            $this->profitLossAllowedRepresentativeIds()
-        );
+            $query->whereIn('lead_id', $periodLeadIds);
+        }
 
-    $query->whereIn(
-        'lead_id',
-        $periodLeadIds
-    );
-}
+        if ($request->filled('from_date') || $request->filled('to_date')) {
+            $fromServiceDate = $request->filled('from_date')
+                ? Carbon::parse($request->input('from_date'))->startOfDay()
+                : null;
+            $toServiceDate = $request->filled('to_date')
+                ? Carbon::parse($request->input('to_date'))->endOfDay()
+                : null;
+
+            $query->whereHas('enquiry.rideSegments', function ($ride) use ($fromServiceDate, $toServiceDate) {
+                if ($fromServiceDate !== null) {
+                    $ride->where('from_date', '>=', $fromServiceDate);
+                }
+
+                if ($toServiceDate !== null) {
+                    $ride->where('to_date', '<=', $toServiceDate);
+                }
+            });
+        }
 
         if ($request->filled('manager_user_id')) {
             $managerUserId = $request->manager_user_id;
@@ -1792,6 +1758,9 @@ private function assertProfitLossRepresentativeAllowed(
             $financial = $profitLossService->forFollowup(
                 LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
             );
+            if (!$financial['has_approved_payment']) {
+            return null;
+             }
             $clientReceivedAmount = $financial['cash_received'];
             $totalVendorAmount = $financial['vendor_cost'];
             $vendorNames = $financial['vendor_names'];
@@ -1852,22 +1821,77 @@ private function assertProfitLossRepresentativeAllowed(
             ];
         })->filter()->values();
 
-        $revenue = (float) $profitLossData->sum('booking_revenue_amount');
-        $vendorCost = (float) $profitLossData->sum('vendor_amount');
+        
+        // Calculate summaries from all eligible filtered bookings.
+        // The HTML detail table stays bounded by reportPageRows().
+        $aggregateFilters = $request->except('format');
+
+        unset(
+            $aggregateFilters['pnl_margin'],
+            $aggregateFilters['pnl_search']
+        );
+
+        $aggregateFilters['_allowed_representative_ids'] =
+            $this->profitLossAllowedRepresentativeIds();
+
+        $financialRows = (new \App\Exports\ProfitLossReportExport(
+            $aggregateFilters
+        ))->generator();
+
+        $revenue = 0.0;
+        $vendorCost = 0.0;
+        $recordCount = 0;
+        $lossCount = 0;
+        $lowCount = 0;
+        $productProfits = [];
+
+        foreach ($financialRows as $row) {
+            $recordCount++;
+
+            $revenue += (float) $row->booking_revenue_amount;
+            $vendorCost += (float) $row->vendor_amount;
+
+            $profit = (float) $row->profit_loss;
+            $margin = (float) $row->profit_loss_percent;
+
+            if ($profit < 0) {
+                $lossCount++;
+            } elseif ($margin < 15) {
+                $lowCount++;
+            }
+
+            $product = (string) (
+                $row->product_name ?? 'Unassigned product'
+            );
+
+            $productProfits[$product] =
+                ($productProfits[$product] ?? 0) + $profit;
+        }
+
         $grossProfit = $revenue - $vendorCost;
+
         $profitSummary = [
-            'revenue' => $revenue,
-            'vendor_cost' => $vendorCost,
-            'gross_profit' => $grossProfit,
-            'gross_margin' => $revenue > 0 ? ($grossProfit / $revenue) * 100 : 0,
-            'record_count' => $profitLossData->count(),
+            'revenue' => round($revenue, 2),
+            'vendor_cost' => round($vendorCost, 2),
+            'gross_profit' => round($grossProfit, 2),
+            'gross_margin' => $revenue > 0
+                ? ($grossProfit / $revenue) * 100
+                : 0,
+            'record_count' => $recordCount,
         ];
-        $productBreakdown = $profitLossData->groupBy('product_name')->map(function ($rows, $product) {
-            return (object) ['product' => $product, 'profit' => (float) $rows->sum('profit_loss')];
-        })->sortByDesc('profit')->values()->take(5);
+
+        $productBreakdown = collect($productProfits)
+            ->map(fn ($profit, $product) => (object) [
+                'product' => $product,
+                'profit' => round($profit, 2),
+            ])
+            ->sortByDesc('profit')
+            ->values()
+            ->take(5);
+
         $marginCounts = [
-            'loss' => $profitLossData->where('profit_loss', '<', 0)->count(),
-            'low' => $profitLossData->filter(fn ($row) => $row->profit_loss >= 0 && $row->profit_loss_percent < 15)->count(),
+            'loss' => $lossCount,
+            'low' => $lowCount,
         ];
 
         // Get services and products for filter dropdown
@@ -2187,21 +2211,71 @@ private function assertProfitLossRepresentativeAllowed(
      * Export Profit/Loss Report to Excel/CSV
      */
 
+private function validateProfitLossFilters(Request $request, array $rules = []): void
+{
+    $this->applyOwnerReportingPeriod($request);
+
+    $ranges = [
+        'from_date' => 'to_date',
+        'from_create_date' => 'to_create_date',
+        'from_payment_date' => 'to_payment_date',
+    ];
+    // Validate the shape before Laravel's date parser receives the value.
+    $dateRules = ['bail', 'nullable', 'string', 'regex:/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/', 'date_format:Y-m-d'];
+    foreach ($ranges as $from => $to) {
+        $rules[$from] = $rules[$to] = $dateRules;
+    }
+
+    $filters = $request->validate($rules);
+
+    // Only compare dates after both bounds have passed format validation.
+    $rangeRules = [];
+    foreach ($ranges as $from => $to) {
+        if (isset($filters[$from], $filters[$to])) {
+            $rangeRules[$to] = ['date_format:Y-m-d', "after_or_equal:{$from}"];
+        }
+    }
+
+    if ($rangeRules !== []) {
+        $request->validate($rangeRules);
+    }
+}
+
+/**
+ * Owner Dashboard links open P&L with the Owner reporting period
+ * (period=monthly&month=Y-m or period=custom&from_month&to_month). Resolve it
+ * with the shared OwnerReportingPeriod and express it as the existing
+ * first-approved-payment cohort range, so the list, XLSX and CSV read exactly
+ * the cohort the Owner cards report. Requests without `period` are unchanged.
+ */
+private function applyOwnerReportingPeriod(Request $request): void
+{
+    if (!$request->filled('period')) {
+        return;
+    }
+
+    if ($request->filled('from_payment_date') || $request->filled('to_payment_date')) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'period' => 'Use either a reporting period or payment dates, not both.',
+        ]);
+    }
+
+    $period = OwnerReportingPeriod::resolve($request);
+
+    $request->merge([
+        'from_payment_date' => $period['start']->toDateString(),
+        'to_payment_date' => $period['last_day']->toDateString(),
+    ]);
+}
+
 public function exportProfitLossReport(Request $request)
 {
     $this->abortIfSalesRoleForSensitiveReport();
     $this->abortIfSalesRoleForSensitiveExport();
 
-    $request->validate([
-        'from_payment_date' => [
-            'nullable',
-            'date_format:Y-m-d',
-        ],
-        'to_payment_date' => [
-            'nullable',
-            'date_format:Y-m-d',
-            'after_or_equal:from_payment_date',
-        ],
+    $this->validateProfitLossFilters($request, [
+        'pnl_margin' => ['nullable', 'in:healthy,low,loss'],
+        'pnl_search' => ['nullable', 'string', 'max:255'],
     ]);
 
     try {

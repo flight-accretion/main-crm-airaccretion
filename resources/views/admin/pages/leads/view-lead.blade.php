@@ -445,15 +445,24 @@
                                             $narrationDisplay = $rawNarration ?? 'No notes';
                                             $statusRaw = $rawStatus;
                                             $filePath = $rawFile;
+                                            $isReversed = is_array($payment) && !empty($payment['reversed']);
                                         @endphp
-                                        <tr class="border-b border-defaultborder">
+                                        <tr class="border-b border-defaultborder {{ $isReversed ? 'is-reversed text-gray-500' : '' }}" @if($isReversed) data-reversed="1" style="opacity:.7;background:#f5f5f5" @endif>
                                             <td>{{ $loop->iteration }}</td>
                                             <td>{{ $paidDateDisplay }}</td>
-                                            <td>₹{{ $amountDisplay }}</td>
+                                            <td>@if($isReversed)<s>₹{{ $amountDisplay }}</s>@else₹{{ $amountDisplay }}@endif</td>
                                             <td>{{ $methodDisplay }}</td>
                                             <td>{{ $narrationDisplay }}</td>
                                             <td>
-                                                @if(isset($statusRaw))
+                                                @if($isReversed)
+                                                    <span class="badge bg-danger/10 text-danger">Reversed</span>
+                                                    <div class="text-xs mt-1">
+                                                        Original approval retained{{ !empty($payment['payment_reference']) ? ' · ref ' . $payment['payment_reference'] : '' }}<br>
+                                                        Reversed {{ !empty($payment['reversed_at']) ? \Carbon\Carbon::parse($payment['reversed_at'])->format('d-m-Y H:i') : '' }}
+                                                        {{ !empty($payment['reversed_by_name']) ? 'by ' . $payment['reversed_by_name'] : '' }}{{ !empty($payment['reversed_by_role']) ? ' (' . $payment['reversed_by_role'] . ')' : '' }}<br>
+                                                        Reason: {{ $payment['reversal_reason'] ?? '' }}
+                                                    </div>
+                                                @elseif(isset($statusRaw))
                                                     @if($statusRaw == 1)
                                                         <span class="badge bg-success/10 text-success">Approved</span>
                                                     @elseif($statusRaw == 2)

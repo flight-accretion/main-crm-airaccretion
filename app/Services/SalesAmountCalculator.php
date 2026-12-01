@@ -180,7 +180,7 @@ class SalesAmountCalculator
             $net += self::amountAfterFees($amount, (float) ($service->fees_percent ?? 0));
         }
 
-        $extraServiceFeeMap = self::extraServiceFeeMap($serviceIds);
+        $extraServiceFeeMap = $extraServiceIds === [] ? [] : self::extraServiceFeeMap($serviceIds);
         $fallbackFeePercent = count($serviceFeeMap) === 1 ? reset($serviceFeeMap) : 0.0;
 
         foreach (self::extraServiceRecords($extraServiceIds) as $extraService) {

@@ -280,37 +280,16 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             (float) $refundAmount
            );
 
-            // Get approved payments scoped to the filtered month/year
-            // so paid_date shown matches the selected filter period
-            $filteredPayments = $approvedPayments;
-            if ($filterMonth || $filterYear) {
-                $filteredPayments = $approvedPayments->filter(function ($p) use ($filterMonth, $filterYear) {
-                    if (empty($p->paid_date)) return false;
-                    try {
-                        $pd = Carbon::parse($p->paid_date);
-                        if ($filterMonth && $pd->month != $filterMonth) return false;
-                        if ($filterYear && $pd->year != $filterYear) return false;
-                        return true;
-                    } catch (\Exception $e) {
-                        return false;
-                    }
-                });
-            }
-
-            $lastPayment = $filteredPayments->sortByDesc('paid_date')->first();
-            $paidDate = 'N/A';
-
-            if ($lastPayment) {
-                if (!empty($lastPayment->paid_date)) {
-                    try {
-                        $paidDate = Carbon::parse($lastPayment->paid_date)->format('d-m-Y');
-                    } catch (\Exception $e) {
-                        $paidDate = $lastPayment->created_at ? $lastPayment->created_at->format('d-m-Y') : 'N/A';
-                    }
-                } else {
-                    $paidDate = $lastPayment->created_at ? $lastPayment->created_at->format('d-m-Y') : 'N/A';
-                }
-            }
+            // Paid Date policy (identical to the HTML Sales Report, ReportController):
+            // the FIRST SURVIVING approved receipt = earliest dated approved payment
+            // that is not reversed ($approvedPayments are effective rows only); an
+            // undated legacy survivor only when no dated one survives, shown by its
+            // record date. This is a display date, independent of the filter, and
+            // distinct from the cohort month (first approval incl. reversed), which
+            // selects the rows. A booking with no surviving receipt still drops.
+            // Shared rule (App\Support\SurvivingReceiptDate). 'N/A' = no surviving
+            // receipt (row dropped below); 'Unknown' = survivor without any timestamp (kept).
+            $paidDate = \App\Support\SurvivingReceiptDate::display($approvedPayments) ?? 'N/A';
 
             // Get sales person (representative)
             $salesPerson = $latest->enquiry->representative ?? null;

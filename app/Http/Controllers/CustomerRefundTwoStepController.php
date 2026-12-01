@@ -257,18 +257,28 @@ $safeLegacy = $oldRefund
                     'assessed_at' => now(),
                 ]);
             } else {
-                $transactionCount = CustomerRefundTransaction::where(
+                // Locked with the settlement so a concurrent payment/correction
+                // cannot change the picture between this check and the update.
+                $transactions = CustomerRefundTransaction::where(
     'settlement_id',
     $settlement->id
-)->count();
+)->lockForUpdate()->get(['id', 'amount', 'reversed_at']);
 
-if ($transactionCount > 0) {
+// Reassessment is allowed only when NO effective refund payment survives:
+// every historical transaction has been corrected through the audited
+// correction workflow (reversed_at set). Corrected rows, reasons, actors and
+// timestamps are kept untouched. If effective refund cash exists, block:
+// no additional partial-payment workflow is enabled here.
+$effectiveRefunded = $transactions->whereNull('reversed_at')
+    ->sum(fn ($t) => Workflow::cents($t->amount));
+if ($effectiveRefunded > 0 || $transactions->whereNull('reversed_at')->isNotEmpty()) {
     throw ValidationException::withMessages([
         'refund' => [
             'Refund payment history exists. Use the audited correction workflow.'
         ],
     ]);
 }
+$correctedCount = $transactions->count();
 
 $refund = LeadRefund::whereKey(
     $settlement->lead_refund_id
@@ -291,6 +301,7 @@ if (
     ]);
 }
                 $assessmentEdit = [
+                    'corrected_refund_payments' => $correctedCount,
                     'old' => [
                         'approved_paid' => $settlement->approved_paid,
                         'cancellation_amount' => $settlement->cancellation_amount,
@@ -357,7 +368,8 @@ if (
                 CustomerRefundSettlement::where('lead_id', $ride->lead_id)->first(),
                 $assessmentEdit['old'],
                 $assessmentEdit['new'],
-                ['lead_id' => $ride->lead_id, 'ride_id' => $rideId]
+                ['lead_id' => $ride->lead_id, 'ride_id' => $rideId,
+                    'corrected_refund_payments' => $assessmentEdit['corrected_refund_payments']]
             );
         }
 
@@ -428,8 +440,36 @@ if (
                     ->whereNull('reversed_at')
                     ->get(['amount'])->sum(fn ($t) => Workflow::cents($t->amount));
                 $amount = Workflow::cents($data['amount']);
-                if ($amount <= 0 || $amount > ($due - $paid)) {
-                    throw ValidationException::withMessages(['amount' => ['Amount exceeds outstanding refund or no refund is due.']]);
+                // Stale-assessment guard (under the lead + settlement locks): the saved
+                // refund_due is only valid while current effective approved customer
+                // cash still equals the cash it was assessed on. A later payment
+                // reversal (or new approval) makes it stale; block and require a
+                // fresh Step 1 assessment. Saved assessment and prior refund payments
+                // are never modified here.
+                $currentPaid = $workflow->approvedPaidForFollowups($lead->leadFollowups()->pluck('id'));
+                if ($currentPaid !== Workflow::cents($settlement->approved_paid)) {
+                    throw ValidationException::withMessages(['refund' => [sprintf(
+                        'Approved customer payments changed after this refund was assessed (assessed on Rs.%s, now Rs.%s). Reassess Step 1 before recording a refund payment.',
+                        number_format(Workflow::cents($settlement->approved_paid) / 100, 2, '.', ''),
+                        number_format($currentPaid / 100, 2, '.', '')
+                    )]]);
+                }
+                // Never refund more than current effective cash less the agreed charge.
+                $supportable = max(0, $currentPaid - Workflow::cents($settlement->cancellation_amount));
+                $due = min($due, $supportable);
+                $outstanding = $due - $paid;
+                if ($outstanding <= 0) {
+                    // Completed (or nothing due): a refund can never be paid twice.
+                    throw ValidationException::withMessages(['amount' => ['No refund is outstanding. The customer refund is already completed or no refund is due.']]);
+                }
+                // Approved policy: a customer refund is ONE payment of the full
+                // refundable (outstanding) amount. Arbitrary partial amounts are
+                // rejected; historical partial installments stay untouched.
+                if ($amount !== $outstanding) {
+                    throw ValidationException::withMessages(['amount' => [sprintf(
+                        'Customer refund must be paid in full in one payment: Rs.%s. Partial or higher amounts are not accepted.',
+                        number_format($outstanding / 100, 2, '.', '')
+                    )]]);
                 }
                 $newPayment = CustomerRefundTransaction::create([
                     'id' => (string) Str::uuid(),

@@ -226,6 +226,15 @@ class LeadFollowup extends Model
         return $this->hasMany(PaymentAuditTrail::class, 'lead_followup_id');
     }
 
+    /**
+     * Display-only payment history that includes reversed (original) audits.
+     * Never use for totals, balances or paid eligibility - use paymentAuditTrail.
+     */
+    public function paymentAuditHistory()
+    {
+        return $this->hasMany(PaymentAuditTrail::class, 'lead_followup_id')->withReversed();
+    }
+
     public function refunds()
     {
         return $this->hasMany(\App\Models\LeadRefund::class, 'lead_followup_id');
@@ -370,6 +379,39 @@ public static function latestPricingSnapshot(
         ->orderByDesc('created_at')
         ->orderByDesc('id')
         ->first();
+}
+
+/**
+ * Overpayment (Exceptional / Accounts) authoritative booking price rule:
+ * a positive total, or an explicit zero-price revision (pricing_revision =
+ * true). A missing total or a legacy zero without the revision flag is a
+ * note, not a price, and the earlier authoritative price stays in force.
+ * Used by ExceptionalController::index (PHP) and AccountsHomeService (SQL)
+ * so both surfaces select the same price for the same lead.
+ */
+public function hasAuthoritativeOverpaymentTotal(): bool
+{
+    // A rejected follow-up never carries the booking price (same as
+    // latestPricingSnapshotsForLeads).
+    if ($this->status !== null && (int) $this->status === self::STATUS_REJECTED) {
+        return false;
+    }
+
+    return isset($this->total_amount)
+        && ((float) $this->total_amount > 0
+            || ((float) $this->total_amount === 0.0 && $this->pricing_revision === true));
+}
+
+/** SQL twin of hasAuthoritativeOverpaymentTotal() for alias $alias; bind true for the single ?. */
+public static function authoritativeOverpaymentTotalSql(string $alias): string
+{
+    if (!preg_match('/^[a-z_]+$/', $alias)) {
+        throw new \InvalidArgumentException('Invalid alias.');
+    }
+    $rejected = (int) self::STATUS_REJECTED;
+
+    return "(({$alias}.status is null or {$alias}.status <> {$rejected}) and "
+        . "({$alias}.total_amount > 0 or ({$alias}.total_amount = 0 and {$alias}.pricing_revision = ?)))";
 }
 
 public static function latestPricingSnapshotsForLeads($leadIds)

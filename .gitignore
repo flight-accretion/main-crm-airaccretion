@@ -19,3 +19,7 @@ public/css/
 
 public/js/
 public/mix-manifest.json
+
+# AI tooling (GSD Core / Claude Code) - local only, never deployed
+/.claude/
+/.planning/

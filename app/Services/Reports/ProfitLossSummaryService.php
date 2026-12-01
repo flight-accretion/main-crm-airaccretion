@@ -138,14 +138,7 @@ class ProfitLossSummaryService
         $earnedRevenue = min($cashReceived, $chargeableRevenue);
         $overpayment = max(0, $cashReceived - $earnedRevenue);
 
-        $vendorCost = 0.0;
-        $vendorNames = [];
-        foreach ($latest->enquiry?->leadVendorPayments ?? collect() as $vendorPayment) {
-            $vendorCost += round((float) $vendorPayment->adjusted_vendor_payable, 2);
-            if ($vendorPayment->vendor?->name) {
-                $vendorNames[] = $vendorPayment->vendor->name;
-            }
-        }
+        [$vendorCost, $vendorNames] = $this->vendorFinancials($latest->enquiry?->leadVendorPayments ?? []);
 
         $profit = $earnedRevenue - $vendorCost;
         $margin = $earnedRevenue > 0 ? ($profit / $earnedRevenue) * 100 : 0.0;
@@ -167,6 +160,20 @@ class ProfitLossSummaryService
             'booking_margin' => round($bookingMargin, 2),
             'vendor_names' => array_values(array_unique(array_filter($vendorNames))),
         ];
+    }
+
+    public function vendorFinancials(iterable $vendorPayments): array
+    {
+        $vendorCost = 0.0;
+        $vendorNames = [];
+        foreach ($vendorPayments as $vendorPayment) {
+            $vendorCost += round((float) $vendorPayment->adjusted_vendor_payable, 2);
+            if ($vendorPayment->vendor?->name) {
+                $vendorNames[] = $vendorPayment->vendor->name;
+            }
+        }
+
+        return [$vendorCost, $vendorNames];
     }
 
     public function forPeriod(Carbon $from, Carbon $to, ?array $representativeIds = null): array

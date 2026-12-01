@@ -275,13 +275,19 @@ class FinancialProtectionPostgresTest extends IsolatedWave2PostgresTestCase
     {
         [$lead, $followup, $payments] = $this->booking();
         $url = '/admin/payments/'.$payments[1]->id.'/reverse';
-        foreach (['sales-executive', 'sales-manager', 'operations', 'accounts', 'hr', 'admin'] as $role) {
+        // Reversal authority = payment approval authority (Admin, Accounts, Operations, Owner groups).
+        foreach (['sales-executive', 'sales-manager', 'hr'] as $role) {
             $this->actingAs(User::where('email', $role.'@wave1.invalid')->firstOrFail());
             $this->postJson($url, ['reason' => 'Synthetic authorization check', 'reference' => (string) Str::uuid()])->assertForbidden();
         }
+        $this->actingAs(User::where('email', 'accounts@wave1.invalid')->firstOrFail());
+        $this->postJson($url, ['reason' => 'Accounts corrects wrong approval', 'reference' => (string) Str::uuid()])->assertOk();
+        // Every other approver passes authorization and hits the double-reversal guard.
+        foreach (['operations', 'admin', 'owner'] as $role) {
+            $this->actingAs(User::where('email', $role.'@wave1.invalid')->firstOrFail());
+            $this->postJson($url, ['reason' => 'Repeated correction attempt', 'reference' => (string) Str::uuid()])->assertStatus(409);
+        }
         $this->actingAs(User::where('email', 'owner@wave1.invalid')->firstOrFail());
-        $this->postJson($url, ['reason' => 'Owner corrects wrong approval', 'reference' => (string) Str::uuid()])->assertOk();
-        $this->postJson($url, ['reason' => 'Repeated correction attempt', 'reference' => (string) Str::uuid()])->assertStatus(409);
         $this->assertSame(1, DB::table('customer_payment_reversals')->count());
         foreach ([2, 3, 4] as $status) {
             DB::table('payment_audit_trail')->where('id', $payments[0]->id)->update(['payment_status' => $status]);
@@ -340,6 +346,10 @@ class FinancialProtectionPostgresTest extends IsolatedWave2PostgresTestCase
 
     public function test_reversal_is_atomic_immutable_and_dated_without_rewriting_old_cash(): void
     {
+        // The scenario is an October payment reversed in November. Pin "now" to
+        // November so the reversal is dated there on any run date (it previously
+        // failed once the real clock passed 30 November). Reset in tearDown().
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2026-11-20 12:00:00'));
         [$lead, $followup, $payments] = $this->booking();
         DB::table('payment_audit_trail')->whereIn('id', $payments->pluck('id'))->update(['paid_date' => '2026-10-15 12:00:00']);
         $reference = (string) Str::uuid();

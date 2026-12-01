@@ -260,6 +260,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'lead_followup_id' => $cancelled->id, 'lead_refund_id' => $refundId, 'approved_paid' => 10000,
             'cancellation_amount' => 3000, 'refund_due' => 7000, 'reason' => 'Cancelled',
             'assessed_by' => auth()->id(), 'assessed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        $this->paidRefundTransaction($refundId, 7000);
 
         $pl = $this->profit($lead);
         $this->assertEquals(3000, $pl['chargeable_revenue']);
@@ -310,6 +311,23 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'lead_followup_id' => $cancelled->id, 'lead_refund_id' => $refundId, 'approved_paid' => $paid,
             'cancellation_amount' => $charge, 'refund_due' => $paid - $charge, 'reason' => 'Cancelled',
             'assessed_by' => auth()->id(), 'assessed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        if ($refundStatus === 2) {
+            $this->paidRefundTransaction($refundId, $paid - $charge);
+        }
+    }
+
+    /**
+     * A settlement-linked refund only reaches status 2 (Paid) with a due amount
+     * through CustomerRefundTwoStepController::pay(), which always records the
+     * customer_refund_transactions row. Fixtures must mirror that real state.
+     */
+    private function paidRefundTransaction(string $refundId, float $amount): void
+    {
+        DB::table('customer_refund_transactions')->insert(['id' => (string) Str::uuid(),
+            'settlement_id' => DB::table('customer_refund_settlements')->where('lead_refund_id', $refundId)->value('id'),
+            'request_id' => (string) Str::uuid(), 'amount' => $amount, 'refund_type' => 'Bank Transfer',
+            'refund_date' => now()->toDateString(), 'refund_proof' => 'wave4-synthetic-proof.pdf',
+            'created_by' => auth()->id(), 'created_at' => now(), 'updated_at' => now()]);
     }
 
     // Owner correction example: 28,000 booking, 10% fees -> 25,200 target achievement and incentive basis
@@ -441,6 +459,30 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             app(ProfitLossSummaryService::class)->forPeriod(Carbon::parse('2026-10-01'), Carbon::parse('2026-10-31'))['booking_profit'],
             (float) $owner['booking_profit'], 0.01
         );
+
+        // The Owner link parameters (Monthly and Custom) resolve to the same cohort as the cards.
+        $monthly = $this->get(route('admin.report.profit-loss', ['period' => 'monthly', 'month' => '2026-10']))
+            ->assertOk()->viewData('profitSummary');
+        $this->assertEqualsWithDelta((float) $owner['booking_profit'], (float) $monthly['gross_profit'], 0.01);
+
+        $customPeriod = \App\Services\Owner\OwnerReportingPeriod::fromInput(
+            ['period' => 'custom', 'from_month' => '2026-09', 'to_month' => '2026-10']
+        );
+        $ownerCustom = app(OwnerDashboardService::class)->overviewForPeriod($customPeriod)['health'];
+        $custom = $this->get(route('admin.report.profit-loss', $customPeriod['query']))
+            ->assertOk()->viewData('profitSummary');
+        $this->assertEqualsWithDelta((float) $ownerCustom['booking_profit'], (float) $custom['gross_profit'], 0.01);
+
+        // Both months of a Custom period are included; the next month is not (half-open boundary).
+        $cohort = app(\App\Services\Sales\SalesBookingCohortService::class);
+        $this->assertTrue($cohort->leadIdsForPeriod($customPeriod['start'], $customPeriod['last_day'])->contains($lead->id));
+        $this->assertFalse($cohort->leadIdsForPeriod(Carbon::parse('2026-11-01'), Carbon::parse('2026-11-30'))->contains($lead->id));
+
+        // A period and explicit payment dates together are ambiguous and rejected.
+        $this->get(route('admin.report.profit-loss', [
+            'period' => 'monthly', 'month' => '2026-10', 'from_payment_date' => '2026-10-01',
+        ]))->assertSessionHasErrors('period');
+        $this->get(route('admin.report.profit-loss', ['period' => 'quarterly']))->assertSessionHasErrors('period');
     }
 
     private function voucherFixture(float $customer = 28000, float $vendor = 20000): array
@@ -613,7 +655,8 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
     {
         $html = $this->actingAs($this->ownerUser())
             ->get(route('admin.owner.dashboard', ['month' => '2026-10']))->assertOk()->getContent();
-        $profitLossUrl = route('admin.report.profit-loss');
+        // Both P&L cards open P&L for the Owner's selected reporting period.
+        $profitLossUrl = e(route('admin.report.profit-loss', ['period' => 'monthly', 'month' => '2026-10']));
 
         $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Commision earned</span>'));
         $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Booking Profit</span>'));
@@ -621,7 +664,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertMatchesRegularExpression(
             '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Commision earned~', $html);
         $this->assertMatchesRegularExpression(
-            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'\?from_payment_date=2026-10-01&amp;to_payment_date=2026-10-31"~', $html);
+            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Booking Profit~', $html);
         $this->assertStringContainsString('class="ow-grid ow-kpi-row"', $html);
 
         // Different metrics: Booking Profit (chargeable - vendor) vs Commision earned (min(cash, chargeable) - vendor).

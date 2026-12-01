@@ -23,9 +23,13 @@ use Illuminate\Support\Facades\Schema;
  * - A cancelled booking without an assessed settlement keeps its value and
  *   is flagged pending_review; no charge is fabricated.
  *
- * Incentive eligibility/payout (TargetIncentiveService) is intentionally
- * separate and unchanged. Booking Profit (ProfitLossSummaryService) never
- * applies this fee deduction.
+ * - A booking whose every approved positive payment is reversed contributes
+ *   zero (SalesBookingCohortService::effectiveLeadIdsForPeriod).
+ *
+ * This own-achievement value is the incentive eligibility (slab) gate
+ * (IncentiveEligibilityService). The incentive payout base itself remains
+ * the TargetIncentiveService ledger. Booking Profit
+ * (ProfitLossSummaryService) never applies this fee deduction.
  */
 class SalesAchievementService
 {
@@ -47,6 +51,43 @@ class SalesAchievementService
     }
 
     /**
+     * Own achievement per representative in one pass: [user_id => amount].
+     * Each value equals amountForUsers([user_id], ...) for the same period;
+     * users without bookings map to 0.0. Used to prime the incentive
+     * eligibility gate without one query set per employee.
+     */
+    public function amountsByUserForPeriod(Carbon $from, Carbon $to, array $representativeIds): Collection
+    {
+        $representativeIds = array_values(array_unique(array_filter(array_map('strval', $representativeIds))));
+        $amounts = collect(array_fill_keys($representativeIds, 0.0));
+
+        if (empty($representativeIds)) {
+            return $amounts;
+        }
+
+        $leadIds = $this->cohort->effectiveLeadIdsForPeriod($from, $to, $representativeIds);
+
+        if ($leadIds->isEmpty()) {
+            return $amounts;
+        }
+
+        $allFollowups = LeadFollowup::query()
+            ->whereIn('lead_id', $leadIds)
+            ->whereHas('enquiry', function ($query) use ($representativeIds) {
+                $query->whereIn('representative_user_id', $representativeIds);
+            })
+            ->get();
+
+        $owners = \App\Models\Lead::query()->whereIn('id', $leadIds)->pluck('representative_user_id', 'id');
+
+        $totals = $this->breakdownForFollowups($allFollowups)
+            ->groupBy(fn ($row) => (string) $owners->get($row['lead_id']))
+            ->map(fn ($rows) => round((float) $rows->sum('amount'), 2));
+
+        return $amounts->map(fn ($zero, $userId) => (float) $totals->get((string) $userId, 0.0));
+    }
+
+    /**
      * Per-booking achievement rows: lead_id, amount, basis, pending_review.
      */
     public function breakdownForPeriod(Carbon $from, Carbon $to, array $representativeIds): Collection
@@ -57,7 +98,9 @@ class SalesAchievementService
             return collect();
         }
 
-        $leadIds = $this->cohort->leadIdsForPeriod($from, $to, $representativeIds);
+        // Rule 13: a fully reversed booking contributes zero to current
+        // achievement; cohort month attribution is unchanged (rules 12, 14).
+        $leadIds = $this->cohort->effectiveLeadIdsForPeriod($from, $to, $representativeIds);
 
         if ($leadIds->isEmpty()) {
             return collect();

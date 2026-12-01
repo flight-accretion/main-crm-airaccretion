@@ -30,9 +30,11 @@ class Target extends Model
         'incentive_team_multiplier',
         'incentive_basis',
         'incentive_product_ids',
+        'incentive_eligibility_slab_amount',
     ];
 
     protected $casts = [
+        'incentive_eligibility_slab_amount' => 'decimal:2',
         'target_amount' => 'decimal:2',
         'achieved_amount' => 'decimal:2',
         'year' => 'integer',
@@ -99,6 +101,19 @@ class Target extends Model
     public function scopeActive($query)
     {
         return $query->where('status', 'active');
+    }
+
+    /**
+     * True when an incentive-enabled target has no usable eligibility slab
+     * (historical target created before the slab existed, or zero target).
+     * Such a target stays locked at zero until it is reviewed.
+     */
+    public function needsIncentiveSlabReview(): bool
+    {
+        return (bool) $this->incentive_enabled
+            && ((float) $this->incentive_eligibility_slab_amount <= 0
+                || (float) $this->target_amount <= 0
+                || round((float) $this->incentive_eligibility_slab_amount, 2) > round((float) $this->target_amount, 2));
     }
 
     /**

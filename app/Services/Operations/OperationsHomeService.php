@@ -26,7 +26,9 @@ class OperationsHomeService
                 ->whereHas('activeOperationsAssignment', fn ($assignment) => $assignment->where('operations_user_id', $actor->id))
                 ->orWhereIn('id', (clone $open)->select('lead_id')));
         }
-        $rides = LeadRide::query()->whereIn('lead_id', (clone $leads)->select('id'))
+        $rides = LeadRide::query()
+        ->active()
+        ->whereIn('lead_id', (clone $leads)->select('id'))
             ->whereHas('enquiry.vouchers')->whereLeadNotCancelled()
             ->where(fn ($query) => $query->whereNull('is_tba')->orWhere('is_tba', false));
         $nextRide = (clone $rides)->where('from_date', '>=', now())->oldest('from_date')->orderBy('id')->first();

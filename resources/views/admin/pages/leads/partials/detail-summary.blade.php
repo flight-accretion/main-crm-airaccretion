@@ -48,7 +48,7 @@
         <div><small>Next follow-up</small><strong class="{{ !$detailNext ? 'ld-danger' : '' }}">{{ $detailNext ? \Carbon\Carbon::parse($detailNext)->format('d M Y, H:i') : 'None scheduled' }}</strong></div>
         <div><small>Interested product / service</small><strong>{{ $clientInfo['products'] ?? 'Not specified' }}</strong></div>
         <div><small>Travel date</small><strong>{{ $detailTravel ? $detailTravel->format('d M Y') : 'Not set' }}</strong>@if($detailTravel)<small>{{ $detailTravel->diffForHumans() }}</small>@endif</div>
-        @if($detailAccounts)<div><small>Payments recorded</small><strong>&#8377;{{ number_format(collect($clientPaymentHistory ?? [])->sum('amount'), 2) }}</strong><small>All recorded statuses</small></div>@endif
+        @if($detailAccounts)<div><small>Payments recorded</small><strong>&#8377;{{ number_format(collect($clientPaymentHistory ?? [])->reject(fn ($row) => !empty($row['reversed']))->sum('amount'), 2) }}</strong><small>All recorded statuses</small></div>@endif
     </div>
 </header>
 <section class="box" id="ld-owner"><div class="box-header"><h2>Ownership &amp; next step</h2></div><div class="box-body">

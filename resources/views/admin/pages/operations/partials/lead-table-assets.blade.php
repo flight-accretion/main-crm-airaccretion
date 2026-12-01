@@ -62,7 +62,7 @@
                     info: false,
                     lengthChange: false,
                     responsive: false,
-                    scrollX: true,
+                    scrollX: @json(($type ?? '') !== 'cancelled'),
                     autoWidth: false,
                     ordering: true,
                     columnDefs: [

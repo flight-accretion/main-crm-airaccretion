@@ -23,11 +23,15 @@ class LeadRide extends Model
         'is_tba',
         'total_time',
         'booking_resource_key',
+        'cancelled_at',
+        'cancelled_by',
+        'cancellation_reason',
     ];
 
     protected $casts = [
         'from_date' => 'datetime',
         'to_date' => 'datetime',
+        'cancelled_at' => 'datetime',
     ];
 
     public function save(array $options = [])
@@ -38,6 +42,26 @@ class LeadRide extends Model
         return app(\App\Services\Operations\BookingConflictService::class)
             ->protectSave($this, fn() => parent::save($options));
     }
+
+
+    /**
+     * Segments in the current active itinerary.
+     * Historical cancelled rows remain in the database.
+     */
+    public function scopeActive($query)
+    {
+        return $query->whereNull(
+            $query->getModel()->qualifyColumn('cancelled_at')
+        );
+    }
+
+    public function scopeCancelled($query)
+    {
+        return $query->whereNotNull(
+            $query->getModel()->qualifyColumn('cancelled_at')
+        );
+    }
+
     /**
      * Rides whose lead is not cancelled (latest follow-up status is not Cancelled).
      * Used by Upcoming Rides (list + calendar) and the ride / booking reminders.

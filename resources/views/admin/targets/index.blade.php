@@ -49,6 +49,11 @@
                         @else
                             <span class="target-meta">{{ rtrim(rtrim($target->incentive_multiplier,'0'),'.') }} × ₹{{ number_format($result['sales_amount'],2) }}</span>
                         @endif
+                        {{-- Slab and eligibility detail are configuration data: configurers only. --}}
+                        @if($canConfigure && isset($result['eligibility']))
+                            <span class="target-meta" data-incentive-eligibility="{{ $result['eligibility']['status'] }}">Slab {{ $target->incentive_eligibility_slab_amount === null ? 'not set' : '₹'.number_format($target->incentive_eligibility_slab_amount,2) }} · own ₹{{ number_format($result['eligibility']['own_achieved'] ?? 0,2) }}</span>
+                            <span class="target-tag {{ $result['eligibility']['unlocked'] ? 'green' : 'neutral' }}">{{ \App\Services\Incentives\IncentiveEligibilityService::label($result['eligibility']['status']) }}</span>
+                        @endif
                     @else
                         <span class="target-tag neutral">Not configured</span>
                     @endif
@@ -71,6 +76,7 @@
             <label class="wide">Description<textarea name="description" maxlength="1000" rows="2">{{ old('description') }}</textarea></label>
         </div>
         @if($canConfigure)<section class="target-incentive-settings"><h3>Incentive</h3><input type="hidden" name="incentive_enabled" value="0"><label class="target-checkbox"><input type="checkbox" name="incentive_enabled" value="1" {{ old('incentive_enabled') ? 'checked' : '' }}>Enable incentive</label><div id="target-incentive-fields">
+            <label>Incentive eligibility slab (₹)<input type="number" name="incentive_eligibility_slab_amount" value="{{ old('incentive_eligibility_slab_amount') }}" min="0.01" step="0.01" aria-describedby="target-slab-help"><span class="target-meta" id="target-slab-help">Separate from the assigned target. Incentive unlocks only when the employee's own achieved sales reach this amount; it must not exceed the target.</span></label>
             <label><span id="target-multiplier-label">Incentive multiplier</span><div class="target-rate"><input type="number" name="incentive_multiplier" value="{{ old('incentive_multiplier','0.002') }}" min="0" max="1" step="0.00000001"><output id="target-rate-percent">0.20%</output></div></label>
             <fieldset class="target-basis"><legend>Sales amount basis</legend>@foreach(['individual'=>'Individual','team'=>'Team','company'=>'Company'] as $value=>$label)<label><input type="radio" name="incentive_basis" value="{{ $value }}" {{ old('incentive_basis','individual')===$value ? 'checked' : '' }}>{{ $label }}</label>@endforeach</fieldset>
             <label id="target-team-rate-field" hidden>Manager incentive multiplier on team sales<div class="target-rate"><input type="number" name="incentive_team_multiplier" value="{{ old('incentive_team_multiplier','0.002') }}" min="0" max="1" step="0.00000001"><output id="target-team-rate-percent">0.20%</output></div></label>
@@ -84,5 +90,5 @@
     <nav class="target-mobile-nav" aria-label="Mobile navigation"><a data-target-bottom="dashboard"><i class="ri-home-4-line" aria-hidden="true"></i>Dashboard</a><a href="{{ route('admin.clients.index') }}"><i class="ri-user-3-line" aria-hidden="true"></i>Leads</a><a data-target-bottom="followup"><i class="ri-time-line" aria-hidden="true"></i>Follow-up</a><a href="{{ route('admin.kpi.index') }}"><i class="ri-bar-chart-line" aria-hidden="true"></i>KPI</a><button id="target-more-toggle" type="button" aria-expanded="false" aria-controls="target-mobile-more"><i class="ri-apps-line" aria-hidden="true"></i>More</button></nav>
     <nav id="target-mobile-more" aria-label="More navigation" hidden></nav>
 </div>
-<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=1" defer></script>
+<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=3" defer></script>
 @endsection

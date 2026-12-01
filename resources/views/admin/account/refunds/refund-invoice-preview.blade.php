@@ -158,6 +158,9 @@
                         @endif
                         <p><strong>Refund Date:</strong> {{ $refundData['refund_date'] }}</p>
                         <p><strong>Status:</strong> 
+                            @if(!empty($refundData['position']['status']))
+                                {{ $refundData['position']['status'] }}
+                            @else
                             @switch($refund->status)
                                 @case(0) Pending @break
                                 @case(1) Processed @break
@@ -165,6 +168,7 @@
                                 @case(3) Cancelled @break
                                 @default Pending
                             @endswitch
+                            @endif
                         </p>
                     </div>
                 </td>
@@ -300,10 +304,25 @@
                     <td><strong>Original Amount</strong></td>
                     <td style="text-align: right;"><strong>{{ number_format($refund->original_amount, 2) }}</strong></td>
                 </tr>
+                @php($refundPosition = $refundData['position'] ?? null)
                 <tr class="refund-amount">
-                    <td><strong>Refund Amount</strong></td>
-                    <td style="text-align: right;"><strong>{{ number_format($refund->refund_amount, 2) }}</strong></td>
+                    <td><strong>Refund Authorized (Assessed)</strong></td>
+                    <td style="text-align: right;"><strong>{{ number_format($refundPosition['assessed'] ?? $refund->refund_amount, 2) }}</strong></td>
                 </tr>
+                @if($refundPosition)
+                <tr data-refund-paid>
+                    <td>Refund Paid</td>
+                    <td style="text-align: right;">{{ number_format($refundPosition['paid'], 2) }}</td>
+                </tr>
+                <tr data-refund-outstanding>
+                    <td>Refund Outstanding</td>
+                    <td style="text-align: right;">{{ number_format($refundPosition['outstanding'], 2) }}</td>
+                </tr>
+                <tr data-refund-status>
+                    <td>Refund Status</td>
+                    <td style="text-align: right;">{{ $refundPosition['status'] }}</td>
+                </tr>
+                @endif
                 <tr>
                     <td>Refund Type</td>
                     <td style="text-align: right;">{{ $refund->refund_type }}</td>

@@ -70,6 +70,23 @@ class CallSummaryController extends Controller
                             'date',
                         ],
 
+                    'product' => [
+                        'nullable',
+                        'string',
+                        'max:255',
+                    ],
+
+                    'service' => [
+                        'nullable',
+                        'string',
+                        'max:255',
+                    ],
+
+                    'service_date' => [
+                        'nullable',
+                        'date_format:Y-m-d',
+                    ],
+
                     'call_start_at' =>
                         [
                             'required',

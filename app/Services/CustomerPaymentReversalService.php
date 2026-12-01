@@ -9,7 +9,7 @@ class CustomerPaymentReversalService
 {
     public function reverse(string $paymentId, User $actor, string $reason, string $reference): CustomerPaymentReversal
     {
-        abort_unless(in_array($actor->userType?->user_type, [UserType::SUPER_ADMIN, UserType::OWNER], true), 403);
+        abort_unless(\App\Support\PaymentApprovalAccess::allows($actor), 403);
         abort_unless(app(EffectiveCustomerPayments::class)->available(), 503, 'Payment reversal migration is not available.');
         abort_unless(mb_strlen(trim($reason)) >= 10 && mb_strlen($reason) <= 2000, 422, 'A correction reason of 10 to 2000 characters is required.');
         return DB::transaction(function () use ($paymentId, $actor, $reason, $reference) {

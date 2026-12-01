@@ -14,7 +14,17 @@
     };
     $currentStatus = request('status', '');
     // Chips only set the existing Payment Status filter; other filters are kept.
-    $chipUrl = fn ($value) => route('admin.account.vendor-payments', array_filter(array_merge(request()->except(['page', 'status']), ['status' => $value]), fn ($v) => $v !== null && $v !== ''), false);
+    $chipUrl = fn ($value) => route(
+    'admin.account.vendor-payments',
+    array_filter(
+        array_merge(
+            request()->except(['page', 'status', 'ride_status']),
+            ['status' => $value]
+        ),
+        fn ($v) => $v !== null && $v !== ''
+    ),
+    false
+);
     $payNext = $paymentsSummary['pay_next'] ?? null;
 @endphp
 <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/vendor-payments.css') }}">
@@ -63,11 +73,51 @@
         <a href="{{ $chipUrl('unpaid') }}" class="{{ $currentStatus === 'unpaid' ? 'is-on' : '' }}">Unpaid · {{ number_format($statusChipCounts['unpaid'] ?? 0) }}</a>
         <a href="{{ $chipUrl('partial') }}" class="{{ $currentStatus === 'partial' ? 'is-on' : '' }}">Partial · {{ number_format($statusChipCounts['partial'] ?? 0) }}</a>
         <a href="{{ $chipUrl('paid') }}" class="{{ $currentStatus === 'paid' ? 'is-on' : '' }}">Paid · {{ number_format($statusChipCounts['paid'] ?? 0) }}</a>
-        <a href="{{ $chipUrl('') }}" class="{{ $currentStatus === '' ? 'is-on' : '' }}">All · {{ number_format($statusChipCounts['all'] ?? 0) }}</a>
+        <a href="{{ $chipUrl('') }}"
+        class="{{ $currentStatus === '' && request('ride_status') !== 'completed' ? 'is-on' : '' }}">
+            All · {{ number_format($statusChipCounts['all'] ?? 0) }}
+        </a>
     </nav>
+
+
+@php
+    $rideCompletedActive = request('ride_status') === 'completed';
+
+    $rideFilterParams = request()->except([
+        'ride_status',
+        'page'
+    ]);
+
+    if (!$rideCompletedActive) {
+        $rideFilterParams['ride_status'] = 'completed';
+
+        // Ride Completed is its own pending-vendor view.
+        // Start without an existing Paid/Unpaid/Partial selection.
+        unset($rideFilterParams['status']);
+    }
+
+    $rideCompletedUrl = route(
+        'admin.account.vendor-payments',
+        $rideFilterParams,
+        false
+    );
+@endphp
+
+
+<div class="vp-chips mt-2 mb-3">
+    <a href="{{ $rideCompletedUrl }}"
+       class="{{ $rideCompletedActive ? 'is-on' : '' }}">
+        <i class="ri-checkbox-circle-line"></i>
+        Ride Completed — Vendor Payment Pending
+    </a>
+</div>
+
 
     {{-- Same filters, names and IDs as before (Select2 still applies via js-example-basic-single). --}}
     <form method="GET" action="{{ route('admin.account.vendor-payments', [], false) }}" id="filter-form" class="vp-filters">
+        @if(request('ride_status') === 'completed')
+    <input type="hidden" name="ride_status" value="completed">
+@endif
         @if(request('search'))<input type="hidden" name="search" value="{{ request('search') }}">@endif
         <div class="vp-field">
             <label for="client_id">Client Name</label>
@@ -103,6 +153,7 @@
                 <option value="paid" {{ request('status') == 'paid' ? 'selected' : '' }}>Full Paid</option>
                 <option value="partial" {{ request('status') == 'partial' ? 'selected' : '' }}>Partial Paid</option>
                 <option value="unpaid" {{ request('status') == 'unpaid' ? 'selected' : '' }}>Unpaid</option>
+                
             </select>
         </div>
         <div class="vp-filter-actions">
@@ -379,6 +430,7 @@
                                 <option value="Net Banking">Net Banking</option>
                                 <option value="Website">Website</option>
                                 <option value="Paid Directly to Vendor">Paid Directly to Vendor</option>
+                                <option value="TDS">TDS</option>
                             </select>
                         </div>
 
@@ -1097,6 +1149,7 @@
                                             <option value="Net Banking">Net Banking</option>
                                             <option value="Website">Website</option>
                                             <option value="Paid Directly to Vendor">Paid Directly to Vendor</option>
+                                            <option value="TDS">TDS</option>
                                         </select>
                                     </div>
 

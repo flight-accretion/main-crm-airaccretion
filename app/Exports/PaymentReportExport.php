@@ -41,17 +41,17 @@ class PaymentReportExport extends DefaultValueBinder implements FromGenerator, W
         $status = $this->filters['status'] ?? null;
         $fromDate = $this->filters['from_date'] ?? null;
         $toDate = $this->filters['to_date'] ?? null;
+        $approvedFrom = $this->filters['approved_from'] ?? null;
+        $approvedTo = $this->filters['approved_to'] ?? null;
+        $hasApprovalDateFilter = filled($approvedFrom) || filled($approvedTo);
          // Build query with same filtering logic as controller
          $query = LeadFollowup::with([
                 'enquiry.client.country',
                 'enquiry.client.city',
                 'enquiry.rideSegments'
-            ])->whereNotNull('received_amount')
-                ->where('received_amount', '>', 0)
-                ->whereIn('status', [
-                    LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
-                    LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                ]);
+            ]);
+         // Same payment rows as the list, including Approve All installments.
+         \App\Support\PaymentReviewSearch::applyPaymentRows($query);
   
  
             // Apply service name filter
@@ -95,6 +95,53 @@ if ($fromDate && $toDate) {
     );
 }
 
+
+if ($hasApprovalDateFilter) {
+    $query->whereHas('paymentAuditTrail', function ($auditQuery) use (
+        $approvedFrom,
+        $approvedTo
+    ) {
+        $auditQuery->where(
+            'payment_status',
+            PaymentAuditTrail::STATUS_APPROVED
+        );
+
+        $auditQuery->whereExists(function ($eventQuery) use (
+            $approvedFrom,
+            $approvedTo
+        ) {
+            $eventQuery->selectRaw('1')
+                ->from('activity_audits as approval_events')
+                ->whereColumn(
+                    'approval_events.entity_id',
+                    'payment_audit_trail.id'
+                )
+                ->where(
+                    'approval_events.entity_type',
+                    PaymentAuditTrail::class
+                )
+                ->where('approval_events.module', 'payment')
+                ->where('approval_events.action', 'approved');
+
+            if ($approvedFrom) {
+                $eventQuery->whereDate(
+                    'approval_events.created_at',
+                    '>=',
+                    $approvedFrom
+                );
+            }
+
+            if ($approvedTo) {
+                $eventQuery->whereDate(
+                    'approval_events.created_at',
+                    '<=',
+                    $approvedTo
+                );
+            }
+        });
+    });
+}
+
 // Match PaymentReviewController service_date filter.
 // This filters by the ride segment's from_date.
 if ($serviceDate) {
@@ -116,56 +163,8 @@ $search = trim((string) ($this->filters['search'] ?? ''));
 $referenceLeadIds = [];
 
 if ($search !== '') {
-    $referenceLeadIds =
-        \App\Http\Controllers\PaymentReviewController
-            ::paymentReferenceLeadIds($search);
-
-    $serviceIds = Service::where(
-        'service',
-        'ilike',
-        '%' . $search . '%'
-    )->pluck('id')->all();
-
-    $extraServiceIds = \App\Models\ExtraService::where(
-        'extra_service',
-        'ilike',
-        '%' . $search . '%'
-    )->pluck('id')->all();
-
-    $query->where(function ($q) use (
-        $search,
-        $referenceLeadIds,
-        $serviceIds,
-        $extraServiceIds
-    ) {
-        $q->where('followup_note', 'ilike', '%' . $search . '%')
-            ->orWhere('payment_method', 'ilike', '%' . $search . '%')
-            ->orWhereIn('lead_id', $referenceLeadIds)
-            ->orWhereHas('enquiry.client', function ($client) use ($search) {
-                $client->where('name', 'ilike', '%' . $search . '%')
-                    ->orWhere('email', 'ilike', '%' . $search . '%')
-                    ->orWhere('contact_number', 'ilike', '%' . $search . '%')
-                    ->orWhere('alternate_number', 'ilike', '%' . $search . '%');
-            })
-            ->orWhereHas('enquiry.rideSegments', function ($ride) use ($search) {
-                $ride->where('from_place', 'ilike', '%' . $search . '%')
-                    ->orWhere('to_place', 'ilike', '%' . $search . '%');
-            });
-
-        foreach ($serviceIds as $serviceId) {
-            $q->orWhereRaw(
-                'service_ids::text ILIKE ?',
-                ['%' . $serviceId . '%']
-            );
-        }
-
-        foreach ($extraServiceIds as $extraServiceId) {
-            $q->orWhereRaw(
-                'extra_service_ids::text ILIKE ?',
-                ['%' . $extraServiceId . '%']
-            );
-        }
-    });
+    // Same search as the Payment Review list; LIKE wildcards are literal.
+    $referenceLeadIds = \App\Support\PaymentReviewSearch::apply($query, $search);
 }
 
 if ($paymentStatus === 'approved') {
@@ -193,7 +192,7 @@ if ($paymentStatus === 'approved') {
 }
 
 // The Payment Review download must mirror the on-screen queue.
-if ($this->matchReviewVisibility && (
+if (!$hasApprovalDateFilter && $this->matchReviewVisibility && (
     $status === null
     || (
         $status !== ''

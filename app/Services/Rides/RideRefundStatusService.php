@@ -85,7 +85,11 @@ class RideRefundStatusService
             $result[$key] = [
                 'customer' => $customerSettlements->has($key)
                     ? $this->settlementStatus(
-                        $customerWorkflow->snapshot($customerSettlements->get($key)),
+                        $customerWorkflow->position(
+                            null,
+                            $customerSettlements->get($key),
+                            CustomerRefundWorkflowService::cents($approvedAmount)
+                        ),
                         $customerSettlements->get($key)
                     )
                     : $this->customerStatus(
@@ -102,8 +106,9 @@ class RideRefundStatusService
         return $result;
     }
 
+    /** @param array $position CustomerRefundWorkflowService::position() */
     private function settlementStatus(
-        array $snapshot,
+        array $position,
         CustomerRefundSettlement $settlement
     ): array
     {
@@ -112,25 +117,43 @@ class RideRefundStatusService
             ->first();
 
         return $this->display(
-            $snapshot['label'],
-            $snapshot['tone'],
-            (float) $snapshot['remaining'],
-            $latestTransaction?->created_at ?: $settlement->assessed_at
+            $position['status'],
+            $this->toneFor($position),
+            (float) $position['outstanding'],
+            $latestTransaction?->created_at ?: $settlement->assessed_at,
+            $position
         );
+    }
+
+    private function toneFor(array $position): string
+    {
+        if ($position['stale']) return 'warning';
+        if ((float) $position['assessed'] <= 0) return 'neutral';
+        if ((float) $position['outstanding'] <= 0) return 'success';
+        return (float) $position['paid'] > 0 ? 'info' : 'warning';
     }
 
     private function display(
         string $label,
         string $tone = 'neutral',
         float $due = 0,
-        ?CarbonInterface $activityAt = null
+        ?CarbonInterface $activityAt = null,
+        ?array $position = null
     ): array {
-        return [
+        $result = [
             'label' => $label,
             'tone' => $tone,
             'due' => round(max(0, $due), 2),
             'date' => $activityAt?->format('d M Y, H:i'),
         ];
+        if ($position !== null) {
+            // Distinct figures (shared rule); 'due' stays the outstanding balance.
+            $result['assessed'] = round((float) $position['assessed'], 2);
+            $result['paid'] = round((float) $position['paid'], 2);
+            $result['outstanding'] = round((float) $position['outstanding'], 2);
+        }
+
+        return $result;
     }
 
     private function customerStatus(
@@ -148,44 +171,24 @@ class RideRefundStatusService
         $refund = $refunds->sortByDesc('created_at')->first();
         $activityAt = $refund->updated_at ?: $refund->created_at;
 
-        $amount = round((float) $refund->refund_amount, 2);
+        // Same shared rule as the Refund Queue and refund invoice.
+        $position = app(CustomerRefundWorkflowService::class)->position(
+            $refund,
+            null,
+            CustomerRefundWorkflowService::cents($approvedAmount)
+        );
         $status = (int) $refund->status;
-
-        if ($amount <= 0) {
-            return $this->display('No Refund Required', 'neutral', 0, $activityAt);
+        $tone = $position['stale'] ? 'warning' : ([0 => 'warning', 1 => 'info', 2 => 'success', 3 => 'neutral'][$status] ?? 'warning');
+        if ((float) $position['assessed'] <= 0) {
+            $tone = 'neutral';
         }
+        $label = in_array($status, [0, 1, 2, 3], true) || (float) $position['assessed'] <= 0
+            ? $position['status']
+            : 'Assessment Pending';
 
-        switch ($status) {
-            case 0:
-                return $this->display(
-                    'Refund Pending',
-                    'warning',
-                    $amount,
-                    $activityAt
-                );
+        $due = $label === 'Assessment Pending' ? 0.0 : (float) $position['outstanding'];
 
-            case 1:
-                return $this->display(
-                    'Refund Processing',
-                    'info',
-                    $amount,
-                    $activityAt
-                );
-
-            case 2:
-                return $this->display('Refunded', 'success', 0, $activityAt);
-
-            case 3:
-                return $this->display('Refund Cancelled', 'neutral', 0, $activityAt);
-
-            default:
-                return $this->display(
-                    'Assessment Pending',
-                    'warning',
-                    0,
-                    $activityAt
-                );
-        }
+        return $this->display($label, $tone, $due, $activityAt, $position);
     }
 
     private function vendorStatus(Collection $payments): array

@@ -19,6 +19,10 @@ class SidebarPendingCounts
             'account_vendor_refund', 'invoice' => $finance,
             'payment_approval' => array_merge($finance, [UserType::SENIOR_OPERATIONS_MANAGER, UserType::OPERATIONS_MANAGER]),
             default => [],
+            'exceptional' => array_merge(
+                $finance,
+                UserType::OPERATIONS_ROLES
+            ),
         };
         if (!in_array($role, $allowed, true)) return null;
 
@@ -63,6 +67,11 @@ class SidebarPendingCounts
                 ->whereHas('lead.leadFollowups', fn ($query) => $query->where('status', LeadFollowup::STATUS_CONFIRMED)
                     ->whereRaw('lead_followups.created_at = (select max(latest_invoice_followups.created_at) from lead_followups as latest_invoice_followups where latest_invoice_followups.lead_id = lead_followups.lead_id)'))
                 ->whereDoesntHave('invoice')->count(),
+
+                'exceptional' => app(
+                    \App\Services\ExceptionalOpenCases::class
+                )->pendingCount(),
+
         };
     }
 }

@@ -259,11 +259,22 @@ class HrDashboardDynamicTest extends KpiFeatureTestCase
     {
         require_once base_path('database/migrations/2026_10_14_180000_add_incentive_settings_to_targets.php');
         (new \AddIncentiveSettingsToTargets())->up();
+        require_once base_path('database/migrations/2026_11_28_120000_add_incentive_eligibility_slab_amount_to_targets.php');
+        (new \AddIncentiveEligibilitySlabAmountToTargets())->up();
         $sales = $this->createUserWithRole('Incentive Sales', UserType::SALES_EXECUTIVE);
         $hr = $this->createUserWithRole('Incentive HR', UserType::HR);
         $target = \App\Models\Target::create(['id'=>Str::uuid(),'sales_executive_id'=>$sales->id,'year'=>2026,'month'=>9,
-            'target_amount'=>100000,'achieved_amount'=>77,'status'=>'active','incentive_enabled'=>true,
+            'target_amount'=>100000,'incentive_eligibility_slab_amount'=>400,'achieved_amount'=>77,'status'=>'active','incentive_enabled'=>true,
             'incentive_basis'=>'individual','incentive_multiplier'=>0.01]);
+        // Live own achievement (slab gate) matches the stubbed ledger's 500 own sale.
+        app()->instance(\App\Services\Sales\SalesAchievementService::class, new class($sales->id) extends \App\Services\Sales\SalesAchievementService {
+            public function __construct(private string $owner) { parent::__construct(new \App\Services\Sales\SalesBookingCohortService()); }
+            public function amountForUsers(array $representativeIds, int $year, int $month): float { return in_array($this->owner, $representativeIds, true) ? 500.0 : 0.0; }
+            public function amountsByUserForPeriod(Carbon $from, Carbon $to, array $representativeIds): \Illuminate\Support\Collection
+            {
+                return collect($representativeIds)->mapWithKeys(fn ($id) => [(string) $id => (string) $id === $this->owner ? 500.0 : 0.0]);
+            }
+        });
         app()->instance(\App\Services\TargetIncentiveService::class, new class($sales->id) extends \App\Services\TargetIncentiveService {
             public function __construct(private string $owner) {}
             public function ledgerForPeriod(Carbon $from, Carbon $to): \Illuminate\Support\Collection
@@ -277,6 +288,11 @@ class HrDashboardDynamicTest extends KpiFeatureTestCase
         $this->assertSame(77.0,(float)$target->fresh()->achieved_amount);
         $target->update(['incentive_multiplier'=>0.02]);
         $this->assertSame(10.0,$this->dashboard($hr)['incentiveSummary']['amount']);
+        // Own achievement 500 below a 501 slab: HR shows the same locked zero as every other screen.
+        $target->update(['incentive_eligibility_slab_amount'=>501]);
+        $this->assertSame(0.0,$this->dashboard($hr)['incentiveSummary']['amount']);
+        $this->assertSame(0,$this->dashboard($hr)['incentiveSummary']['earning']);
+        $target->update(['incentive_eligibility_slab_amount'=>400]);
         $target->update(['incentive_enabled'=>false]);
         $this->assertSame(0,$this->dashboard($hr)['incentiveSummary']['configured']);
         $this->assertNull($this->dashboard($hr,['preset'=>'custom','from_date'=>'2026-08-01','to_date'=>'2026-09-17'])['incentiveSummary']);

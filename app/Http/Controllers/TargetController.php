@@ -90,11 +90,14 @@ class TargetController extends Controller
             ->orderBy('created_at', 'desc')
             ->get();
 
-        // Update achieved amounts for all targets to ensure real-time accuracy
-        foreach ($targets as $target) {
-            $target->updateAchievedAmount();
+        // Update achieved amounts for all targets to ensure real-time accuracy.
+        // One batched achievement pass per period; the same values also feed
+        // the slab gate, so rows below do not recalculate them.
+        $this->incentives->refreshAchievedAmounts($targets);
+        $teamManagers = $targets->where('incentive_basis', 'team')->pluck('sales_executive_id')->unique()->values();
+        if ($teamManagers->isNotEmpty()) {
+            $this->incentives->primeTeams($teamManagers);
         }
-
         $incentiveRows = $targets->mapWithKeys(fn ($target) => [$target->id => $this->incentives->forTarget($target)]);
         $products = Product::orderBy('product')->get(['id', 'product']);
         $access = new TargetAccessService();
@@ -212,7 +215,11 @@ class TargetController extends Controller
         }
 
         if ($request->ajax()) {
-            return response()->json(['target' => $target]);
+            // Explicit projection: the eligibility slab is configuration data for
+            // HR / Super Admin (and Owner via its alias) only.
+            return response()->json(['target' => $this->targetPayload(
+                $target, (new TargetAccessService())->canConfigure(Auth::user())
+            )]);
         }
 
         return redirect()->route('admin.targets.index', [
@@ -245,7 +252,8 @@ class TargetController extends Controller
         })->values();
 
         return response()->json([
-            'target' => $target,
+            // Edit is configurer-only (abortUnlessCanConfigure above).
+            'target' => $this->targetPayload($target, true),
             'assignableStaff' => $assignable
         ]);
     }
@@ -282,6 +290,13 @@ class TargetController extends Controller
             ->where('month', $request->month)->where('id', '!=', $target->id)->exists()) {
             throw ValidationException::withMessages(['sales_executive_id' => 'A target already exists for this employee and period.']);
         }
+        $incentiveSettings = $this->incentiveSettings($request);
+        // An update without incentive fields keeps the saved slab, so it must not
+        // lower an incentive-enabled target below that slab.
+        if ($incentiveSettings === [] && $target->incentive_enabled && $target->incentive_eligibility_slab_amount !== null
+            && round((float) $target->incentive_eligibility_slab_amount, 2) > round((float) $request->target_amount, 2)) {
+            throw ValidationException::withMessages(['target_amount' => 'The assigned target cannot be lower than the incentive eligibility slab.']);
+        }
         $target->update(array_merge([
             'sales_executive_id' => $request->sales_executive_id,
             'year' => $request->year,
@@ -289,7 +304,7 @@ class TargetController extends Controller
             'target_amount' => $request->target_amount,
             'description' => $request->description,
             'status' => $request->status,
-        ], $this->incentiveSettings($request)));
+        ], $incentiveSettings));
 
         if ($request->ajax()) {
             return response()->json([
@@ -369,10 +384,8 @@ class TargetController extends Controller
             ->orderBy('created_at', 'desc')
             ->get();
 
-        // Update achieved amounts for real-time accuracy
-        foreach ($targets as $target) {
-            $target->updateAchievedAmount();
-        }
+        // Update achieved amounts for real-time accuracy (batched per period)
+        $this->incentives->refreshAchievedAmounts($targets);
 
         try {
             Log::info('TargetController@getTargetsData result', [
@@ -436,6 +449,27 @@ class TargetController extends Controller
         return $user ? (new TargetAccessService())->staff($user) : collect();
     }
 
+    /**
+     * Explicit Target JSON. Never serialize the whole model or its loaded user
+     * relations; the eligibility slab is added only for configurers.
+     */
+    private function targetPayload(Target $target, bool $includeConfiguration): array
+    {
+        $payload = $target->only([
+            'id', 'sales_executive_id', 'assigned_by', 'year', 'month', 'target_amount', 'achieved_amount',
+            'description', 'status', 'incentive_enabled', 'incentive_multiplier', 'incentive_team_multiplier',
+            'incentive_basis', 'incentive_product_ids', 'created_at', 'updated_at',
+        ]);
+        $payload['month_name'] = $target->month_name;
+        $payload['sales_executive'] = $target->salesExecutive ? $target->salesExecutive->only(['id', 'name']) : null;
+        $payload['assigned_by_user'] = $target->assignedBy ? $target->assignedBy->only(['id', 'name']) : null;
+        if ($includeConfiguration) {
+            $payload['incentive_eligibility_slab_amount'] = $target->incentive_eligibility_slab_amount;
+        }
+
+        return $payload;
+    }
+
     private function abortUnlessCanConfigure(): void
     {
         abort_unless(auth()->user() && (new TargetAccessService())->canConfigure(auth()->user()), 403, 'Only HR and Super Admin can edit targets or incentive settings.');
@@ -443,7 +477,7 @@ class TargetController extends Controller
 
     private function incentiveSettings(Request $request): array
     {
-        $fields = ['incentive_enabled', 'incentive_multiplier', 'incentive_team_multiplier', 'incentive_basis', 'incentive_product_ids', 'incentive_all_products'];
+        $fields = ['incentive_enabled', 'incentive_multiplier', 'incentive_team_multiplier', 'incentive_basis', 'incentive_product_ids', 'incentive_all_products', 'incentive_eligibility_slab_amount'];
         if (!(new TargetAccessService())->canConfigure(auth()->user())) {
             foreach ($fields as $field) abort_if($request->has($field), 403, 'Incentive configuration is restricted to HR and Super Admin.');
             return [];
@@ -457,8 +491,22 @@ class TargetController extends Controller
             'incentive_basis' => 'nullable|required_if:incentive_enabled,1|in:individual,team,company',
             'incentive_all_products' => 'nullable|boolean',
             'incentive_product_ids' => 'nullable|array',
+            // Eligibility slab: a separate money threshold, required, positive and
+            // not above the assigned target whenever the incentive is enabled.
+            'incentive_eligibility_slab_amount' => 'nullable|required_if:incentive_enabled,1|numeric|gt:0|max:9999999999999.99|regex:/^\\d+(\\.\\d{1,2})?$/',
+        ], [
+            'incentive_eligibility_slab_amount.required_if' => 'Enter the incentive eligibility slab amount.',
+            'incentive_eligibility_slab_amount.gt' => 'The incentive eligibility slab must be greater than zero.',
+            'incentive_eligibility_slab_amount.numeric' => 'The incentive eligibility slab must be a valid amount.',
+            'incentive_eligibility_slab_amount.regex' => 'The incentive eligibility slab must be a valid amount with at most 2 decimals.',
         ]);
         $enabled = $request->boolean('incentive_enabled');
+        if ($enabled && (float) $request->input('target_amount') <= 0) {
+            throw ValidationException::withMessages(['target_amount' => 'Assign a target above zero before enabling incentive.']);
+        }
+        if ($enabled && round((float) $request->input('incentive_eligibility_slab_amount'), 2) > round((float) $request->input('target_amount'), 2)) {
+            throw ValidationException::withMessages(['incentive_eligibility_slab_amount' => 'The incentive eligibility slab cannot exceed the assigned target.']);
+        }
         $basis = $request->input('incentive_basis');
         $ids = $request->input('incentive_product_ids', []) ?? [];
         $employee = User::with('userType')->findOrFail($request->sales_executive_id);
@@ -482,7 +530,8 @@ class TargetController extends Controller
         return ['incentive_enabled' => $enabled, 'incentive_multiplier' => $enabled ? $request->incentive_multiplier : null,
             'incentive_team_multiplier' => $enabled && $basis === 'team' ? $request->incentive_team_multiplier : null,
             'incentive_basis' => $enabled ? $basis : null,
-            'incentive_product_ids' => $enabled && $basis === 'company' && !$request->boolean('incentive_all_products') ? array_values($ids) : null];
+            'incentive_product_ids' => $enabled && $basis === 'company' && !$request->boolean('incentive_all_products') ? array_values($ids) : null,
+            'incentive_eligibility_slab_amount' => $enabled ? round((float) $request->input('incentive_eligibility_slab_amount'), 2) : null];
     }
 
     public function incentives(Request $request)
@@ -565,6 +614,7 @@ class TargetController extends Controller
         }
         $managers = $targets->where('incentive_enabled', true)->where('incentive_basis', 'team')->pluck('sales_executive_id');
         if ($managers->isNotEmpty()) $this->incentives->primeTeams($managers);
+        $this->incentives->primeEligibility($targets);
         $ledger = $pagination->count() ? $this->incentives->ledger($year, $month) : collect();
         $ownSales = $ledger->groupBy('owner')->map(fn ($sales) => (float) $sales->sum('amount'));
         $targets = $targets->keyBy('sales_executive_id');
@@ -577,7 +627,9 @@ class TargetController extends Controller
                 'target' => $amount, 'achieved' => $achieved,
                 'achievement' => $amount > 0 ? round($achieved / $amount * 100, 2) : null,
                 'incentive' => $result['incentive'] ?? null,
-                'basis' => $result ? ucfirst($target->incentive_basis) : 'Not configured'];
+                'basis' => $result ? ucfirst($target->incentive_basis) : 'Not configured',
+                'slab' => $target && $target->incentive_eligibility_slab_amount !== null ? (float) $target->incentive_eligibility_slab_amount : null,
+                'eligibility' => $result['eligibility'] ?? null];
         });
         return view('admin.targets.incentives', compact('year', 'month', 'salesExecutiveId', 'search', 'perPage', 'assignableStaff', 'rows', 'pagination', 'indexRoute', 'downloadRoute'));
     }

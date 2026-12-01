@@ -436,8 +436,20 @@ class Wave2PostgresAcceptanceTest extends TestCase
             'trips' => [['from_date' => '2041-03-10 10:00', 'to_date' => '2041-03-10 12:00',
                 'from_place' => 'Delhi', 'to_place' => 'Mumbai']]];
         $url = route('admin.clients.store');
+        // C-014: the directory is not preloaded; matches come from the scoped phone lookup.
         $this->actingAs($actor)->get(route('admin.clients.create'))->assertOk()
-            ->assertSee('phone-client-matches')->assertSee($clients[2]->name)->assertDontSee($clients[3]->name);
+            ->assertSee('phone-client-matches')->assertDontSee($clients[2]->name)->assertDontSee($clients[3]->name);
+        $phoneMatches = $this->getJson(route('admin.clients.search', ['phone' => '+91 99988 88811']))->assertOk();
+        $this->assertEqualsCanonicalizing(
+            [$clients[0]->id, $clients[1]->id, $clients[2]->id],
+            array_column($phoneMatches->json('results'), 'id')
+        );
+        $this->assertSame(['919998888811'], array_values(array_unique(
+            array_column(array_column($phoneMatches->json('results'), 'client'), 'normalized_phone')
+        )));
+        $this->getJson(route('admin.clients.search', ['phone' => '919998888822']))->assertOk()
+            ->assertExactJson(['results' => [], 'pagination' => ['more' => false]]);
+        $this->getJson(route('admin.clients.search', ['phone' => '123']))->assertOk()->assertJsonCount(0, 'results');
         $this->getJson(route('admin.clients.search', ['q' => 'QA matching client']))->assertOk()
             ->assertJsonFragment(['id' => $clients[2]->id])->assertJsonMissing(['id' => $clients[3]->id]);
         $this->post($url, $payload)->assertRedirect()->assertSessionHasErrors('contact_number');
@@ -747,6 +759,7 @@ class Wave2PostgresAcceptanceTest extends TestCase
             'followed_by' => $sales->id, 'status' => 4, 'total_amount' => 32000, 'service_amount' => 32000]);
         $target = \App\Models\Target::create(['id' => (string) Str::uuid(), 'sales_executive_id' => $sales->id,
             'assigned_by' => $hr->id, 'year' => 2043, 'month' => 1, 'target_amount' => 10000,
+            'incentive_eligibility_slab_amount' => 10000,
             'status' => 'active', 'incentive_enabled' => true, 'incentive_basis' => 'individual',
             'incentive_multiplier' => 0.05]);
         $from = \Carbon\Carbon::parse('2043-01-01');

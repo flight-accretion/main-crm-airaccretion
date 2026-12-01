@@ -7,7 +7,7 @@
             ? route('admin.operations.followups.store', $operationCase)
             : (isset($lead) ? route('admin.leads.follow-up.store', $lead->id) : route('admin.clients.follow-up.store', $client->id));
     @endphp
-    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
+    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v1={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
     <!-- Page Header -->
     <div class="block justify-between page-header md:flex">
         <div class="flex items-center gap-3 flex-wrap">
@@ -161,7 +161,7 @@
                     <div class="lw-section-body">
                         <div class="lw-lead-actions">
                             <a class="lw-btn" href="{{ route('admin.leads.transfers.index') }}">Transfer Lead</a>
-                            @if(
+                            <!-- @if(
                                 !($isSalesUser ?? false)
                                 || !($hasApprovedPayment ?? false)
                             )
@@ -172,7 +172,7 @@
                                 >
                                     Cancel Lead
                                 </button>
-                            @endif
+                            @endif -->
                         </div>
                         <p class="lw-action-help">Only actions permitted for your role are available.</p>
                     </div>
@@ -275,17 +275,89 @@
                         <div class="lw-info"><small>Occasion</small><strong>{{ $clientInfo['occasion'] ?? 'N/A' }}</strong></div>
                         <div class="lw-info"><small>Segments</small><strong>{{ $workspaceTrips->count() }} travel {{ Illuminate\Support\Str::plural('segment', $workspaceTrips->count()) }}</strong></div>
                     </div>
-                    <div class="lw-travel-list mt-3">
-                        @foreach($workspaceTrips as $trip)
-                            <div class="lw-travel-segment">
-                                <div><small>From date</small><strong>{{ \Illuminate\Support\Carbon::parse($trip['from_date'])->format('d M · H:i') }}</strong></div>
-                                <div><small>From place</small><strong>{{ $trip['from_place'] ?: 'Not set' }}</strong></div>
-                                <div><small>To date</small><strong>{{ \Illuminate\Support\Carbon::parse($trip['to_date'])->format('d M · H:i') }}</strong></div>
-                                <div><small>To place</small><strong>{{ $trip['to_place'] ?: 'Not set' }}</strong></div>
-                                <div class="lw-segment-actions"><button type="button" class="lw-btn lw-btn--small" data-workspace-editor="travel-details-editor">Edit</button></div>
-                            </div>
-                        @endforeach
-                    </div>
+                 
+                   
+@php
+    $travelUser = auth()->user();
+
+    $travelRole = \App\Models\UserType::authorizationRole(
+        $travelUser?->userType?->user_type
+    );
+
+    $allowedTravelRoles = array_merge(
+        \App\Models\UserType::OPERATIONS_ROLES,
+        [\App\Models\UserType::SUPER_ADMIN]
+    );
+
+    $canManageTravelSegmentsAfterPayment =
+        $travelUser
+        && in_array($travelRole, $allowedTravelRoles, true)
+        && (
+            app(\App\Services\LeadStatusTransitionService::class)
+                ->hasApprovedPayment($lead)
+            || $lead->vouchers()->exists()
+        );
+@endphp
+
+<div class="lw-travel-list mt-3">
+    @foreach($workspaceTrips as $trip)
+        <div class="lw-travel-segment">
+            <div>
+                <small>From date</small>
+                <strong>
+                    {{ \Illuminate\Support\Carbon::parse($trip['from_date'])->format('d M · H:i') }}
+                </strong>
+            </div>
+
+            <div>
+                <small>From place</small>
+                <strong>{{ $trip['from_place'] ?: 'Not set' }}</strong>
+            </div>
+
+            <div>
+                <small>To date</small>
+                <strong>
+                    {{ \Illuminate\Support\Carbon::parse($trip['to_date'])->format('d M · H:i') }}
+                </strong>
+            </div>
+
+            <div>
+                <small>To place</small>
+                <strong>{{ $trip['to_place'] ?: 'Not set' }}</strong>
+            </div>
+
+            <div class="lw-segment-actions">
+                <button
+                    type="button"
+                    class="lw-btn lw-btn--small"
+                    data-workspace-editor="travel-details-editor">
+                    Edit
+                </button>
+
+                @if(
+                    $canManageTravelSegmentsAfterPayment
+                    && !empty($trip['id'])
+                )
+                    <form
+                        method="POST"
+                        action="{{ route('admin.leads.travel-segments.destroy', [$lead, $trip['id']]) }}"
+                        onsubmit="return confirm('Are you sure you want to delete this travel segment?');">
+                        @csrf
+                        @method('DELETE')
+
+                        <button
+                            type="submit"
+                            class="lw-btn lw-btn--small"
+                            style="color:#dc2626;border-color:#fecaca;">
+                            <i class="ri-delete-bin-line"></i>
+                            Delete
+                        </button>
+                    </form>
+                @endif
+            </div>
+        </div>
+    @endforeach
+</div>
                     <button type="button" class="lw-btn lw-btn--small lw-add-travel" data-workspace-editor="travel-details-editor">+ Add Travel Segment</button>
                 </div>
             </div>
@@ -756,6 +828,9 @@
                                 <option value="Paid Directly to Vendor"
                                     {{ old('payment_method') == 'Paid Directly to Vendor' ? 'selected' : '' }}>Paid
                                     Directly to Vendor</option>
+                                    <option value="TDS" {{ old('payment_method') === 'TDS' ? 'selected' : '' }}>
+                                        TDS
+                                    </option>
                             </select>
                             @error('payment_method')
                                 <p class="text-danger mt-1">{{ $message }}</p>
@@ -937,10 +1012,23 @@
                         </span>
                     @endif
                      {{-- Existing payment approval/rejection records --}}
-                        @foreach($followup->paymentAuditTrail ?? collect() as $audit)
-                            <div class="lw-history-meta">
+                        @php($reversalsAvailable ??= \App\Support\PaymentReversalPresenter::available())
+                        @php($canViewAuditAccounts ??= \App\Support\LeadDetailAccess::canViewAccountsActivity(auth()->user()))
+                        @foreach(($followup->relationLoaded('paymentAuditHistory') ? $followup->paymentAuditHistory : ($followup->paymentAuditTrail ?? collect())) as $audit)
+                            @php($auditReversal = \App\Support\PaymentReversalPresenter::details($audit, $reversalsAvailable))
+                            <div class="lw-history-meta {{ $auditReversal['reversed'] ? 'is-reversed' : '' }}" @if($auditReversal['reversed']) data-reversed="1" style="opacity:.7" @endif>
                                 <span>Payment Review:</span>
                                 <strong>{{ $audit->statusLabel() }}</strong>
+                                @if($auditReversal['reversed'])
+                                    <span class="lw-pill lw-pill--amber">Reversed</span>
+                                    @if($canViewAuditAccounts)
+                                        <span><s>&#8377;{{ number_format((float) $audit->paid_amount, 2) }}</s>
+                                            {{ optional($audit->paid_date)->format('d M Y') }}{{ $audit->payment_reference ? ' · ref ' . $audit->payment_reference : '' }}
+                                            · reversed {{ optional($auditReversal['reversed_at'])->format('d M Y, H:i') }}
+                                            {{ $auditReversal['reversed_by_name'] ? 'by ' . $auditReversal['reversed_by_name'] : '' }}{{ $auditReversal['reversed_by_role'] ? ' (' . $auditReversal['reversed_by_role'] . ')' : '' }}
+                                            · Reason: {{ $auditReversal['reversal_reason'] }}</span>
+                                    @endif
+                                @endif
                             </div>
                         @endforeach
 
@@ -6504,14 +6592,14 @@ document
                 });
             });
 
-            document.querySelector('[data-workspace-cancel-lead]')?.addEventListener('click', function () {
-                const status = document.getElementById('status');
-                if (!status || !window.confirm('Mark this lead as cancelled? Add a note, then save the follow-up to confirm.')) return;
+            // document.querySelector('[data-workspace-cancel-lead]')?.addEventListener('click', function () {
+            //     const status = document.getElementById('status');
+            //     if (!status || !window.confirm('Mark this lead as cancelled? Add a note, then save the follow-up to confirm.')) return;
 
-                status.value = '2';
-                document.getElementById('followup-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                window.setTimeout(function () { document.getElementById('notes')?.focus({ preventScroll: true }); }, 350);
-            });
+            //     status.value = '2';
+            //     document.getElementById('followup-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            //     window.setTimeout(function () { document.getElementById('notes')?.focus({ preventScroll: true }); }, 350);
+            // });
 
             document.querySelectorAll('[data-followup-note]').forEach(function (chip) {
                 chip.addEventListener('click', function () {

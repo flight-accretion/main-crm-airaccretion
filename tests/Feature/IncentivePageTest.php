@@ -29,7 +29,11 @@ class IncentivePageTest extends TargetIncentiveReportTest
         $this->assertSame(800.0,$rows['=Sales Person']['achieved']);
         $this->assertSame(1.6,$rows['=Sales Person']['incentive']);
         $this->assertSame(0.0,$rows['Operations Person']['achieved']);
-        $this->assertSame(1.6,$rows['Operations Person']['incentive']);
+        // Company scope never substitutes company sales for own achievement (rule 10).
+        $this->assertSame(0.0,$rows['Operations Person']['incentive']);
+        $this->assertSame('below_slab',$rows['Operations Person']['eligibility']['status']);
+        $this->assertSame('unlocked',$rows['Manager Person']['eligibility']['status']);
+        $this->assertSame(500.0,$rows['Manager Person']['slab']);
         $this->assertSame(null,$rows['Unconfigured Person']['target']);
         $this->assertSame(null,$rows['Unconfigured Person']['incentive']);
         $this->assertSame($before,Target::orderBy('id')->pluck('achieved_amount','id')->all());

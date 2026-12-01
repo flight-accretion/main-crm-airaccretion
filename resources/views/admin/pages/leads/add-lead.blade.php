@@ -629,6 +629,43 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#citySelect').select2({ placeholder: 'Select City', allowClear: true, width: '100%', tags: true });
     }
 
+   function addLeadClientOption(item) {
+    const select = document.getElementById('clientSelect');
+    if (!select || !item || !item.id) return null;
+
+    let option = Array.from(select.options).find(function (existing) {
+        return existing.value === String(item.id);
+    });
+
+    if (!option) {
+        option = new Option(item.text || '', String(item.id), false, false);
+        select.appendChild(option);
+    }
+
+    const client = item.client || {};
+    const fields = {
+        normalizedPhone: client.normalized_phone,
+        email: client.email,
+        phone: client.phone,
+        phoneCountryCode: client.phone_country_code,
+        altPhone: client.alt_phone,
+        altPhoneCountryCode: client.alt_phone_country_code,
+        dob: client.dob,
+        country: client.country,
+        city: client.city,
+        companyName: client.company_name,
+        gstNumber: client.gst_number,
+        address: client.address
+    };
+
+    Object.keys(fields).forEach(function (key) {
+        option.dataset[key] = fields[key] == null ? '' : String(fields[key]);
+    });
+
+    return option;
+}
+window.addLeadClientOption = addLeadClientOption;
+
    function initClientSelect2() {
     const $select = $('#clientSelect');
 
@@ -650,6 +687,11 @@ document.addEventListener('DOMContentLoaded', function () {
             },
 
             processResults: function (response) {
+                // C-014: clients are fetched on search. Give each result the same
+                // <option data-*> the page used to preload, so selecting it
+                // prefills the client form exactly as before.
+                (response.results || []).forEach(addLeadClientOption);
+
                 return {
                     results: response.results || [],
                     pagination: response.pagination || {
@@ -1630,27 +1672,48 @@ document.addEventListener('DOMContentLoaded', () => {
     const clients = document.getElementById('clientSelect');
     const matches = document.getElementById('phone-client-matches');
     if (!phone || !code || !clients || !matches) return;
+    // C-014: matching clients come from an exact phone lookup on the server
+    // (same directory scope) instead of scanning a preloaded client list.
+    const searchUrl = @json(route('admin.clients.search'));
+    let timer = null;
+    let sequence = 0;
     const renderMatches = () => {
+        clearTimeout(timer);
         matches.replaceChildren();
         const digits = value => value.replace(/\D/g, '');
         if (digits(phone.value).length < 5) return;
         const number = digits(code.value + phone.value);
-        const options = Array.from(clients.options).filter(option => option.dataset.normalizedPhone === number);
-        if (!options.length) return;
-        const text = document.createElement('p');
-        text.textContent = 'Matching clients found. Select the intended client to use its existing profile.';
-        matches.append(text);
-        options.forEach(option => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'ti-btn ti-btn-outline-primary whitespace-normal';
-            button.textContent = option.textContent.trim();
-            button.addEventListener('click', () => {
-                clients.value = option.value;
-                clients.dispatchEvent(new Event('change', {bubbles: true}));
-            });
-            matches.append(button);
-        });
+        const current = ++sequence;
+        timer = setTimeout(() => {
+            fetch(searchUrl + '?' + new URLSearchParams({phone: number}), {
+                credentials: 'same-origin',
+                headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}
+            })
+                .then(response => response.ok ? response.json() : {results: []})
+                .catch(() => ({results: []}))
+                .then(data => {
+                    if (current !== sequence) return;
+                    const results = (data && data.results) || [];
+                    matches.replaceChildren();
+                    if (!results.length) return;
+                    const text = document.createElement('p');
+                    text.textContent = 'Matching clients found. Select the intended client to use its existing profile.';
+                    matches.append(text);
+                    results.forEach(item => {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'ti-btn ti-btn-outline-primary whitespace-normal';
+                        button.textContent = String(item.text || '').trim();
+                        button.addEventListener('click', () => {
+                            const option = window.addLeadClientOption ? window.addLeadClientOption(item) : null;
+                            if (!option) return;
+                            clients.value = option.value;
+                            clients.dispatchEvent(new Event('change', {bubbles: true}));
+                        });
+                        matches.append(button);
+                    });
+                });
+        }, 300);
     };
     phone.addEventListener('input', renderMatches);
     phone.addEventListener('countrychange', renderMatches);

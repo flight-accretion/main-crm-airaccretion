@@ -180,7 +180,9 @@
                                     <th>Client</th>
                                     <th>Product</th>
                                     <th>Original Amount</th>
-                                    <th>Refund Amount</th>
+                                    <th>Refund Assessed</th>
+                                    <th>Refund Paid</th>
+                                    <th>Refund Outstanding</th>
                                     <th>Status</th>
                                     <th>Days Pending</th>
                                     <th>Action</th>
@@ -192,14 +194,16 @@
                                     <td data-label="Client"><a class="refund-client" href="{{ url('admin/leads/'.$refund['lead_id']) }}" target="_blank" rel="noopener">{{ $refund['client_name'] }}</a></td>
                                     <td data-label="Product"><div>{{ $refund['product_names'] ?: 'Not specified' }}<small>{{ !empty($refund['service_date']) ? \Carbon\Carbon::parse($refund['service_date'])->format('d M Y') : '--' }}</small></div></td>
                                     <td class="text-center" data-label="Original Amount">₹{{ number_format($refund['original_amount'], 2) }}</td>
-                                    <td class="text-center" data-label="Refund Amount">₹{{ number_format($refund['refund_amount'], 2) }}</td>
+                                    <td class="text-center" data-label="Refund Assessed">₹{{ number_format($refund['refund_assessed'] ?? 0, 2) }}</td>
+                                    <td class="text-center" data-label="Refund Paid">₹{{ number_format($refund['refund_paid'] ?? 0, 2) }}</td>
+                                    <td class="text-center" data-label="Refund Outstanding" data-refund-outstanding>₹{{ number_format($refund['refund_outstanding'] ?? 0, 2) }}</td>
                                     <td data-label="Status">
                                     @php
                                         $isComplete = (int) ($refund['refund_numeric_status'] ?? -1) === 2;
                                     @endphp
 
-                                    <span class="refund-pill {{ $isComplete ? 'is-completed' : 'is-pending' }}">
-                                        {{ $isComplete ? 'Completed' : 'Pending' }}
+                                    <span class="refund-pill {{ $isComplete ? 'is-completed' : 'is-pending' }}" data-refund-status>
+                                        {{ $refund['refund_status_label'] ?? ($isComplete ? 'Completed' : 'Pending') }}
                                     </span>
 
                                     @if($refund['approval_status'])

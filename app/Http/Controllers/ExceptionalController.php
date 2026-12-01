@@ -25,6 +25,41 @@ class ExceptionalController extends Controller
             $fromDate = $request->input('from_date');
             $toDate = $request->input('to_date');
 
+
+
+$fromDate = $request->input('from_date');
+$toDate = $request->input('to_date');
+
+$query = LeadFollowup::query();
+
+if ($fromDate && $toDate) {
+    $query->whereBetween('created_at', [
+        Carbon::parse($fromDate)->startOfDay(),
+        Carbon::parse($toDate)->endOfDay(),
+    ]);
+} elseif ($fromDate) {
+    $query->where(
+        'created_at',
+        '>=',
+        Carbon::parse($fromDate)->startOfDay()
+    );
+} elseif ($toDate) {
+    $query->where(
+        'created_at',
+        '<=',
+        Carbon::parse($toDate)->endOfDay()
+    );
+}
+
+$addedToSalesCount = $query
+    ->where('added_to_sales', true)
+    ->distinct()
+    ->count('lead_id');
+
+$payments = app(
+    \App\Services\ExceptionalOpenCases::class
+)->rows($fromDate, $toDate);
+    
             // Important: evaluate exceptional entries at lead level, not only payment-status followups.
             // A later voucher/service update can reduce total_amount while received payment remains higher.
             $query = LeadFollowup::with(['enquiry.client', 'enquiry.rideSegments']);
@@ -69,11 +104,7 @@ class ExceptionalController extends Controller
                     $client = $latest->enquiry->client ?? null;
                     $ride = $latest->enquiry->rideSegments->first() ?? null;
                     // An explicit zero price is authoritative. Legacy zero rows can be notes.
-                    $latestWithAmount = $sortedGroup->first(function ($f) {
-                        return isset($f->total_amount)
-                            && ((float) $f->total_amount > 0
-                                || ((float) $f->total_amount === 0.0 && $f->pricing_revision === true));
-                    });
+                    $latestWithAmount = $sortedGroup->first(fn ($f) => $f->hasAuthoritativeOverpaymentTotal());
                     $effectiveTotalFollowup = $latestWithAmount ?: $latest;
                     $totalAmount = (float) ($effectiveTotalFollowup->total_amount ?? 0);
 
@@ -174,6 +205,13 @@ class ExceptionalController extends Controller
 
         try {
             $followup->total_amount = $newTotal;
+            // An explicit ₹0 set here is an authoritative price revision, not a
+            // zero-value note: mark it so Exceptional and Accounts both honour
+            // it (LeadFollowup::hasAuthoritativeOverpaymentTotal). Positive
+            // totals are authoritative already; the marker is left unchanged.
+            if ((float) $newTotal === 0.0) {
+                $followup->pricing_revision = true;
+            }
             $saved = $followup->save();
             Log::info('ExceptionalController@updateTotal: save result', ['followup_id' => $followupId, 'saved' => $saved]);
         } catch (\Throwable $e) {

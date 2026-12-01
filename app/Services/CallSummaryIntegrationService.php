@@ -2281,6 +2281,38 @@ if (
                 }
 
 
+        // Protected booking: use an existing commercial follow-up only.
+        // Never create another commercial status record.
+        
+            if (
+                !$followup
+                && $locked->match_method !== 'operations_phone'
+                && $this->isSummaryOnlyLead($lead)
+            ) {
+
+            $followup = LeadFollowup::query()
+                ->where('lead_id', $lead->id)
+                ->whereNotIn(
+                    'status',
+                    LeadFollowup::FOLLOWUP_ONLY_STATUSES
+                )
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            if ($followup) {
+                $lookupMethod = 'protected_existing_followup';
+            } else {
+                $locked->status = 'pending_lead';
+                $locked->last_error =
+                    'Protected booking has no existing commercial follow-up.';
+                $locked->save();
+
+                return;
+            }
+        }
+
                 Log::info(
                     'Call Summary follow-up lookup completed.',
                     [
@@ -2612,6 +2644,24 @@ if (
             ]
         );
 
+
+$lead = Lead::query()->findOrFail($followup->lead_id);
+
+if ($this->isSummaryOnlyLead($lead)) {
+
+    // Preserve all business fields and the original status.
+    $followup->followup_note = $integration->summary;
+
+    if ($integration->followup_date !== null) {
+        $followup->next_followup_date =
+            $integration->followup_date;
+    }
+
+    $followup->save();
+
+    return;
+}
+
         $followup->followup_note =
             $integration->summary;
 
@@ -2683,6 +2733,34 @@ if (
     }
 
 
+
+
+private function isSummaryOnlyLead(Lead $lead): bool
+{
+    $protectedStatusExists = $lead->leadFollowups()
+        ->whereIn('status', [
+            LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+            LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+            LeadFollowup::STATUS_APPROVED,
+            LeadFollowup::STATUS_RIDE_COMPLETED,
+        ])
+        ->exists();
+
+    if ($protectedStatusExists) {
+        return true;
+    }
+
+    // Some isolated unit-test schemas do not include this table.
+    if (!\Illuminate\Support\Facades\Schema::hasTable(
+        'payment_audit_trail'
+    )) {
+        return false;
+    }
+
+    return app(LeadStatusTransitionService::class)
+        ->hasApprovedPayment($lead);
+}
+
 private function syncExplicitSummaryLeadFields(
     CallSummaryIntegration $integration,
     Lead $lead
@@ -2693,39 +2771,70 @@ private function syncExplicitSummaryLeadFields(
 
     $summary = (string) $integration->summary;
 
+  $payload = $integration->payload ?? [];
+
+$productName = trim((string) ($payload['product'] ?? ''));
+
+if ($productName === '') {
     $productName = $this->extractSummaryField(
         $summary,
         'product'
     );
+}
+
+   
+$rawServiceDate = trim(
+    (string) ($payload['service_date'] ?? '')
+);
+
+$serviceDate = null;
+   
+if ($rawServiceDate !== '') {
+
+    try {
+        $parsed = \Carbon\Carbon::createFromFormat(
+            '!Y-m-d',
+            $rawServiceDate,
+            'Asia/Kolkata'
+        );
+
+        if (
+            $parsed
+            && $parsed->format('Y-m-d') === $rawServiceDate
+        ) {
+            $serviceDate = $parsed;
+        }
+
+    } catch (\Throwable $exception) {
+        // Invalid API date: preserve the existing CRM value.
+        $serviceDate = null;
+    }
+
+} else {
 
     $serviceDate = $this->extractSummaryDate(
         $summary,
         'service'
     );
+}
 
-    if ($productName === null && $serviceDate === null) {
-        return;
-    }
+    // if ($productName === null && $serviceDate === null) {
+    //     return;
+    // }
 
     // Existing approved bookings and completed rides are protected.
-    if (
-        app(LeadStatusTransitionService::class)
-            ->hasApprovedPayment($lead)
-        || $lead->leadFollowups()
-            ->where(
-                'status',
-                LeadFollowup::STATUS_RIDE_COMPLETED
-            )->exists()
-    ) {
-        return;
-    }
+    
+if ($this->isSummaryOnlyLead($lead)) {
+    return;
+}
 
     // Product: fill only when none is selected.
     // Match exactly one existing active product.
-    if (
-        $productName !== null
-        && empty($lead->product_ids_array)
-    ) {
+    
+        if (
+            !empty($productName)
+            && empty($lead->product_ids_array)
+        ) {
         $products = \App\Models\Product::query()
             ->where('status', 1)
             ->whereRaw(
@@ -2742,6 +2851,40 @@ private function syncExplicitSummaryLeadFields(
             $lead->save();
         }
     }
+
+
+$serviceName = trim(
+    (string) ($payload['service'] ?? '')
+);
+
+if ($serviceName === '') {
+    $serviceName = $this->extractSummaryField(
+        $summary,
+        'service_name'
+    ) ?? '';
+}
+
+if (
+    $serviceName !== ''
+    && empty($lead->service_ids_array)
+) {
+    $services = \App\Models\Service::query()
+        ->where('status', 1)
+        ->whereRaw(
+            'LOWER(TRIM(service)) = ?',
+            [mb_strtolower($serviceName)]
+        )
+        ->limit(2)
+        ->get();
+
+    if ($services->count() === 1) {
+        $lead->service_ids = [
+            (string) $services->first()->id,
+        ];
+
+        $lead->save();
+    }
+}
 
     // Service date: update only an existing ride segment
     // whose departure date is actually missing.
@@ -3117,6 +3260,7 @@ private function extractSummaryField(
         'followup' => 'next\s+follow[\s-]*up|follow[\s-]*up\s+date',
         'service' => 'service\s+date|ride\s+date|travel\s+date',
         'product' => 'product',
+        'service_name' => 'service',
     ];
 
     if (!isset($labels[$field])) {

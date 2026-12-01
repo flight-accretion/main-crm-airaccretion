@@ -127,14 +127,24 @@ if (
                 ->whereRaw('lead_followups.created_at = (select max(last_invoice_status.created_at) from lead_followups as last_invoice_status where last_invoice_status.lead_id = lead_followups.lead_id)'))
             ->whereDoesntHave('invoice')->count();
 
-        // Match the Exceptional page's approved-total preference and historical fallback.
+        // Match the Exceptional page: audited leads use effective approved cash
+        // (zero after a full reversal); only leads with NO audit history at all
+        // (any status, reversed included) fall back to legacy submitted receipts.
         $exceptions = DB::table('lead_followups as f')->select('f.lead_id')
             ->selectRaw('SUM(COALESCE(f.received_amount, 0)) as submitted')
-            ->selectRaw('(select amount.total_amount from lead_followups as amount where amount.lead_id = f.lead_id and amount.total_amount > 0 order by amount.created_at desc, amount.id desc limit 1) as total')
+            // Authoritative price = the shared Exceptional rule
+            // (LeadFollowup::hasAuthoritativeOverpaymentTotal): latest positive total
+            // or explicit zero revision; an explicit zero never falls back to an
+            // earlier positive price, a zero note without the flag is skipped.
+            ->selectRaw('(select amount.total_amount from lead_followups as amount where amount.lead_id = f.lead_id and '.LeadFollowup::authoritativeOverpaymentTotalSql('amount').' order by amount.created_at desc, amount.id desc limit 1) as total', [true])
+            ->selectRaw('(select case when amount.total_amount = 0 then 1 else 0 end from lead_followups as amount where amount.lead_id = f.lead_id and '.LeadFollowup::authoritativeOverpaymentTotalSql('amount').' order by amount.created_at desc, amount.id desc limit 1) as explicit_zero', [true])
             ->selectRaw('(select SUM(a.paid_amount) from payment_audit_trail as a join lead_followups as paid_followup on paid_followup.id = a.lead_followup_id where paid_followup.lead_id = f.lead_id and a.payment_status = 1 AND '.app(\App\Services\EffectiveCustomerPayments::class)->predicate('a').') as approved')
-            ->groupBy('f.lead_id')->get()->filter(fn ($row) => (float) $row->total > 0 && ((float) $row->approved > 0 ? (float) $row->approved : (float) $row->submitted) > (float) $row->total);
+            ->selectRaw('(select COUNT(*) from payment_audit_trail as any_audit join lead_followups as audited_followup on audited_followup.id = any_audit.lead_followup_id where audited_followup.lead_id = f.lead_id) as audit_rows')
+            ->groupBy('f.lead_id')->get()->filter(fn ($row) => $row->total !== null
+                && ((float) $row->total > 0 || (int) $row->explicit_zero === 1)
+                && $this->exceptionalReceived($row) > (float) $row->total);
         $pending['exceptional'] = $exceptions->count();
-        $pending['exceptional_amount'] = $exceptions->sum(fn ($row) => ((float) $row->approved > 0 ? (float) $row->approved : (float) $row->submitted) - (float) $row->total);
+        $pending['exceptional_amount'] = $exceptions->sum(fn ($row) => $this->exceptionalReceived($row) - (float) $row->total);
 
         $invoices = [
             'generated' => Invoice::whereIn('status', [1, 2])->where('created_at', '>=', $month)->where('created_at', '<', $nextMonth)->count(),
@@ -168,7 +178,15 @@ if (
 
     public function cashForMonth(Carbon $month): array
     {
-        $next = $month->copy()->addMonth();
+        return $this->cashForPeriod($month, $month->copy()->addMonth());
+    }
+
+    /**
+     * Same cash figures as cashForMonth over a half-open range [$month, $next),
+     * so the Owner Dashboard can report a multi-month Custom period.
+     */
+    public function cashForPeriod(Carbon $month, Carbon $next): array
+    {
         $collected = app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($month, $next);
         $payments = VendorPayment::where('status', 1)->where('paid_date', '>=', $month->toDateString())->where('paid_date', '<', $next->toDateString());
         $vendorPaid = (float) (clone $payments)->sum('paid_amount');
@@ -215,5 +233,15 @@ if (
         return ['collected' => $collected, 'vendor_paid' => $vendorPaid, 'vendor_payments' => (clone $payments)->count(),
             'customer_refunded' => $customerRefunded, 'vendor_received' => $vendorReceived,
             'net' => $collected - $vendorPaid - $customerRefunded + $vendorReceived];
+    }
+
+    /**
+     * Received amount for the exceptional (overpayment) count: effective
+     * approved cash for any audited lead, legacy submitted receipts only for a
+     * lead with no audit history at all (ExceptionalController::index parity).
+     */
+    private function exceptionalReceived(object $row): float
+    {
+        return (int) $row->audit_rows > 0 ? (float) $row->approved : (float) $row->submitted;
     }
 }

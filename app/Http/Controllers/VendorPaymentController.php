@@ -70,6 +70,7 @@ class VendorPaymentController extends Controller
             $vendorId = $request->get('vendor_id');
             $serviceId = $request->get('service_id');
             $status = $request->get('status');
+            $rideStatus = $request->query('ride_status');
             $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
 
             if (!empty($clientId)) {
@@ -308,6 +309,55 @@ GREATEST(
 
 /*
 |--------------------------------------------------------------------------
+| Ride Completed filter — latest commercial/ride status
+|--------------------------------------------------------------------------
+| Match the same latest non-follow-up status used in
+| the Vendor Payments table's Ride Status column.
+| This does not alter vendor payment calculations.
+*/
+$onlyCompletedRide = static function ($builder) {
+    return $builder->whereHas('lead.leadFollowups', function ($followups) {
+        $followups
+            ->where('status', \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED)
+            ->whereRaw(
+                'lead_followups.id = (
+                    SELECT latest.id
+                    FROM lead_followups AS latest
+                    WHERE latest.lead_id = lead_followups.lead_id
+                      AND latest.status NOT IN (?, ?)
+                    ORDER BY latest.created_at DESC, latest.id DESC
+                    LIMIT 1
+                )',
+                \App\Models\LeadFollowup::FOLLOWUP_ONLY_STATUSES
+            );
+    });
+};
+
+
+/*
+|--------------------------------------------------------------------------
+| Independent Ride Completed + Pending Vendor Payment Filter
+|--------------------------------------------------------------------------
+| Only completed rides with unpaid or partially paid vendors.
+| Existing vendor payment formulas remain unchanged.
+*/
+
+if ($rideStatus === 'completed') {
+
+    // Latest applicable ride status must be Ride Completed.
+    $onlyCompletedRide($query);
+
+    // Vendor must still have an outstanding payable balance.
+    // This includes Unpaid and Partial Paid vendors only.
+    $query
+        ->whereRaw("$rawAdjustedPayable > 0")
+        ->whereRaw("$rawBalance > 0");
+}
+
+
+
+/*
+|--------------------------------------------------------------------------
 | Initial dashboard
 |--------------------------------------------------------------------------
 |
@@ -329,6 +379,7 @@ $statusChipCounts = [
     'all' => (clone $chipBase)->whereIn('lead_id', function ($sub) use ($rawBalance, $rawRefundDue) {
         $sub->select('lead_id')->from('lead_vendor_payments')->whereRaw("($rawBalance > 0 OR $rawRefundDue > 0)");
     })->distinct()->count('lead_id'),
+    
 ];
 
 if (!$request->filled('status')) {
@@ -437,19 +488,15 @@ elseif (!empty($status)) {
             );
     }
 
+/*
+ * Any custom historical status
+ */
+else {
 
-    /*
-     * Any custom historical status
-     */
+    $query->where('payment_status', $status);
 
-    else {
+}
 
-        $query
-            ->where(
-                'payment_status',
-                $status
-            );
-    }
 }
 
 // --- CORE LOGIC END ---

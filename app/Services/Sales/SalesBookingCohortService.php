@@ -51,4 +51,55 @@ class SalesBookingCohortService
             ->pluck('lf.lead_id')
             ->values();
     }
+
+    /**
+     * Current (effective) paid bookings of the period, for achievement,
+     * incentive and current paid-booking counts (approved rules 12-14).
+     *
+     * - Cohort month is unchanged: the first historically approved positive
+     *   payment, reversed or not (leadIdsForPeriod), so a booking never moves
+     *   month and later installments never create a second booking.
+     * - A booking counts only while at least one approved positive payment
+     *   survives (has no customer_payment_reversals row). A fully reversed
+     *   booking contributes nothing; a surviving later installment keeps the
+     *   original month even when the first installment was reversed.
+     *
+     * Historical consumers (P&L, Product Analytics, Sales Report) keep using
+     * leadIdsForPeriod and are intentionally unaffected.
+     */
+    public function effectiveLeadIdsForPeriod(
+        Carbon $from,
+        Carbon $to,
+        ?array $representativeIds = null
+    ): Collection {
+        $cohort = $this->leadIdsForPeriod($from, $to, $representativeIds);
+
+        if ($cohort->isEmpty()) {
+            return $cohort;
+        }
+
+        $surviving = app(\App\Services\EffectiveCustomerPayments::class)->predicate('pat');
+
+        $effective = collect();
+        foreach ($cohort->chunk(500) as $chunk) {
+            $effective = $effective->merge(
+                DB::table('payment_audit_trail as pat')
+                    ->join('lead_followups as lf', 'lf.id', '=', 'pat.lead_followup_id')
+                    ->whereIn('lf.lead_id', $chunk->all())
+                    ->where('pat.payment_status', PaymentAuditTrail::STATUS_APPROVED)
+                    ->where('pat.paid_amount', '>', 0)
+                    // No paid_date requirement here: a legacy undated approval that
+                    // survives still proves current paid eligibility. Only the
+                    // historical cohort month (leadIdsForPeriod) needs a dated approval.
+                    ->whereRaw($surviving)
+                    ->distinct()
+                    ->pluck('lf.lead_id')
+            );
+        }
+
+        $effective = $effective->map(fn ($id) => (string) $id)->flip();
+
+        // Preserve the cohort's own ordering and id values.
+        return $cohort->filter(fn ($id) => $effective->has((string) $id))->values();
+    }
 }

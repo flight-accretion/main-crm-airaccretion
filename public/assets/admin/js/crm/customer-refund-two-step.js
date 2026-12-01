@@ -142,8 +142,10 @@
             ? settlement.transactions
             : [];
 
+        // Only effective (not corrected/reversed) refund payments lock Step 1,
+        // matching the server reassessment rule.
         return cents(settlement.already_refunded) > 0
-            || transactions.length > 0;
+            || transactions.some(item => !item.reversed);
     }
 
     function canEditAssessment() {
@@ -400,7 +402,12 @@
 
         const amountInput = el('cr2-amount');
 
+        // One-time full refund: the amount is fixed to the outstanding refundable
+        // amount (server enforces the same rule).
         amountInput.max = money(remaining);
+        amountInput.min = money(remaining);
+        amountInput.value = exists && remaining > 0 ? money(remaining) : '';
+        amountInput.readOnly = true;
         amountInput.disabled = paymentLocked;
 
         setDisabled('cr2-pay-btn', paymentLocked);
@@ -800,11 +807,13 @@
 
             if (
                 !Number.isFinite(amount) ||
-                cents(amount) <= 0 ||
-                cents(amount) > remaining
+                remaining <= 0 ||
+                cents(amount) !== remaining
             ) {
                 showAlert(
-                    'Refund amount must be greater than zero and cannot exceed the remaining balance.',
+                    remaining <= 0
+                        ? 'No refund is outstanding.'
+                        : 'Customer refund must be paid in full in one payment: Rs.' + money(remaining) + '.',
                     true
                 );
                 return;

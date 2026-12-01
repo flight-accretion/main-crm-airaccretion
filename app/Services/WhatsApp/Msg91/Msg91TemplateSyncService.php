@@ -61,8 +61,11 @@ class Msg91TemplateSyncService
                     }
                     
                 if ($template) {
+                    // Compare against the CRM template's own category: a provider
+                    // recategorisation (for example UTILITY to MARKETING) must not
+                    // link silently as send-ready under the CRM definition.
                     $localFingerprint = $definition->fingerprint(
-                        $row['category'],
+                        $template->category,
                         $template->components
                     );
 
@@ -89,25 +92,9 @@ class Msg91TemplateSyncService
                     $binding = Msg91WhatsAppSenderTemplateBinding::updateOrCreate(['sender_id' => $locked->id, 'template_id' => $template->id],
                         ['provider_template_id' => $row['provider_id'], 'provider_status' => $status, 'last_synced_at' => now(),
                             'provider_meta' => ['integrated_number' => $number, 'definition_fingerprint' => $fingerprint, 'template' => $row]]);
-
-                        $bindingStatuses = $template->bindings()
-                            ->pluck('provider_status')
-                            ->unique()
-                            ->values();
-
-                        if (
-                            $bindingStatuses->count() === 1
-                            && in_array(
-                                $bindingStatuses->first(),
-                                ['approved', 'pending', 'rejected', 'disabled'],
-                                true
-                            )
-                        ) {
-                            $template->forceFill([
-                                'status' => $bindingStatuses->first(),
-                                'last_synced_at' => now(),
-                            ])->save();
-                        }
+                    // Approval status is per sender (the binding above). The shared
+                    // template row is not rewritten here, so syncing one number never
+                    // changes the template other numbers use (T-032).
                     $seen[] = $binding->id; $count++;
                 }
                 $locked->bindings()->whereNotIn('id', $seen)->whereNotIn('provider_status', ['deleted', 'deleting'])

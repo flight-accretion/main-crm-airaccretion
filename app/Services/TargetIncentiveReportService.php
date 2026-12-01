@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exports\SalesReportExport;
 use App\Models\Product;
+use App\Services\Incentives\IncentiveEligibilityService;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
@@ -25,6 +26,7 @@ class TargetIncentiveReportService
         $configured = $targets->where('incentive_enabled', true);
         $managers = $configured->where('incentive_basis', 'team')->pluck('sales_executive_id')->unique();
         if ($managers->isNotEmpty()) $this->incentives->primeTeams($managers);
+        $this->incentives->primeEligibility($configured);
         $products = Product::pluck('product', 'id');
         $targets = $targets->keyBy('sales_executive_id');
         $summary = collect();
@@ -53,6 +55,9 @@ class TargetIncentiveReportService
                     $components[$component] = $result['incentive'];
                     $parts = [[$component, $eligible, (float) $target->incentive_multiplier]];
                 }
+                // Below the eligibility slab nothing is earned: eligible sales stay
+                // visible in the detail sheet but no paise are allocated to them.
+                if (!($result['unlocked'] ?? false)) $parts = [];
                 foreach ($parts as [$component, $sales, $rate]) {
                     foreach ($this->allocateCents($sales, $rate, $components[$component]) as $leadId => $cents) {
                         $amounts[$leadId][$component] = ($amounts[$leadId][$component] ?? 0) + $cents;
@@ -75,6 +80,9 @@ class TargetIncentiveReportService
                 $enabled ? $components['own'] : null, $enabled ? $components['team'] : null,
                 $enabled ? $components['individual'] : null, $enabled ? $components['company'] : null,
                 $enabled ? 'Configured' : ($target ? 'Incentive disabled' : 'Not configured'),
+                $target && $target->incentive_eligibility_slab_amount !== null ? (float) $target->incentive_eligibility_slab_amount : null,
+                $enabled ? $result['eligibility']['own_achieved'] : null,
+                $enabled ? IncentiveEligibilityService::label($result['eligibility']['status']) : '',
             ]);
         }
 

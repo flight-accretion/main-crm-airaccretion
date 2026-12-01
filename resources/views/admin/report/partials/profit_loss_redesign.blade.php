@@ -679,8 +679,16 @@
       </div>
       <div><input id="pnl-search" type="search" class="ti-form-input pnl-search"
           placeholder="Search customer, product or vendor" aria-label="Search records"><span class="pnl-badge"
-          id="pnl-count">{{ $profitSummary['record_count'] }} records</span></div>
+          id="pnl-count">{{ $profitLossData->count() }} records</span></div>
     </div>
+    @if($profitSummary['record_count'] > $profitLossData->count())
+    <p class="pnl-sub">
+        Showing {{ number_format($profitLossData->count()) }}
+        of {{ number_format($profitSummary['record_count']) }}
+        matching bookings. Financial totals include all matching bookings.
+        Use Excel or CSV for the complete list.
+    </p>
+@endif
     <div class="pnl-desktop-table">
       <table class="pnl-table">
         <thead>
@@ -755,7 +763,33 @@
     $(function () {
       const panel = $('#pnl-filter-card'), button = $('#toggle-pnl-filters'), records = @json($profitLossData->values()); let margin = 'all';
       button.on('click', function () { const open = panel.toggleClass('is-open').hasClass('is-open'); button.attr('aria-expanded', open ? 'true' : 'false') });
-      $('.pnl-export').on('click', function () { const url = new URL('{{ route('admin.report.profit-loss.export') }}', window.location.origin); url.search = new URLSearchParams(window.location.search); url.searchParams.set('format', $(this).data('format')); window.location.href = url.toString() });
+     
+      $('.pnl-export').on('click', function () {
+          const url = new URL(
+              "{{ route('admin.report.profit-loss.export') }}",
+              window.location.origin
+          );
+
+          url.search = new URLSearchParams(window.location.search);
+
+          url.searchParams.set('format', $(this).data('format'));
+
+          const search = $('#pnl-search').val().trim();
+
+          if (margin !== 'all') {
+              url.searchParams.set('pnl_margin', margin);
+          } else {
+              url.searchParams.delete('pnl_margin');
+          }
+
+          if (search !== '') {
+              url.searchParams.set('pnl_search', search);
+          } else {
+              url.searchParams.delete('pnl_search');
+          }
+
+          window.location.href = url.toString();
+      });
       function match(row, q) { return [row.customer_name, row.product_name, row.service_name, row.vendor_name, row.sales_person_name, row.manager_name].join(' ').toLowerCase().includes(q) } function refresh() { const q = $('#pnl-search').val().trim().toLowerCase(); let count = 0; $('[data-pnl-row]').each(function () { const row = records[$(this).data('pnl-row')], show = (margin === 'all' || $(this).data('pnl-margin') === margin) && match(row, q); $(this).toggle(show); if (show && $(this).is('tr')) count++ }); $('#pnl-count').text(count + (count === 1 ? ' record' : ' records')) }
       $('.pnl-margin-filter').on('click', function () { margin = $(this).data('pnl-margin'); $('.pnl-margin-filter').removeClass('is-active'); $(this).addClass('is-active'); refresh() }); $('#pnl-search').on('input', refresh);
       function esc(value) { return $('<div>').text(value || 'N/A').html() } function money(value) { return 'Rs ' + Math.abs(Number(value)).toLocaleString('en-IN', { minimumFractionDigits: 2 }) }

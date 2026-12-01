@@ -20,6 +20,7 @@ use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 use Illuminate\Support\Collection;
 use Carbon\Carbon;
 use App\Services\Sales\SalesBookingCohortService;
+use App\Models\Product;
 
 class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents
 {
@@ -230,25 +231,59 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
         $query->whereIn('lead_id', $periodLeadIds);
     }
 
-    if (!empty($this->filters['from_date'])) {
-        $fromDate = Carbon::parse($this->filters['from_date'])->startOfDay();
-        $query->whereHas('enquiry.rideSegments', function ($q) use ($fromDate) {
-            $q->where('from_date', '>=', $fromDate);
-        });
-    }
-    if (!empty($this->filters['to_date'])) {
-        $toDate = Carbon::parse($this->filters['to_date'])->endOfDay();
-        $query->whereHas('enquiry.rideSegments', function ($q) use ($toDate) {
-            $q->where('to_date', '<=', $toDate);
-        });
-    }
+    
+if (
+    !empty($this->filters['from_date'])
+    || !empty($this->filters['to_date'])
+) {
+    $fromServiceDate = !empty($this->filters['from_date'])
+        ? Carbon::parse(
+            $this->filters['from_date']
+        )->startOfDay()
+        : null;
+
+    $toServiceDate = !empty($this->filters['to_date'])
+        ? Carbon::parse(
+            $this->filters['to_date']
+        )->endOfDay()
+        : null;
+
+    $query->whereHas(
+        'enquiry.rideSegments',
+        function ($ride) use (
+            $fromServiceDate,
+            $toServiceDate
+        ) {
+            if ($fromServiceDate !== null) {
+                $ride->where(
+                    'from_date',
+                    '>=',
+                    $fromServiceDate
+                );
+            }
+
+            if ($toServiceDate !== null) {
+                $ride->where(
+                    'to_date',
+                    '<=',
+                    $toServiceDate
+                );
+            }
+        }
+    );
+}
+
     if (!empty($this->filters['from_create_date'])) {
         $fromDate = Carbon::parse($this->filters['from_create_date'])->startOfDay();
-        $query->where('created_at', '>=', $fromDate);
+        $query->whereHas('enquiry', function ($lead) use ($fromDate) {
+        $lead->where('created_at', '>=', $fromDate);
+        });
     }
     if (!empty($this->filters['to_create_date'])) {
         $toDate = Carbon::parse($this->filters['to_create_date'])->endOfDay();
-        $query->where('created_at', '<=', $toDate);
+        $query->whereHas('enquiry', function ($lead) use ($toDate) {
+        $lead->where('created_at', '<=', $toDate);
+        });
     }
     if (!empty($this->filters['service_name'])) {
         $serviceName = $this->filters['service_name'];
@@ -347,7 +382,10 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
         ->values();
 
     $profitLossService = app(ProfitLossSummaryService::class);
-    $profitLossData = $allData->groupBy('lead_id')->map(function ($group) use ($approvedLeadIds, $profitLossService) {
+    $productNames = Product::pluck('product', 'id');
+    $serviceNames = Service::pluck('service', 'id');
+    $profitLossData = $allData->groupBy('lead_id')->map(function ($group) use ($approvedLeadIds, $profitLossService,$productNames,
+        $serviceNames) {
         $latest = $group->sortBy([['created_at', 'desc'], ['id', 'desc']])->first();
 
         // Only include leads with at least one approved payment
@@ -387,6 +425,9 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
         $financial = $profitLossService->forFollowup(
             LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
         );
+        if (!$financial['has_approved_payment']) {
+                return null;
+            }
         $clientReceivedAmount = $financial['cash_received'];
         $totalVendorAmount = $financial['vendor_cost'];
         $vendorNames = $financial['vendor_names'];
@@ -409,6 +450,47 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
             }
         }
 
+
+$productName = collect($latest->enquiry?->product_ids_array ?? [])
+    ->map(fn ($id) => $productNames->get($id))
+    ->filter()
+    ->implode(', ') ?: 'Unassigned product';
+
+$serviceName = collect($latest->service_ids_array ?? [])
+    ->map(fn ($id) => $serviceNames->get($id))
+    ->filter()
+    ->implode(', ') ?: 'No service recorded';
+
+$marginClass = $profitLoss < 0
+    ? 'loss'
+    : ($profitLossPercent < 15 ? 'low' : 'healthy');
+
+$requestedMargin = $this->filters['pnl_margin'] ?? null;
+
+$search = mb_strtolower(
+    trim((string) ($this->filters['pnl_search'] ?? ''))
+);
+
+$vendorName = !empty($vendorNames)
+    ? implode(', ', $vendorNames)
+    : 'N/A';
+
+$searchText = mb_strtolower(implode(' ', [
+    $client->name ?? 'N/A',
+    $productName,
+    $serviceName,
+    $vendorName,
+    $salesPersonName,
+    $managerName,
+]));
+
+if (
+    ($requestedMargin && $requestedMargin !== $marginClass)
+    || ($search !== '' && !str_contains($searchText, $search))
+) {
+    return null;
+}
+
         return (object) [
             'customer_name'          => $client->name ?? 'N/A',
             'client_received_amount' => $clientReceivedAmount,
@@ -419,6 +501,8 @@ class ProfitLossReportExport implements FromGenerator, WithHeadings, WithMapping
             'profit_loss_percent'    => $profitLossPercent,
             'sales_person_name'      => $salesPersonName,
             'manager_name'           => $managerName,
+            'product_name' => $productName,
+            'service_name' => $serviceName,
         ];
     })->filter()->values();
 

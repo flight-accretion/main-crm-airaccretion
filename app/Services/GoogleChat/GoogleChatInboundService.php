@@ -676,6 +676,16 @@ class GoogleChatInboundService
                     return;
                 }
 
+                // Link replies to the original CRM connection task,
+                // only when the template message belongs to this conversation.
+                $rootTaskMessage = $conversation->google_template_message_id
+                    ? LeadChatMessage::query()
+                        ->whereKey($conversation->google_template_message_id)
+                        ->where('conversation_id', $conversation->id)
+                        ->where('message_type', LeadChatMessage::TYPE_TASK)
+                        ->first()
+                    : null;
+
                 /*
                  * New Google Chat message/reply.
                  *
@@ -689,7 +699,8 @@ class GoogleChatInboundService
                             $conversation,
                             $identity,
                             $name,
-                            $created
+                            $created,
+                            $rootTaskMessage,
                         ) {
                             return
                                 LeadChatMessage::create(
@@ -723,6 +734,8 @@ class GoogleChatInboundService
 
                                         'google_sync_status' =>
                                             'not_required',
+                                            'reply_to_message_id' => $rootTaskMessage?->id,
+                                            'task_id' => $rootTaskMessage?->task_id,
                                     ]
                                 );
                         }

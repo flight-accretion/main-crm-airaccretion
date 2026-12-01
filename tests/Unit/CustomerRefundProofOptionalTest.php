@@ -129,11 +129,23 @@ class CustomerRefundProofOptionalTest extends TestCase
         'updated_at' => now(),
     ]);
 
-    return LeadFollowup::create([
+    $followup = LeadFollowup::create([
         'id' => (string) Str::uuid(),
         'lead_id' => $leadId,
         'status' => LeadFollowup::STATUS_CANCELLED,
     ]);
+
+    // ₹5,000 approved customer payment (the refund may not exceed it).
+    DB::table('payment_audit_trail')->insert([
+        'id' => (string) Str::uuid(),
+        'lead_followup_id' => $followup->id,
+        'payment_status' => 1,
+        'paid_amount' => 5000,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    return $followup;
 }
 
     private function createSchema(): void
@@ -182,5 +194,31 @@ class CustomerRefundProofOptionalTest extends TestCase
             $table->text('remarks')->nullable();
             $table->timestamps();
         });
+
+        // Approved customer cash backs the refund (legacy refund guard).
+        Schema::create('payment_audit_trail', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('lead_followup_id');
+            $table->integer('payment_status');
+            $table->decimal('paid_amount', 15, 2);
+            $table->timestamps();
+        });
+    }
+
+    public function test_refund_without_any_approved_customer_cash_is_rejected(): void
+    {
+        $accountsUser = $this->createUser(UserType::ACCOUNTS_MANAGER);
+        $followup = $this->createCancelledFollowup();
+        DB::table('payment_audit_trail')->where('lead_followup_id', $followup->id)->delete();
+
+        $this->actingAs($accountsUser)
+            ->postJson(route('admin.refunds.store'), [
+                'followup_id' => $followup->id, 'original_amount' => '5000.00', 'refund_amount' => '2500.00',
+                'refund_type' => 'UPI', 'refund_date' => '2026-09-07', 'refund_reason' => 'No cash received.',
+            ])
+            ->assertStatus(422)
+            ->assertJson(['success' => false]);
+
+        $this->assertDatabaseCount('lead_refunds', 0);
     }
 }

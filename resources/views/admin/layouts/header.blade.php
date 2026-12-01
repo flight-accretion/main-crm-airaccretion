@@ -885,7 +885,12 @@
                                     </a></li>
                                 </ul>
                             </li>
-                            <li class="slide {{ Route::is('admin.account.exceptional*') ? 'active' : '' }}"><a href="{{ route('admin.account.exceptional') }}" class="side-menu__item"><i class="bx bx-error-alt side-menu__icon"></i><span class="side-menu__label">Exceptional Dashboard</span></a></li>
+                            <li class="slide {{ Route::is('admin.account.exceptional*') ? 'active' : '' }}"><a href="{{ route('admin.account.exceptional') }}" class="side-menu__item"><i class="bx bx-error-alt side-menu__icon"></i><span class="side-menu__label">Exceptional Dashboard</span>
+                        
+                    @include('admin.layouts.partials.pending-count', [
+                        'queue' => 'exceptional'
+                    ])
+                        </a></li>
                             <li class="slide {{ Route::is('admin.account.invoices*') ? 'active' : '' }}"><a href="{{ route('admin.account.invoices') }}" class="side-menu__item"><i class="bx bx-receipt side-menu__icon"></i><span class="side-menu__label">Invoices</span>
                                 @include('admin.layouts.partials.pending-count', ['queue' => 'invoice'])
                             </a></li>
@@ -1926,7 +1931,11 @@
                                 <a href="{{ route('admin.account.exceptional') }}" class="side-menu__item">
                                     <i class="bx bx-error-alt side-menu__icon"></i>
                                     <span class="side-menu__label">Exceptional Dashboard</span>
+                                    @include('admin.layouts.partials.pending-count', [
+                                    'queue' => 'exceptional'
+                                ])
                                 </a>
+                                
                             </li>
                         @endif
 

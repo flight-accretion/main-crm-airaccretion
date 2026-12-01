@@ -154,6 +154,107 @@ class OwnerDashboardTest extends TestCase
             ->assertSee('ow-sales-chart');
     }
 
+    public function test_failed_jobs_dialog_only_renders_known_exception_types(): void
+    {
+        $failures = [
+            [(string) new \RuntimeException('qa_message_marker'), 'RuntimeException'],
+            ["Illuminate\Queue\MaxAttemptsExceededException: qa_queue_message\nStack trace:\nqa_stack_marker", 'Illuminate\Queue\MaxAttemptsExceededException'],
+            [(string) new \LogicException(), 'LogicException'],
+            ["qa_fake_identifier_token_00af814f\nqa_stack_marker", 'Unknown exception'],
+            ['sk-qa-prefix-28f4c0', 'Unknown exception'],
+            ['<script>qa_html_marker</script>', 'Unknown exception'],
+            ['Stack trace: qa_stack_marker', 'Unknown exception'],
+            [null, 'Unknown exception'],
+            ['', 'Unknown exception'],
+        ];
+
+        foreach ($failures as $index => [$exception]) {
+            DB::table('failed_jobs')->insert([
+                'connection' => 'database',
+                'queue' => 'default',
+                'payload' => 'qa_payload_marker',
+                'exception' => $exception,
+                'failed_at' => now()->addSeconds($index),
+            ]);
+        }
+
+        $response = $this->actingAs($this->makeUser('Owner', UserType::OWNER))
+            ->get(route('admin.owner.dashboard'))
+            ->assertOk()
+            ->assertViewHas('automation', fn ($automation) =>
+                $automation['failed_jobs'] === count($failures)
+                && array_column($automation['failed_job_details'], 'error_type') === array_reverse(array_column($failures, 1))
+            )
+            ->assertSee('id="owner-failed-jobs-open"', false)
+            ->assertSee('id="owner-failed-jobs-close"', false);
+
+        $html = $response->getContent();
+        preg_match('~<dialog\s+id="owner-failed-jobs-dialog".*?</dialog>~s', $html, $dialog);
+        $this->assertNotEmpty($dialog);
+        foreach (array_unique(array_column($failures, 1)) as $label) {
+            $this->assertStringContainsString('<td>'.e($label).'</td>', $dialog[0]);
+        }
+        foreach ([
+            'qa_message_marker', 'qa_queue_message', 'qa_stack_marker', 'qa_payload_marker',
+            'qa_fake_identifier_token_00af814f', 'sk-qa-prefix-28f4c0', 'qa_html_marker',
+        ] as $marker) {
+            $this->assertStringNotContainsString($marker, $html);
+        }
+    }
+
+    public function test_profit_loss_endpoints_validate_dates_before_running_reports(): void
+    {
+        $this->actingAs($this->makeUser('Owner', UserType::OWNER));
+        $screen = 'admin.report.profit-loss';
+        $export = 'admin.report.profit-loss.export';
+        $endpoints = [[$screen, []], [$export, ['format' => 'csv']], [$export, ['format' => 'xlsx']]];
+
+        foreach ($endpoints as [$route, $format]) {
+            foreach ([
+                'from_date', 'to_date', 'from_create_date', 'to_create_date',
+                'from_payment_date', 'to_payment_date',
+            ] as $field) {
+                foreach (['not-a-date', '2026-02-30', '2026-8-01', "2026-\0".'08-01'] as $date) {
+                    $this->getJson(route($route, $format + [$field => $date]))
+                        ->assertStatus(422)
+                        ->assertJsonValidationErrors($field);
+                }
+            }
+
+            foreach ([
+                ['from_date', 'to_date'],
+                ['from_create_date', 'to_create_date'],
+                ['from_payment_date', 'to_payment_date'],
+            ] as [$lower, $upper]) {
+                $this->getJson(route($route, $format + [$lower => '2026-08-31', $upper => '2026-08-01']))
+                    ->assertStatus(422)
+                    ->assertJsonValidationErrors($upper);
+                $this->getJson(route($route, $format + [$lower => ['2026-08-01'], $upper => '2026-08-31']))
+                    ->assertStatus(422)
+                    ->assertJsonValidationErrors($lower);
+            }
+
+            foreach (['from_date', 'from_create_date'] as $field) {
+                $this->from(route($screen))
+                    ->get(route($route, $format + [$field => 'not-a-date']))
+                    ->assertRedirect(route($screen))
+                    ->assertSessionHasErrors($field);
+            }
+        }
+    }
+
+    public function test_sales_cannot_access_profit_loss_screen_or_downloads(): void
+    {
+        $this->actingAs($this->makeUser('Sales Executive', UserType::SALES_EXECUTIVE));
+
+        $this->getJson(route('admin.report.profit-loss', ['from_date' => 'not-a-date']))->assertForbidden();
+        foreach (['csv', 'xlsx'] as $format) {
+            $this->getJson(route('admin.report.profit-loss.export', [
+                'format' => $format, 'from_create_date' => 'not-a-date',
+            ]))->assertForbidden();
+        }
+    }
+
     public function test_dashboard_uses_real_source_dates_and_non_overlapping_source_buckets(): void
     {
         $this->stubHeavyCollaborators();
@@ -215,17 +316,38 @@ class OwnerDashboardTest extends TestCase
             'updated_at' => $month->copy()->addDay(),
         ]);
 
+        // Website Form is its own source (email_lead_logs.source_type = website_form).
+        $websiteLeadId = (string) Str::uuid();
+        DB::table('leads')->insert([
+            'id' => $websiteLeadId,
+            'created_at' => $month->copy()->addDay(),
+            'updated_at' => $month->copy()->addDay(),
+        ]);
+        DB::table('email_lead_logs')->insert([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $websiteLeadId,
+            'source_type' => 'website_form',
+            'received_at' => $month->copy()->addDay(),
+            'created_at' => $month->copy()->addDay(),
+            'updated_at' => $month->copy()->addDay(),
+        ]);
+
         $response = $this->actingAs($this->makeUser('Owner', UserType::OWNER))
             ->get(route('admin.owner.dashboard'));
         $sources = $response->viewData('sources');
         $buckets = collect($sources['buckets'])->keyBy('label');
 
-        $this->assertSame(6, $sources['total']);
+        $this->assertSame(7, $sources['total']);
         $this->assertSame(1, $buckets['Instagram']['count']);
         $this->assertSame(2, $buckets['Email']['count']);
+        $this->assertSame(1, $buckets['Website Form']['count']);
         $this->assertSame(1, $buckets['WhatsApp']['count']);
         $this->assertSame(1, $buckets['IVR calls']['count']);
-        $this->assertSame(1, $buckets['Manual / Other']['count']);
+        // A lead with no source record is not assumed to be a manual entry:
+        // the CRM stores no manual-entry evidence, so it is Unattributed / Unknown.
+        $this->assertSame(0, $buckets['Manual / Other']['count']);
+        $this->assertSame(1, $buckets['Unattributed / Unknown']['count']);
+        $this->assertSame($sources['total'], $buckets->sum('count'));
         $this->assertArrayNotHasKey('Website', $buckets->all());
     }
 
@@ -563,6 +685,10 @@ class OwnerDashboardTest extends TestCase
             'previous' => ['collected' => 500.0, 'vendor_paid' => 0.0, 'customer_refunded' => 0.0, 'vendor_received' => 0.0, 'net' => 500.0],
             'chart' => [], 'chartStart' => now()->subDays(13), 'chartEnd' => now(),
         ]);
+        // Custom (multi-month) periods read cash for the whole range.
+        $accounts->method('cashForPeriod')->willReturn(
+            ['collected' => 3000.0, 'vendor_paid' => 0.0, 'vendor_payments' => 0, 'customer_refunded' => 0.0, 'vendor_received' => 0.0, 'net' => 3000.0]
+        );
         $this->app->instance(AccountsHomeService::class, $accounts);
 
         $targets = $this->createMock(TargetResolverService::class);
@@ -640,7 +766,13 @@ class OwnerDashboardTest extends TestCase
             $t->string('id')->primary();
             $t->string('client_id')->nullable();
             $t->string('representative_user_id')->nullable();
+            $t->text('product_ids')->nullable();
             $t->timestamps();
+        });
+
+        Schema::create('products', function (Blueprint $t) {
+            $t->string('id')->primary();
+            $t->string('product');
         });
 
         Schema::create('lead_followups', function (Blueprint $t) {
@@ -649,6 +781,8 @@ class OwnerDashboardTest extends TestCase
             $t->integer('status')->default(0);
             $t->decimal('received_amount', 15, 2)->default(0);
             $t->decimal('total_amount', 15, 2)->default(0);
+            $t->boolean('pricing_revision')->nullable();
+            $t->text('service_details')->nullable();
             $t->timestamps();
         });
 
@@ -666,6 +800,13 @@ class OwnerDashboardTest extends TestCase
             $t->string('lead_id')->nullable();
             $t->timestamp('from_date')->nullable();
             $t->timestamps();
+        });
+
+        Schema::create('kpi_user_assignments', function (Blueprint $t) {
+            $t->string('user_id');
+            $t->boolean('active');
+            $t->date('effective_from');
+            $t->date('effective_to')->nullable();
         });
 
         Schema::create('operation_cases', function (Blueprint $t) {
@@ -704,6 +845,8 @@ class OwnerDashboardTest extends TestCase
             $t->string('id')->primary();
             $t->string('lead_id')->nullable();
             $t->timestamp('received_at')->nullable();
+            // Matches 2026_09_08_190100_add_source_type_to_email_lead_logs_table.
+            $t->string('source_type', 50)->default('email');
             $t->timestamps();
         });
 
@@ -795,9 +938,16 @@ class OwnerDashboardTest extends TestCase
             $t->timestamps();
         });
 
+        Schema::create('vendors', function (Blueprint $t) {
+            $t->string('id')->primary();
+            $t->string('name');
+        });
+
         Schema::create('lead_vendor_payments', function (Blueprint $t) {
             $t->string('id')->primary();
             $t->string('lead_id')->nullable();
+            $t->string('vendor_id')->nullable();
+            $t->decimal('total_vendor_service_amount', 15, 2)->default(0);
             $t->decimal('vendor_payment_balance', 15, 2)->default(0);
             $t->decimal('vendor_refund_due', 15, 2)->default(0);
             $t->timestamps();
@@ -833,5 +983,362 @@ class OwnerDashboardTest extends TestCase
             $t->integer('status')->default(0);
             $t->timestamps();
         });
+    }
+
+
+public function test_owner_can_fetch_product_analytics(): void
+{
+    $owner = $this->makeUser(
+        'Owner',
+        UserType::OWNER
+    );
+
+    $this->actingAs($owner)
+        ->getJson(route(
+            'admin.owner.sales-by-product.data',
+            [
+                'month' => '2026-11',
+                'scope' => 'company',
+            ]
+        ))
+        ->assertOk()
+        ->assertJsonStructure([
+            'report' => [
+                'total',
+                'bookings',
+                'received',
+                'vendor_cost',
+                'profit_amount',
+                'profit_percentage',
+                'total_leads',
+                'booking_percentage',
+                'rows',
+            ],
+            'period_label',
+            'details_url',
+        ]);
+}
+
+public function test_sales_executive_cannot_fetch_owner_product_analytics(): void
+{
+    $user = $this->makeUser(
+        'Sales Executive',
+        UserType::SALES_EXECUTIVE
+    );
+
+    $this->actingAs($user)
+        ->getJson(route(
+            'admin.owner.sales-by-product.data'
+        ))
+        ->assertForbidden();
+}
+
+public function test_product_analytics_rejects_invalid_custom_period(): void
+{
+    $owner = $this->makeUser(
+        'Owner',
+        UserType::OWNER
+    );
+
+    $this->actingAs($owner)
+        ->getJson(route(
+            'admin.owner.sales-by-product.data',
+            [
+                'period' => 'custom',
+                'from_month' => '2026-11',
+                'to_month' => '2026-10',
+            ]
+        ))
+        ->assertStatus(422)
+        ->assertJsonValidationErrors('to_month');
+
+    foreach ([
+        [['period' => 'custom', 'from_month' => '2026-13', 'to_month' => '2026-12'], 'from_month'],
+        [['period' => 'custom', 'from_month' => '2026-10'], 'to_month'],
+        [['period' => 'monthly', 'month' => '2026-1'], 'month'],
+        [['period' => 'weekly'], 'period'],
+    ] as [$input, $field]) {
+        $this->actingAs($owner)
+            ->getJson(route('admin.owner.sales-by-product.data', $input))
+            ->assertStatus(422)
+            ->assertJsonValidationErrors($field);
+    }
+}
+
+    public function test_reporting_period_defaults_to_current_month_with_only_monthly_and_custom(): void
+    {
+        $this->stubHeavyCollaborators();
+        $owner = $this->makeUser('Period Owner', UserType::OWNER);
+
+        $response = $this->actingAs($owner)->get(route('admin.owner.dashboard'))->assertOk();
+        $period = $response->viewData('period');
+
+        $this->assertSame('monthly', $period['period']);
+        $this->assertSame(now()->format('Y-m'), $period['month']);
+        $this->assertSame(config('app.timezone'), $period['start']->getTimezone()->getName());
+        $response->assertSee('id="owner-period-filter"', false)
+            ->assertSee('value="monthly" selected', false)
+            ->assertSee('value="custom"', false)
+            ->assertDontSee('value="quarterly"', false)
+            ->assertDontSee('value="yearly"', false)
+            ->assertSee('name="month" value="' . now()->format('Y-m') . '"', false)
+            ->assertSee(now()->format('F Y'))
+            ->assertSee('Scheduler heartbeat');
+    }
+
+    public function test_custom_period_includes_both_months_completely_and_keeps_links_in_sync(): void
+    {
+        $this->stubHeavyCollaborators();
+        $owner = $this->makeUser('Custom Owner', UserType::OWNER);
+
+        foreach ([
+            '2026-06-30 23:59:59' => false,
+            '2026-07-01 00:00:00' => true,
+            '2026-08-31 23:59:59' => true,
+            '2026-09-01 00:00:00' => false,
+        ] as $createdAt => $included) {
+            DB::table('leads')->insert([
+                'id' => (string) Str::uuid(),
+                'created_at' => $createdAt,
+                'updated_at' => $createdAt,
+            ]);
+        }
+
+        $query = ['period' => 'custom', 'from_month' => '2026-07', 'to_month' => '2026-08'];
+        $response = $this->actingAs($owner)->get(route('admin.owner.dashboard', $query))->assertOk();
+        $period = $response->viewData('period');
+
+        $this->assertSame('2026-07-01 00:00:00', $period['start']->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-09-01 00:00:00', $period['end']->format('Y-m-d H:i:s'));
+        $this->assertSame(2, $period['months']);
+        $this->assertSame('Jul 2026 – Aug 2026', $period['label']);
+        $this->assertSame(2, $response->viewData('sources')['total']);
+        $this->assertSame(2, $response->viewData('funnel')['new']);
+        $this->assertSame(['Jul 2026', 'Aug 2026'], $response->viewData('salesChart')['days']);
+        // Multi-month cash comes from the range, not the first month alone.
+        $this->assertEquals(3000.0, $response->viewData('health')['collected']);
+
+        $pnl = e(route('admin.report.profit-loss', $query));
+        $this->assertSame(3, substr_count($response->getContent(), 'href="' . $pnl . '"'));
+        $response->assertSee('value="custom" selected', false)
+            ->assertSee('name="from_month" value="2026-07"', false)
+            ->assertSee('name="to_month" value="2026-08"', false)
+            ->assertSee('Jul 2026 – Aug 2026')
+            ->assertSee('vs previous 2 months');
+
+        // Product sales widget and its drill-down carry the same period.
+        $this->assertStringContainsString(
+            e(route('admin.owner.sales-by-product', array_merge($query, ['scope' => 'company']))),
+            $response->getContent()
+        );
+
+        $this->actingAs($owner)->get(route('admin.owner.dashboard', [
+            'period' => 'custom', 'from_month' => '2026-09', 'to_month' => '2026-08',
+        ]))->assertSessionHasErrors('to_month');
+        $this->actingAs($owner)->get(route('admin.owner.dashboard', ['period' => 'yearly']))
+            ->assertSessionHasErrors('period');
+        $this->actingAs($owner)->get(route('admin.owner.dashboard', ['period' => 'custom', 'from_month' => '2026-07']))
+            ->assertSessionHasErrors('to_month');
+    }
+
+    public function test_paid_product_analytics_reconciles_dashboard_details_and_team_scopes(): void
+    {
+        $this->stubHeavyCollaborators();
+        $owner = $this->makeUser('Analytics Owner', UserType::OWNER);
+        $manager = $this->makeUser('Analytics Manager', UserType::SALES_MANAGER);
+        $product = (string) Str::uuid();
+        $lead = (string) Str::uuid();
+        $followup = (string) Str::uuid();
+
+        DB::table('products')->insert(['id' => $product, 'product' => 'Analytics Flight']);
+        DB::table('leads')->insert([
+            'id' => $lead, 'representative_user_id' => $manager->id,
+            'product_ids' => json_encode([$product]), 'created_at' => '2026-08-01 00:00:00',
+        ]);
+        DB::table('lead_followups')->insert([
+            'id' => $followup, 'lead_id' => $lead, 'status' => 4,
+            'received_amount' => 10000, 'total_amount' => 35000, 'created_at' => '2026-08-31 12:00:00',
+        ]);
+        $firstPayment = (string) Str::uuid();
+        DB::table('payment_audit_trail')->insert([
+            'id' => $firstPayment, 'lead_followup_id' => $followup,
+            'payment_status' => 1, 'paid_amount' => 10000, 'paid_date' => '2026-08-31 23:59:59',
+        ]);
+        DB::table('lead_vendor_payments')->insert([
+            'id' => (string) Str::uuid(), 'lead_id' => $lead, 'total_vendor_service_amount' => 25000,
+        ]);
+
+        $this->actingAs($owner);
+        $expected = [
+            'total' => 35000, 'bookings' => 1, 'received' => 10000, 'vendor_cost' => 25000,
+            'profit_amount' => -15000, 'profit_percentage' => -150,
+            'total_leads' => 1, 'booking_percentage' => 100,
+        ];
+        $base = ['month' => '2026-08', 'product' => 'product:'.$product];
+        DB::enableQueryLog();
+        try {
+            $this->getJson(route('admin.owner.sales-by-product.data', $base))
+                ->assertOk()->assertJson(['report' => $expected]);
+            $queries = collect(DB::getQueryLog())->pluck('query');
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertFalse($queries->contains(fn ($sql) => str_contains($sql, 'sum("paid_amount") as aggregate')));
+        $this->assertFalse($queries->contains(fn ($sql) => str_contains($sql, 'sum("refund_amount") as aggregate')));
+
+        foreach ([
+            ['scope' => 'company'],
+            ['scope' => 'managers', 'manager_id' => $manager->id],
+            ['scope' => 'people', 'person_id' => $manager->id],
+        ] as $scope) {
+            $params = $base + $scope;
+            $json = $this->getJson(route('admin.owner.sales-by-product.data', $params))
+                ->assertOk()->assertJson(['report' => $expected]);
+            $this->get(route('admin.owner.dashboard', $params))->assertOk()
+                ->assertViewHas('productReport', fn ($report) => array_intersect_key($report, $expected) == $expected)
+                ->assertViewHas('health', fn ($health) => $health['booking_profit'] == 10000);
+            $this->get($json->json('details_url'))->assertOk()
+                ->assertViewHas('report', fn ($report) => array_intersect_key($report, $expected) == $expected)
+                ->assertSee('Profit Amount')->assertSee('-15,000.00')->assertSee('-150.00%');
+        }
+
+        // Monthly and Custom (whole months, both included) reconcile to the same cohort.
+        foreach ([
+            ['period' => 'monthly', 'month' => '2026-08'],
+            ['period' => 'custom', 'from_month' => '2026-08', 'to_month' => '2026-08'],
+            ['period' => 'custom', 'from_month' => '2026-07', 'to_month' => '2026-08'],
+        ] as $period) {
+            $this->getJson(route('admin.owner.sales-by-product.data', $period))
+                ->assertOk()->assertJson(['report' => $expected]);
+            $this->get(route('admin.owner.dashboard', $period))->assertOk()
+                ->assertViewHas('productReport', fn ($report) => array_intersect_key($report, $expected) == $expected)
+                ->assertViewHas('health', fn ($health) => $health['booking_profit'] == 10000);
+        }
+        // Half-open boundary: a payment at 23:59:59 on 31 Aug is not in September.
+        $this->getJson(route('admin.owner.sales-by-product.data', [
+            'period' => 'custom', 'from_month' => '2026-09', 'to_month' => '2026-10',
+        ]))->assertOk()->assertJson(['report' => ['bookings' => 0, 'received' => 0]]);
+
+        // Quarterly and Yearly are no longer offered and are rejected.
+        foreach ([
+            ['period' => 'quarterly', 'year' => 2026, 'quarter' => 3],
+            ['period' => 'yearly', 'year' => 2026],
+        ] as $period) {
+            $this->getJson(route('admin.owner.sales-by-product.data', $period))
+                ->assertStatus(422)->assertJsonValidationErrors('period');
+        }
+
+        $executive = $this->makeUser('Analytics Executive', UserType::SALES_EXECUTIVE);
+        $secondManager = $this->makeUser('Second Analytics Manager', UserType::SALES_MANAGER);
+        foreach ([$manager, $secondManager] as $teamManager) {
+            DB::table('sales_executive_assignments')->insert([
+                'id' => (string) Str::uuid(), 'manager_id' => $teamManager->id,
+                'sales_executive_id' => $executive->id, 'status' => 1,
+            ]);
+        }
+        DB::table('leads')->where('id', $lead)->update(['representative_user_id' => $executive->id]);
+        foreach ([
+            ['scope' => 'managers'],
+            ['scope' => 'managers', 'manager_id' => $manager->id],
+            ['scope' => 'people', 'person_id' => $executive->id],
+        ] as $scope) {
+            $this->getJson(route('admin.owner.sales-by-product.data', $base + $scope))
+                ->assertOk()->assertJson(['report' => $expected]);
+        }
+        $this->getJson(route('admin.owner.sales-by-product.data', $base + [
+            'scope' => 'people', 'person_id' => $manager->id,
+        ]))->assertOk()->assertJson(['report' => ['bookings' => 0, 'total_leads' => 0]]);
+        DB::table('leads')->where('id', $lead)->update(['representative_user_id' => $manager->id]);
+
+        DB::table('lead_followups')->where('id', $followup)->update(['status' => LeadFollowup::STATUS_RESCHEDULED]);
+        DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 27000]);
+        $this->getJson(route('admin.owner.sales-by-product.data', $base))
+            ->assertOk()->assertJson([
+                'report' => ['total' => 35000, 'bookings' => 1, 'received' => 10000,
+                    'vendor_cost' => 27000, 'profit_amount' => -17000, 'profit_percentage' => -170],
+            ]);
+        DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 25000]);
+        DB::table('lead_followups')->where('id', $followup)->update(['status' => LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED]);
+
+        DB::table('payment_audit_trail')->insert([
+            'id' => (string) Str::uuid(), 'lead_followup_id' => $followup,
+            'payment_status' => 1, 'paid_amount' => 25000, 'paid_date' => '2026-09-01 00:00:00',
+        ]);
+        $this->getJson(route('admin.owner.sales-by-product.data', $base))
+            ->assertOk()->assertJson(['report' => ['total' => 35000, 'bookings' => 1, 'received' => 35000]]);
+        $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-09']))
+            ->assertOk()->assertJson(['report' => ['bookings' => 0, 'received' => 0]]);
+
+        Schema::create('customer_payment_reversals', function (Blueprint $table) {
+            $table->string('payment_audit_id');
+        });
+        DB::table('customer_payment_reversals')->insert(['payment_audit_id' => $firstPayment]);
+        $this->getJson(route('admin.owner.sales-by-product.data', $base))
+            ->assertOk()->assertJson(['report' => ['bookings' => 1, 'received' => 25000, 'profit_amount' => 0]]);
+        $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-09']))
+            ->assertOk()->assertJson(['report' => ['bookings' => 0]]);
+        $this->assertSame(2, \App\Models\PaymentAuditTrail::withReversed()->where('lead_followup_id', $followup)->count());
+
+        $otherProduct = (string) Str::uuid();
+        DB::table('products')->insert(['id' => $otherProduct, 'product' => 'Second Flight']);
+        foreach ([
+            ['status' => 4, 'paid' => 5000, 'approval' => 1, 'reversed' => false],
+            ['status' => 2, 'paid' => 5000, 'approval' => 1, 'reversed' => false],
+            ['status' => 4, 'paid' => 0, 'approval' => 1, 'reversed' => false],
+            ['status' => 4, 'paid' => 5000, 'approval' => 2, 'reversed' => false],
+            ['status' => 4, 'paid' => 5000, 'approval' => 1, 'reversed' => true],
+        ] as $scenario) {
+            $otherLead = (string) Str::uuid();
+            $otherFollowup = (string) Str::uuid();
+            $otherPayment = (string) Str::uuid();
+            DB::table('leads')->insert([
+                'id' => $otherLead, 'product_ids' => json_encode([$product, $otherProduct]),
+                'created_at' => '2026-07-31 23:59:59',
+            ]);
+            DB::table('lead_followups')->insert([
+                'id' => $otherFollowup, 'lead_id' => $otherLead, 'status' => $scenario['status'],
+                'total_amount' => 5000, 'created_at' => '2026-08-05 12:00:00',
+            ]);
+            DB::table('payment_audit_trail')->insert([
+                'id' => $otherPayment, 'lead_followup_id' => $otherFollowup,
+                'payment_status' => $scenario['approval'], 'paid_amount' => $scenario['paid'],
+                'paid_date' => '2026-08-05 12:00:00',
+            ]);
+            if ($scenario['reversed']) {
+                DB::table('customer_payment_reversals')->insert(['payment_audit_id' => $otherPayment]);
+            }
+        }
+
+        $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-08']))
+            ->assertOk()->assertJson([
+                'report' => ['total' => 40000, 'bookings' => 2, 'total_leads' => 1, 'booking_percentage' => 200],
+            ]);
+        $this->getJson(route('admin.owner.sales-by-product.data', [
+            'month' => '2026-08', 'scope' => 'people', 'person_id' => 'unassigned', 'product' => 'multiple',
+        ]))->assertOk()->assertJson([
+            'report' => ['total' => 5000, 'bookings' => 1, 'total_leads' => 0, 'booking_percentage' => null],
+        ])->assertJsonFragment(['product' => 'Multiple products - unallocated']);
+    }
+
+    public function test_product_options_include_products_without_bookings_and_reject_unknown_keys(): void
+    {
+        $owner = $this->makeUser('Analytics Owner', UserType::OWNER);
+        $product = (string) Str::uuid();
+        DB::table('products')->insert(['id' => $product, 'product' => 'Unbooked Flight']);
+        DB::table('leads')->insert([
+            'id' => (string) Str::uuid(), 'product_ids' => json_encode([$product]),
+            'created_at' => '2026-08-31 23:59:59',
+        ]);
+
+        $this->actingAs($owner)->getJson(route('admin.owner.sales-by-product.data', [
+            'month' => '2026-08', 'product' => 'product:'.$product,
+        ]))->assertOk()->assertJson([
+            'report' => ['bookings' => 0, 'total_leads' => 1, 'profit_percentage' => null, 'booking_percentage' => 0],
+        ])->assertJsonFragment(['key' => 'product:'.$product, 'product' => 'Unbooked Flight']);
+
+        $this->getJson(route('admin.owner.sales-by-product.data', [
+            'month' => '2026-08', 'product' => 'arbitrary:invalid',
+        ]))->assertStatus(422);
     }
 }

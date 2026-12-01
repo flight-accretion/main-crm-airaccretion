@@ -56,7 +56,7 @@
         <form id="cr2-payment-form" class="cr2-band" enctype="multipart/form-data">
             @csrf
             <div class="cr2-heading"><strong>Step 2 · Customer Refund</strong><span class="cr2-badge" id="cr2-status">Assessment Pending</span></div>
-            <p class="cr2-description">Record the actual amount paid back after Step 1. Partial payments are supported. Save Refund Payment records only this payment.</p>
+            <p class="cr2-description">Record the refund paid back after Step 1. The customer refund is a one-time payment of the full remaining refund amount; partial amounts are not accepted.</p>
             <div class="cr2-grid">
                 <label>Refund Assessed
                     <input id="cr2-refund-total" type="text" readonly value="0.00">
@@ -68,7 +68,7 @@
                     <input id="cr2-remaining" type="text" readonly value="0.00">
                 </label>
                 <label>Refund Amount *
-                    <input name="amount" id="cr2-amount" min="0.01" step="0.01" type="number" required>
+                    <input name="amount" id="cr2-amount" min="0.01" step="0.01" type="number" required readonly>
                 </label>
                 <label>Refund method *
                     <select name="refund_type" id="cr2-method" required>

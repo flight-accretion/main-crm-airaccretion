@@ -29,7 +29,7 @@
         @foreach($rows as $row)
             <tr><td data-label="Employee Name"><div class="target-person"><span class="target-avatar">{{ $initials($row['name']) }}</span><strong>{{ $row['name'] }}</strong></div><span class="target-meta">{{ $row['role'] }}</span></td>
             <td data-label="Target Amount">{{ $money($row['target']) }}</td><td data-label="Achieved Sales Amount">{{ $money($row['achieved']) }}</td><td data-label="Achievement (%)">{{ $row['achievement'] === null ? '-' : number_format($row['achievement'],2).'%' }}</td>
-            <td data-label="Earned Incentive">@if($row['incentive']!==null)<strong class="target-incentive">{{ $money($row['incentive']) }}</strong><span class="target-meta">{{ $row['basis'] }}</span>@else<span class="target-tag neutral">Not configured</span>@endif</td>
+            <td data-label="Earned Incentive">@if($row['incentive']!==null)<strong class="target-incentive">{{ $money($row['incentive']) }}</strong><span class="target-meta">{{ $row['basis'] }}</span>@if($row['eligibility'])<span class="target-meta" data-incentive-eligibility="{{ $row['eligibility']['status'] }}">Slab {{ $row['slab'] === null ? 'not set' : $money($row['slab']) }} &middot; own {{ $money($row['eligibility']['own_achieved'] ?? 0) }}</span><span class="target-tag {{ $row['eligibility']['unlocked'] ? 'green' : 'neutral' }}">{{ \App\Services\Incentives\IncentiveEligibilityService::label($row['eligibility']['status']) }}</span>@endif @else<span class="target-tag neutral">Not configured</span>@endif</td>
             <td data-label="Action"><button type="button" class="target-button" data-download-person="{{ $row['id'] }}" aria-label="Download incentive for {{ $row['name'] }}" title="Download incentive for {{ $row['name'] }}"><i class="ri-download-2-line" aria-hidden="true"></i></button></td></tr>
         @endforeach
         </tbody></table>
@@ -42,5 +42,5 @@
         <nav id="target-mobile-more" aria-label="More navigation" hidden></nav>
     @endunless
 </div>
-<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=2" defer></script>
+<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=3" defer></script>
 @endsection

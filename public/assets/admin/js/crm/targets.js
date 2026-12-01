@@ -28,6 +28,7 @@ document.addEventListener('DOMContentLoaded', () => {
         page.querySelector('#target-team-rate-percent').textContent=((Number(field('incentive_team_multiplier').value)||0)*100).toFixed(2)+'%';
         page.querySelector('#target-rate-percent').textContent=((Number(field('incentive_multiplier').value)||0)*100).toFixed(2)+'%';
         field('incentive_multiplier').required=enabled.checked;
+        const slab=field('incentive_eligibility_slab_amount');if(slab){slab.required=enabled.checked;slab.max=field('target_amount').value||'';}
         productToggle.querySelector('span').textContent=allProducts.checked?'All products':(productInputs.filter(input=>input.checked).map(input=>input.parentElement.textContent.trim()).join(', ')||'Select products');
     }
     function showCreate(employee) {
@@ -76,7 +77,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if(!response.ok)throw new Error('Target could not be loaded.');
             const {target}=await response.json();showCreate();form.action=base+'/'+encodeURIComponent(target.id);field('_method').value='PUT';page.querySelector('#target-editor-title').textContent='Edit Target';
             ['sales_executive_id','year','month','target_amount','description','status'].forEach(name=>field(name).value=target[name]??'');
-            if(enabled){enabled.checked=Boolean(target.incentive_enabled);field('incentive_multiplier').value=target.incentive_multiplier??'0.002';field('incentive_team_multiplier').value=target.incentive_team_multiplier??'0.002';field('incentive_basis').value=target.incentive_basis||'individual';allProducts.checked=!(target.incentive_product_ids||[]).length;productInputs.forEach(input=>input.checked=allProducts.checked||(target.incentive_product_ids||[]).includes(input.value));}
+            if(enabled){enabled.checked=Boolean(target.incentive_enabled);field('incentive_multiplier').value=target.incentive_multiplier??'0.002';field('incentive_team_multiplier').value=target.incentive_team_multiplier??'0.002';field('incentive_basis').value=target.incentive_basis||'individual';if(field('incentive_eligibility_slab_amount'))field('incentive_eligibility_slab_amount').value=target.incentive_eligibility_slab_amount??'';allProducts.checked=!(target.incentive_product_ids||[]).length;productInputs.forEach(input=>input.checked=allProducts.checked||(target.incentive_product_ids||[]).includes(input.value));}
             syncSettings();
         }catch(error){const notice=document.createElement('p');notice.className='alert alert-danger';notice.setAttribute('role','alert');notice.textContent=error.message;page.querySelector('.target-heading').after(notice);}
         finally{button.disabled=false;}

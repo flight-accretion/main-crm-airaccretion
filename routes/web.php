@@ -203,6 +203,27 @@ Route::middleware([
         ->middleware('role:OWNER')
         ->name('admin.owner.dashboard');
 
+        Route::get(
+            '/owner/sales-by-product',
+            [
+                \App\Http\Controllers\OwnerDashboardController::class,
+                'productDetails'
+            ]
+        )
+    ->middleware('role:OWNER')
+    ->name('admin.owner.sales-by-product');
+
+
+    Route::get(
+    '/owner/sales-by-product/data',
+    [
+        \App\Http\Controllers\OwnerDashboardController::class,
+        'productData'
+    ]
+)
+    ->middleware('role:OWNER')
+    ->name('admin.owner.sales-by-product.data');
+
     Route::get('/admin/hr', [HrDashboardController::class, 'index'])
         ->middleware('role:HR,SUPER_ADMIN,OWNER')
         ->name('admin.hr.dashboard');
@@ -1166,6 +1187,13 @@ Route::get('/import/sample', [ClientController::class, 'downloadSampleExcel'])
         Route::put('/{lead}', [ClientController::class, 'updateLead'])
             ->whereUuid('lead')
             ->name('admin.leads.update');
+        Route::delete(
+            '/{lead}/travel-segments/{segment}',
+            [ClientController::class, 'destroyTravelSegment']
+        )
+            ->whereUuid('lead')
+            ->whereUuid('segment')
+            ->name('admin.leads.travel-segments.destroy');
 
         Route::delete('/{lead}', [ClientController::class, 'destroyLead'])
             ->whereUuid('lead')
@@ -1235,7 +1263,7 @@ Route::post(
     Route::get('admin/dnp-leads/export', [ClientController::class, 'exportDnpLeads'])->middleware('role:ADMIN_ROLES,SALES_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.leads.dnp.export');
 
     Route::post('admin/payments/{payment}/reverse', [\App\Http\Controllers\CustomerPaymentReversalController::class, 'store'])
-        ->whereUuid('payment')->middleware('role:SUPER_ADMIN,OWNER')->name('admin.customer-payments.reverse');
+        ->whereUuid('payment')->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.customer-payments.reverse');
 
     // Separate follow-ups group
     Route::prefix('admin/followups')->group(function () {

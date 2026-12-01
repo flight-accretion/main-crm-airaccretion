@@ -21,6 +21,7 @@ use App\Models\Vendor;
 use App\Models\VendorPayment;
 use App\Models\VendorRefund;
 use App\Models\Voucher;
+use App\Services\SalesAmountCalculator;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Bootstrap\LoadConfiguration;
@@ -458,6 +459,103 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
             $this->assertCount(1, $report['summary']);
             $this->assertCount(1, $report['detail']);
             $this->assertSame('No configured incentive', collect($report['detail']->first())->last());
+        }
+    }
+
+    public function test_master_service_fees_only_read_extra_service_mappings_when_needed(): void
+    {
+        Schema::table('services', fn (Blueprint $table) => $table->decimal('fees_percent', 5, 2)->default(0));
+        Schema::create('service_extra_service', function (Blueprint $table) {
+            $table->uuid('service_id');
+            $table->uuid('extra_service_id');
+        });
+        $first = (string) Str::uuid();
+        $second = (string) Str::uuid();
+        $extra = (string) Str::uuid();
+        DB::table('services')->insert([
+            ['id' => $first, 'service' => 'First service', 'service_amount' => 600, 'fees_percent' => 10],
+            ['id' => $second, 'service' => 'Second service', 'service_amount' => 400, 'fees_percent' => 20],
+        ]);
+        DB::table('extra_services')->insert([
+            'id' => $extra, 'extra_service' => 'Extra service', 'extra_service_amount' => 200,
+        ]);
+        DB::table('service_extra_service')->insert(['service_id' => $second, 'extra_service_id' => $extra]);
+
+        $followup = (new LeadFollowup())->forceFill(['service_ids' => json_encode([$first, $second])]);
+        DB::enableQueryLog();
+        try {
+            $this->assertSame(860.0, SalesAmountCalculator::netAmountForFollowup($followup, 1000));
+            $this->assertFalse(collect(DB::getQueryLog())->pluck('query')
+                ->contains(fn ($sql) => str_contains($sql, 'service_extra_service')));
+
+            $followup->forceFill(['extra_service_ids' => json_encode([$extra])]);
+            $this->assertSame(1020.0, SalesAmountCalculator::netAmountForFollowup($followup, 1200));
+            $this->assertTrue(collect(DB::getQueryLog())->pluck('query')
+                ->contains(fn ($sql) => str_contains($sql, 'service_extra_service')));
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+    }
+
+    public function test_profit_loss_service_range_requires_one_segment_in_screen_and_export(): void
+    {
+        $this->actingAs($this->createAdminUser());
+        $scenario = $this->createPaidCancelledScenario();
+        DB::table('leads')->where('id', $scenario['lead']->id)->update(['created_at' => '2026-07-31 23:59:59']);
+        $ride = (array) DB::table('lead_rides')->where('id', $scenario['ride']->id)->first();
+        DB::table('lead_rides')->where('id', $ride['id'])->update([
+            'from_date' => '2026-09-01 10:00:00', 'to_date' => '2026-09-01 11:00:00',
+        ]);
+        DB::table('lead_rides')->insert(array_replace($ride, [
+            'id' => (string) Str::uuid(),
+            'from_date' => '2026-09-30 10:00:00', 'to_date' => '2026-09-30 11:00:00',
+        ]));
+
+        $monthBounds = [
+            'from_date' => '2026-09-01', 'to_date' => '2026-09-30',
+            'from_create_date' => '2026-07-01', 'to_create_date' => '2026-07-31',
+            'from_payment_date' => '2026-08-01', 'to_payment_date' => '2026-08-31',
+        ];
+        foreach ([
+            [['from_date' => '2026-09-10'], 1],
+            [['to_date' => '2026-09-20'], 1],
+            [['from_date' => '2026-09-10', 'to_date' => '2026-09-20'], 0],
+            [['from_date' => '2026-09-10', 'to_date' => '2026-09-20', 'from_payment_date' => '2026-08-01'], 0],
+            [['from_create_date' => '2026-07-31'], 1],
+            [['to_create_date' => '2026-07-31'], 1],
+            [['from_payment_date' => '2026-08-21'], 1],
+            [['to_payment_date' => '2026-08-21'], 1],
+            [$monthBounds, 1],
+            [array_replace($monthBounds, ['from_create_date' => '2026-08-01', 'to_create_date' => '2026-08-31']), 0],
+        ] as [$filters, $count]) {
+            $this->assertCount($count, iterator_to_array((new ProfitLossReportExport($filters))->generator()));
+            $report = app(ReportController::class)->profitLossReport(
+                Request::create('/admin/report/profit-loss', 'GET', $filters)
+            )->getData();
+            $this->assertCount($count, $report['profitLossData']);
+            $this->assertSame($count, $report['profitSummary']['record_count']);
+        }
+
+        foreach (['csv', 'xlsx'] as $format) {
+            $response = app(ReportController::class)->exportProfitLossReport(
+                Request::create('/admin/report/profit-loss/export', 'GET', $monthBounds + ['format' => $format])
+            );
+            $this->assertInstanceOf(\Symfony\Component\HttpFoundation\BinaryFileResponse::class, $response);
+            $path = $response->getFile()->getPathname();
+            try {
+                $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReader(ucfirst($format));
+                $workbook = $reader->load($path);
+                $rows = $workbook->getActiveSheet()->toArray();
+                $workbook->disconnectWorksheets();
+                $this->assertCount(2, $rows);
+                $this->assertSame(
+                    [70000.0, 10000.0, 60000.0],
+                    array_map(fn ($column) => (float) str_replace(',', '', $rows[1][$column]), [1, 4, 5])
+                );
+            } finally {
+                unlink($path);
+            }
         }
     }
 
