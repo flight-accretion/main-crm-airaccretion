@@ -117,7 +117,7 @@ class Kernel extends ConsoleKernel
         $schedule
             ->command('lead-ai:process-pending --limit=2')
             ->everyMinute()
-            ->withoutOverlapping()
+            ->withoutOverlapping(30)
             ->appendOutputTo(
                 storage_path(
                     'logs/lead-ai-scoring.log'
@@ -134,10 +134,10 @@ class Kernel extends ConsoleKernel
         );
         $schedule
         ->command(
-            'call-summary:process-pending --limit=25'
+            'call-summary:process-pending --limit=10'
         )
         ->everyFiveMinutes()
-        ->withoutOverlapping()
+        ->withoutOverlapping(30)
         ->appendOutputTo(
             storage_path(
                 'logs/call-summary-processing.log'
@@ -146,10 +146,10 @@ class Kernel extends ConsoleKernel
 
         $schedule
         ->command(
-            'call-summary:replay-rejected --days=7 --limit=25'
+            'call-summary:replay-rejected --days=1 --limit=10'
         )
         ->everyFiveMinutes()
-        ->withoutOverlapping()
+        ->withoutOverlapping(30)
         ->appendOutputTo(
             storage_path(
                 'logs/call-summary-replay.log'
@@ -161,19 +161,19 @@ class Kernel extends ConsoleKernel
             'whatsapp:process-ai-replies'
             . ' --limit=' . max(
                 1,
-                (int) config('whatcrm.ai_process_limit', 25)
+                (int) config('whatcrm.ai_process_limit', 10)
             )
             . ' --watch=' . max(
                 0,
-                (float) config('whatcrm.ai_scheduler_watch_seconds', 55)
+                (float) config('whatcrm.ai_scheduler_watch_seconds', 20)
             )
             . ' --sleep=' . max(
-                0.01,
-                (float) config('whatcrm.ai_scheduler_sleep_seconds', 0.5)
+                0.5,
+                (float) config('whatcrm.ai_scheduler_sleep_seconds', 1)
             )
         )
         ->everyMinute()
-        ->withoutOverlapping()
+        ->withoutOverlapping(30)
         ->runInBackground()
         ->appendOutputTo(
             storage_path(
@@ -198,7 +198,7 @@ class Kernel extends ConsoleKernel
             'skyrack:sync-leads'
         )
         ->everyMinute()
-        ->withoutOverlapping()
+        ->withoutOverlapping(30)
         ->appendOutputTo(
             storage_path(
                 'logs/skyrack-lead-sync.log'
@@ -216,9 +216,10 @@ class Kernel extends ConsoleKernel
             ->everyFiveMinutes()
             ->withoutOverlapping();
       $schedule
-        ->command('google-chat:reconcile --limit=50')
+        ->command('google-chat:reconcile --limit=10')
         ->everyMinute()
-        ->withoutOverlapping()
+        // Runs are budgeted to ~50s; a 10-minute mutex (default 24h) lets reconciliation resume after a killed run.
+        ->withoutOverlapping(10)
         ->appendOutputTo(
             storage_path(
                 'logs/google-chat-reconcile.log'

@@ -804,18 +804,29 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
             $table->string('id')->primary();
             $table->integer('status');
             $table->string('approval_status');
+            $table->uuid('lead_followup_id')->nullable();
+            $table->decimal('original_amount', 15, 2)->nullable();
+            $table->decimal('refund_amount', 15, 2)->nullable();
+            $table->text('refund_reason')->nullable();
         });
-        $this->createPaidCancelledScenario();
+        $scenario = $this->createPaidCancelledScenario();
+        $followupId = $scenario['followup']->id;
+        $anotherFollowupId = (string) Str::uuid();
+
+        DB::table('lead_followups')->insert([
+            'id' => $anotherFollowupId,
+            'lead_id' => $scenario['followup']->lead_id,
+        ]);
         $vendorRefund = (array) DB::table('vendor_refunds')->first();
         DB::table('vendor_refunds')->where('id', $vendorRefund['id'])->update(['approval_status' => 'pending']);
         $vendorRefund['id'] = (string) Str::uuid();
         $vendorRefund['approval_status'] = 'pending';
         DB::table('vendor_refunds')->insert($vendorRefund);
-        DB::table('lead_refunds')->insert([
-            ['id' => 'waiting', 'status' => 1, 'approval_status' => 'pending'],
-            ['id' => 'approved', 'status' => 1, 'approval_status' => 'approved'],
-            ['id' => 'complete', 'status' => 2, 'approval_status' => 'pending'],
-        ]);
+      DB::table('lead_refunds')->insert([
+        ['id' => 'waiting', 'lead_followup_id' => $followupId, 'status' => 1, 'approval_status' => 'pending'],
+        ['id' => 'approved', 'lead_followup_id' => $anotherFollowupId, 'status' => 1, 'approval_status' => 'approved'],
+        ['id' => 'complete', 'lead_followup_id' => $followupId, 'status' => 2, 'approval_status' => 'pending'],
+      ]);   
 
         $summary = app(\App\Services\Operations\RefundSummaryService::class)->summary();
         $this->assertSame(2, $summary['customer_pending']);

@@ -60,6 +60,54 @@ class RefundSummaryService
             ->whereIn('status', [0, 1]);
     }
 
+    public function pendingCustomerRefundCount(): int
+{
+    $refunds = $this->visibleCustomerRefunds()
+        ->whereHas('leadFollowup')
+        ->get();
+
+    $settlements = collect();
+
+    if (
+        \Illuminate\Support\Facades\Schema::hasTable(
+            'customer_refund_settlements'
+        )
+    ) {
+        $settlements = \App\Models\CustomerRefundSettlement::with(
+            'transactions'
+        )
+            ->whereIn('lead_refund_id', $refunds->pluck('id'))
+            ->get()
+            ->keyBy('lead_refund_id');
+    }
+
+    $workflow = app(
+        \App\Services\Rides\CustomerRefundWorkflowService::class
+    );
+
+    return $refunds
+        ->filter(function ($refund) use (
+            $settlements,
+            $workflow
+        ) {
+            $settlement = $settlements->get($refund->id);
+
+            if ($settlement) {
+                $snapshot = $workflow->snapshot($settlement);
+
+                return (float) $snapshot['remaining'] > 0;
+            }
+
+            return in_array(
+                (int) $refund->status,
+                [0, 1],
+                true
+            );
+        })
+        ->unique('lead_followup_id')
+        ->count();
+}
+
     /**
      * Open vendor refund payment groups.
      * One payment group is one vendor-table row.
@@ -135,7 +183,7 @@ class RefundSummaryService
 
         return [
             // Existing customer refund calculation.
-            'customer_pending' => $this->pendingCustomerRefunds()->count(),
+            'customer_pending' => $this->pendingCustomerRefundCount(),
 
             // One row per vendor payment with an open refund.
             // Matches OperationsVendorRefundController::index().

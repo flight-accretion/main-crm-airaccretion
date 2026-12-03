@@ -56,6 +56,9 @@ class LeadStatusPreservationTest extends KpiFeatureTestCase
         });
         Schema::create('lead_rides', function (Blueprint $table) {
             $table->uuid('id')->primary(); $table->uuid('lead_id'); $table->timestamps();
+            $table->timestamp('cancelled_at')->nullable();
+            $table->uuid('cancelled_by')->nullable();
+            $table->text('cancellation_reason')->nullable();
         });
         config(['session.driver' => 'array']);
     }

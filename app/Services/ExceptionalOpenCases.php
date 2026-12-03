@@ -55,27 +55,38 @@ class ExceptionalOpenCases
             ->orderByDesc('id')
             ->get();
 
-        $ids = $allPayments->pluck('id');
+       $followupIdsQuery = (clone $history)
+    ->reorder()
+    ->select('lead_followups.id');
 
-        $auditsByFollowup = PaymentAuditTrail::query()
-            ->whereIn('lead_followup_id', $ids)
-            ->get([
-                'lead_followup_id',
-                'paid_amount',
-                'payment_status',
-            ])
-            ->groupBy('lead_followup_id');
+$auditsByFollowup = PaymentAuditTrail::query()
+    ->whereIn(
+        'lead_followup_id',
+        clone $followupIdsQuery
+    )
+    ->get([
+        'lead_followup_id',
+        'paid_amount',
+        'payment_status',
+    ])
+    ->groupBy('lead_followup_id');
 
-        $auditedFollowupIds = PaymentAuditTrail::withReversed()
-            ->whereIn('lead_followup_id', $ids)
-            ->pluck('lead_followup_id')
-            ->map(fn ($id) => (string) $id)
-            ->flip();
+$auditedFollowupIds = PaymentAuditTrail::withReversed()
+    ->whereIn(
+        'lead_followup_id',
+        clone $followupIdsQuery
+    )
+    ->pluck('lead_followup_id')
+    ->map(fn ($id) => (string) $id)
+    ->flip();
 
-        $refundsByFollowup = LeadRefund::query()
-            ->whereIn('lead_followup_id', $ids)
-            ->get()
-            ->keyBy('lead_followup_id');
+$refundsByFollowup = LeadRefund::query()
+    ->whereIn(
+        'lead_followup_id',
+        clone $followupIdsQuery
+    )
+    ->get()
+    ->keyBy('lead_followup_id');
 
         return $allPayments
             ->groupBy('lead_id')
@@ -90,16 +101,9 @@ class ExceptionalOpenCases
                 $client = $latest->enquiry->client ?? null;
                 $ride = $latest->enquiry->rideSegments->first() ?? null;
 
-                $priced = $sorted->first(function ($f) {
-                    return isset($f->total_amount)
-                        && (
-                            (float) $f->total_amount > 0
-                            || (
-                                (float) $f->total_amount === 0.0
-                                && $f->pricing_revision === true
-                            )
-                        );
-                });
+                $priced = $sorted->first(
+                fn ($f) => $f->hasAuthoritativeOverpaymentTotal()
+               );
 
                 $effective = $priced ?: $latest;
                 $total = (float) ($effective->total_amount ?? 0);

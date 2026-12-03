@@ -31,6 +31,7 @@ class LeadChatController extends Controller
 
 
     public function index(
+        Request $request,
         Lead $lead
     ) {
 
@@ -51,10 +52,13 @@ class LeadChatController extends Controller
             );
 
 
-        $this->markRead(
-            $conversation,
-            $user
-        );
+        // Paging back through history is not "opening" the chat.
+        if (!$request->filled('before')) {
+            $this->markRead(
+                $conversation,
+                $user
+            );
+        }
 
 
         $messageLimit =
@@ -69,6 +73,17 @@ class LeadChatController extends Controller
                 )
             );
 
+
+        /*
+         * Order by CRM arrival (created_at) with id as a deterministic
+         * tie-breaker, so equal-second messages never swap places between
+         * polls and late-imported Google replies land at the bottom where
+         * readers look. ?before=<message id> pages back through history.
+         */
+        $before = $this->pageCursor(
+            $request,
+            $conversation
+        );
 
         $messages =
             LeadChatMessage::query()
@@ -94,20 +109,33 @@ class LeadChatController extends Controller
                     $conversation->id
                 )
 
-                ->latest(
-                    'created_at'
-                )
+                ->when($before, function ($query) use ($before) {
+                    $query->where(function ($query) use ($before) {
+                        $query->where('created_at', '<', $before->created_at)
+                            ->orWhere(function ($query) use ($before) {
+                                $query->where('created_at', $before->created_at)
+                                    ->where('id', '<', $before->id);
+                            });
+                    });
+                })
+
+                ->orderByDesc('created_at')
+
+                ->orderByDesc('id')
 
                 ->limit(
-                    $messageLimit
+                    $messageLimit + 1
                 )
 
-                ->get()
+                ->get();
 
-                ->sortBy(
-                    'created_at'
-                )
+        $hasMore =
+            $messages->count() > $messageLimit;
 
+        $messages =
+            $messages
+                ->take($messageLimit)
+                ->reverse()
                 ->values();
 
 
@@ -118,6 +146,12 @@ class LeadChatController extends Controller
 
             'conversation_id' =>
                 $conversation->id,
+
+            'has_more' =>
+                $hasMore,
+
+            'before' =>
+                $before?->id,
 
             'google_connection' => [
                 'google_connection_status' => $conversation->google_connection_status ?? 'unmapped',
@@ -1482,6 +1516,30 @@ public function store(
     }
 
 
+    /**
+     * Resolve the ?before= history cursor to a message of this conversation.
+     */
+    private function pageCursor(
+        Request $request,
+        LeadChatConversation $conversation
+    ): ?LeadChatMessage {
+        $before = $request->query('before');
+
+        if (!is_string($before) || $before === '') {
+            return null;
+        }
+
+        if (!Str::isUuid($before)) {
+            abort(422, 'Invalid message cursor.');
+        }
+
+        return LeadChatMessage::query()
+            ->where('conversation_id', $conversation->id)
+            ->whereKey($before)
+            ->firstOr(fn () => abort(404));
+    }
+
+
     private function markRead(
         LeadChatConversation $conversation,
         User $user
@@ -1684,6 +1742,18 @@ public function store(
 
         'id' =>
             $message->id,
+
+        /*
+         * Lexically sortable arrival key (UTC created_at + id). The chat
+         * client merges polled and older pages with it, matching the
+         * server's (created_at, id) order.
+         */
+        'sort_key' =>
+            $message->created_at
+                ?->copy()
+                ->utc()
+                ->format('Y-m-d\TH:i:s.u')
+            .'|'.$message->id,
 
 
         'type' =>

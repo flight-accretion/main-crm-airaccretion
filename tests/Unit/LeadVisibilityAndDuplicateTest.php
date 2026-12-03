@@ -623,6 +623,12 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
                 ]
             );
 
+            $response->assertSessionHasNoErrors();
+
+            $response->assertRedirect(
+                url('/admin/leads/' . $lead->id . '/follow-up/create')
+            );
+
         $response->assertRedirect(
             url('/admin/leads/' . $lead->id . '/follow-up/create')
         );
@@ -827,6 +833,9 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             $table->string('from_place')->nullable();
             $table->string('to_place')->nullable();
             $table->timestamps();
+            $table->timestamp('cancelled_at')->nullable();
+            $table->uuid('cancelled_by')->nullable();
+            $table->text('cancellation_reason')->nullable();
         });
 
         // The lead index reads the optional AI-score configuration for its

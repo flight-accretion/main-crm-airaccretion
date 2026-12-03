@@ -360,7 +360,7 @@ class CallSummaryApiTest extends TestCase
             ->first(
                 fn ($event) => str_contains(
                     $event->command,
-                    'call-summary:replay-rejected --days=7 --limit=25'
+                    'call-summary:replay-rejected --days=1 --limit=10'
                 )
             );
 

@@ -45,9 +45,10 @@ class SidebarPendingCounts
             $status->whereNull('status')->orWhere('status', '!=', VendorRefund::STATUS_COMPLETED));
 
         return match ($queue) {
-            // Refund Notes exposes notified, non-completed followup rows.
-            'customer_refund' => LeadFollowup::whereHas('refunds', fn ($query) =>
-                $query->where('status', '>=', 1)->where('status', '!=', 2))->count(),
+            // Match the customer refund pending listing.
+            'customer_refund' => app(
+                \App\Services\Operations\RefundSummaryService::class
+            )->pendingCustomerRefundCount(),
             // Operations groups vendor refunds by vendor payment; Accounts lists individual refunds.
             'vendor_refund' => LeadVendorPayment::whereHas('vendorRefunds', $pendingVendor)->count(),
             'account_vendor_refund' => VendorRefund::where($pendingVendor)->count(),

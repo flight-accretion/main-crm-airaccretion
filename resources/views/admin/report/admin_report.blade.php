@@ -364,7 +364,7 @@
                 $total = (float) $payment->total_amount;
                 @endphp
                 @if(empty($hidePaymentColumns))
-                <td>{{ isset($received) ? number_format($received,2) : 0}}</td>
+               <td>{{ number_format($payment->customer_pending_amount, 2) }}</td>
                 <td>{{ isset($total) ? number_format($total,2) : 0}}</td>
                 @endif
                  <td class="text-center whitespace-nowrap" style="min-width: 150px;">

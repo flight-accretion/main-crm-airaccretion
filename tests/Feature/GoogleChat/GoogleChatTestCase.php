@@ -9,22 +9,44 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Database\Schema\Blueprint;
 use Tests\TestCase;
 
+/**
+ * Default: in-memory SQLite.
+ * Set GOOGLE_CHAT_PG_QA_ROOT to the isolated QA directory to run the same
+ * tests on PostgreSQL in a disposable per-test schema (tests/Support/google_chat_pg_qa.php).
+ */
 abstract class GoogleChatTestCase extends TestCase
 {
+    protected ?string $pgSchema = null;
+
+    protected static function usesPostgres(): bool
+    {
+        return (bool) getenv('GOOGLE_CHAT_PG_QA_ROOT');
+    }
+
     public function createApplication()
     {
         $app = require __DIR__.'/../../../bootstrap/app.php';
-        $app->afterBootstrapping(LoadConfiguration::class, function ($app) {
-            $app['config']->set('database.default', 'chat_test');
-            $app['config']->set('database.connections.chat_test', [
-                'driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '',
-                'foreign_key_constraints' => true,
-            ]);
-            $app['config']->set('services.google_chat.enabled', false);
-            $app['config']->set('cache.default', 'array');
-            $app['config']->set('queue.default', 'sync');
-            $app['config']->set('session.driver', 'array');
-        });
+        if (static::usesPostgres()) {
+            $qa = require __DIR__.'/../../Support/google_chat_pg_qa.php';
+            $pg = $qa['credentials']();
+            $this->pgSchema = 'gchat_qa_'.bin2hex(random_bytes(6));
+            $schema = $this->pgSchema;
+            $app->afterBootstrapping(LoadConfiguration::class, function ($app) use ($qa, $pg, $schema) {
+                $qa['configure']($app, $pg, $schema);
+            });
+        } else {
+            $app->afterBootstrapping(LoadConfiguration::class, function ($app) {
+                $app['config']->set('database.default', 'chat_test');
+                $app['config']->set('database.connections.chat_test', [
+                    'driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '',
+                    'foreign_key_constraints' => true,
+                ]);
+                $app['config']->set('services.google_chat.enabled', false);
+                $app['config']->set('cache.default', 'array');
+                $app['config']->set('queue.default', 'sync');
+                $app['config']->set('session.driver', 'array');
+            });
+        }
         $app->make(Kernel::class)->bootstrap();
         return $app;
     }
@@ -32,7 +54,17 @@ abstract class GoogleChatTestCase extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->assertSame(':memory:', DB::connection()->getDatabaseName());
+        if ($this->pgSchema) {
+            $identity = DB::selectOne('SELECT current_database() AS db, current_user AS role');
+            $this->assertSame('accretion_wave1_qa', $identity->db);
+            $this->assertSame('accretion_wave1_qa_role', $identity->role);
+            // Surface any hidden lock wait as a named error instead of a silent stall.
+            DB::statement("SET lock_timeout = '30s'");
+            DB::statement('CREATE SCHEMA "'.$this->pgSchema.'"');
+            DB::statement('SET search_path TO "'.$this->pgSchema.'"');
+        } else {
+            $this->assertSame(':memory:', DB::connection()->getDatabaseName());
+        }
         Schema::create('users', function (Blueprint $t) {
             $t->uuid('id')->primary(); $t->string('name'); $t->string('email')->nullable();
             $t->uuid('user_type_id')->nullable(); $t->integer('status')->default(1); $t->timestamps();
@@ -58,6 +90,16 @@ abstract class GoogleChatTestCase extends TestCase
         require_once database_path('migrations/2026_09_28_162820_add_google_sync_to_lead_chat.php');
         (new \CreateLeadChatTables)->up();
         (new \AddGoogleSyncToLeadChat)->up();
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->pgSchema && $this->app) {
+            DB::disconnect();
+            DB::statement("SET lock_timeout = '30s'");
+            DB::statement('DROP SCHEMA IF EXISTS "'.$this->pgSchema.'" CASCADE');
+        }
+        parent::tearDown();
     }
 
     protected function harden(): void

@@ -6,6 +6,7 @@ use App\Models\CallSummaryIntegration;
 use App\Services\CallSummaryIntegrationService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 class ReplayRejectedCallSummaries extends Command
 {
@@ -25,6 +26,7 @@ class ReplayRejectedCallSummaries extends Command
     public function handle(
         CallSummaryIntegrationService $service
     ): int {
+        $startedAt = microtime(true);
         $paths = $this->logPaths();
 
         if (empty($paths)) {
@@ -168,6 +170,16 @@ class ReplayRejectedCallSummaries extends Command
             . '; failed: '
             . $stats['failed']
         );
+
+        Log::info('Call summary replay performance.', [
+    'duration_seconds' => round(microtime(true) - $startedAt, 2),
+    'scanned_lines' => $stats['scanned'],
+    'candidates' => $stats['candidates'],
+    'replayed' => $stats['replayed'],
+    'already_exists' => $stats['already_exists'],
+    'skipped' => $stats['skipped'],
+    'failed' => $stats['failed'],
+]);
 
         return $stats['failed'] > 0
             ? Command::FAILURE

@@ -561,6 +561,16 @@
 
     let messages = [];
 
+    /*
+     * Older history paging. Polling only fetches the newest page; pages
+     * loaded with "Load older messages" are merged by id and kept.
+     */
+    let hasOlder = false;
+
+    let olderLoaded = false;
+
+    let loadingOlder = false;
+
     let replyTo =
         null;
 
@@ -759,6 +769,7 @@
 
         return {
             syncStatus: raw.google_sync_status || '',
+            sortKey: raw.sort_key || '',
 
             id:
                 raw.id,
@@ -1778,6 +1789,29 @@
 
 
         /*
+         * History stays reachable: older pages load only on demand.
+         */
+
+        if (
+            hasOlder
+            &&
+            !search
+            &&
+            !showPinnedOnly
+        ) {
+
+            messagesEl.insertAdjacentHTML(
+                'afterbegin',
+                `<div class="text-center py-2">
+                    <button type="button" class="ti-btn ti-btn-light ti-btn-sm" data-lead-chat-load-older>
+                        ${loadingOlder ? 'Loading…' : 'Load older messages'}
+                    </button>
+                </div>`
+            );
+        }
+
+
+        /*
          * Notification deep-link wins over normal scroll.
          */
 
@@ -1923,6 +1957,225 @@
     |--------------------------------------------------------------------------
     */
 
+    /*
+     * Merge a server page into the known messages by id and keep the
+     * server's (created_at, id) order via sortKey.
+     *
+     * A poll returns the newest window. Messages inside that window that
+     * the server no longer returns are dropped. Messages older than the
+     * window, which were loaded earlier or slid out of it, are kept.
+     */
+    function mergeMessages(
+        incoming,
+        isNewestWindow
+    ) {
+
+        const byId =
+            new Map(
+                messages.map(
+                    message => [message.id, message]
+                )
+            );
+
+        if (
+            isNewestWindow
+        ) {
+
+            const incomingIds =
+                new Set(
+                    incoming.map(
+                        message => message.id
+                    )
+                );
+
+            const windowStart =
+                incoming.length
+                    ? incoming[0].sortKey
+                    : '';
+
+            byId.forEach(
+                (message, id) => {
+
+                    if (
+                        !incomingIds.has(id)
+                        &&
+                        (
+                            !windowStart
+                            ||
+                            !message.sortKey
+                            ||
+                            message.sortKey >= windowStart
+                        )
+                    ) {
+                        byId.delete(id);
+                    }
+                }
+            );
+        }
+
+        incoming.forEach(
+            message => byId.set(message.id, message)
+        );
+
+        return Array.from(
+            byId.values()
+        ).sort(
+            (a, b) =>
+                a.sortKey < b.sortKey
+                    ? -1
+                    : (a.sortKey > b.sortKey ? 1 : 0)
+        );
+    }
+
+
+    async function loadOlder()
+    {
+        if (
+            loadingOlder
+            ||
+            !hasOlder
+            ||
+            !messages.length
+        ) {
+            return false;
+        }
+
+        loadingOlder =
+            true;
+
+        const oldHeight =
+            messagesEl.scrollHeight;
+
+        const oldTop =
+            messagesEl.scrollTop;
+
+        try {
+
+            const url =
+                new URL(
+                    loadUrl,
+                    window.location.origin
+                );
+
+            url.searchParams.set(
+                'before',
+                messages[0].id
+            );
+
+            const response =
+                await fetch(
+                    url.toString(),
+                    {
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                        credentials: 'same-origin',
+                    }
+                );
+
+            if (
+                !response.ok
+            ) {
+                throw new Error(
+                    'Unable to load older messages.'
+                );
+            }
+
+            const data =
+                await response.json();
+
+            messages =
+                mergeMessages(
+                    (data.messages || []).map(normaliseMessage),
+                    false
+                );
+
+            olderLoaded =
+                true;
+
+            hasOlder =
+                Boolean(
+                    data.has_more
+                );
+
+            showError('');
+
+            return true;
+
+        } catch (error) {
+
+            showError(
+                error.message
+                ||
+                'Unable to load older messages.'
+            );
+
+            return false;
+
+        } finally {
+
+            loadingOlder =
+                false;
+
+            lastSignature =
+                '';
+
+            renderMessages();
+
+            if (
+                !targetHighlighted
+            ) {
+                // Keep the reader on the message they were looking at.
+                messagesEl.scrollTop =
+                    oldTop + (messagesEl.scrollHeight - oldHeight);
+            }
+        }
+    }
+
+
+    /*
+     * A notification deep link may point to a message outside the newest
+     * page: page back a bounded number of times to find it.
+     */
+    async function revealDeepLinkTarget()
+    {
+        const messageId =
+            root.dataset.highlightMessage;
+
+        for (
+            let page = 0;
+            page < 5
+            && messageId
+            && hasOlder
+            && !messages.some(message => message.id === messageId);
+            page++
+        ) {
+            if (
+                !(await loadOlder())
+            ) {
+                break;
+            }
+        }
+    }
+
+
+    messagesEl.addEventListener(
+        'click',
+        event => {
+
+            if (
+                event.target.closest('[data-lead-chat-load-older]')
+            ) {
+
+                event.preventDefault();
+
+                loadOlder();
+            }
+        }
+    );
+
+
     async function loadMessages()
     {
         if (
@@ -1984,9 +2237,27 @@
             document.dispatchEvent(new CustomEvent('lead-chat-google-state', {detail: data.google_connection}));
 
 
+            const merged =
+                mergeMessages(
+                    nextMessages,
+                    true
+                );
+
+
+            if (
+                !olderLoaded
+            ) {
+
+                hasOlder =
+                    Boolean(
+                        data.has_more
+                    );
+            }
+
+
             const signature =
                 JSON.stringify(
-                    nextMessages.map(
+                    [hasOlder].concat(merged.map(
                         message => [
 
                             message.id,
@@ -2014,12 +2285,12 @@
                                     ]
                                 ),
                         ]
-                    )
+                    ))
                 );
 
 
             messages =
-                nextMessages;
+                merged;
 
 
             taskCount.textContent =
@@ -2977,7 +3248,9 @@
         lastSignature = '';
         loadMessages();
     });
-    loadMessages();
+    loadMessages().then(
+        revealDeepLinkTarget
+    );
 
 
     window.setInterval(

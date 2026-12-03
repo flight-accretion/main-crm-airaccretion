@@ -35,9 +35,23 @@ class RefundSummaryTest extends KpiFeatureTestCase
 
     public function test_counts_follow_existing_statuses_and_average_uses_actual_completion_dates(): void
     {
-        foreach ([0, 1, 1, 2] as $status) {
-            DB::table('lead_refunds')->insert(['id' => (string) Str::uuid(), 'lead_followup_id' => (string) Str::uuid(), 'status' => $status]);
-        }
+       $user = $this->createUserWithRole('Refund Fixture Owner', UserType::SUPER_ADMIN);
+        $leadId = $this->createLeadFor($user);
+
+       foreach ([0, 1, 1, 2] as $status) {
+        $followupId = (string) Str::uuid();
+
+        DB::table('lead_followups')->insert([
+            'id' => $followupId,
+            'lead_id' => $leadId,
+        ]);
+
+        DB::table('lead_refunds')->insert([
+            'id' => (string) Str::uuid(),
+            'lead_followup_id' => $followupId,
+            'status' => $status,
+        ]);
+    }
         
             foreach ([null, 1, 2, 2] as $index => $status) {
                 $paymentId = (string) Str::uuid();

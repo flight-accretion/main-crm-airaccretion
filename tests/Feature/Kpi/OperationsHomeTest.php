@@ -33,6 +33,9 @@ class OperationsHomeTest extends KpiFeatureTestCase
             $t->dateTime('from_date')->nullable();
             $t->string('from_place')->nullable();
             $t->string('to_place')->nullable();
+            $t->timestamp('cancelled_at')->nullable();
+            $t->uuid('cancelled_by')->nullable();
+            $t->text('cancellation_reason')->nullable();
             $t->boolean('is_tba')->default(false); });
         Schema::create('vouchers', function ($t) {
             $t->uuid('id')->primary();

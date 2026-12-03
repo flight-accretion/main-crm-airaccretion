@@ -887,9 +887,14 @@
                             </li>
                             <li class="slide {{ Route::is('admin.account.exceptional*') ? 'active' : '' }}"><a href="{{ route('admin.account.exceptional') }}" class="side-menu__item"><i class="bx bx-error-alt side-menu__icon"></i><span class="side-menu__label">Exceptional Dashboard</span>
                         
-                    @include('admin.layouts.partials.pending-count', [
-                        'queue' => 'exceptional'
-                    ])
+                            <span
+                                class="badge bg-danger/10 text-danger ms-auto crm-nav-count"
+                                data-exceptional-badge
+                                data-count-url="{{ route('admin.account.exceptional.pending-count', [], false) }}"
+                                hidden
+                                data-pending-queue="exceptional"
+                                style="display: none"
+                            ></span>
                         </a></li>
                             <li class="slide {{ Route::is('admin.account.invoices*') ? 'active' : '' }}"><a href="{{ route('admin.account.invoices') }}" class="side-menu__item"><i class="bx bx-receipt side-menu__icon"></i><span class="side-menu__label">Invoices</span>
                                 @include('admin.layouts.partials.pending-count', ['queue' => 'invoice'])
@@ -1931,9 +1936,14 @@
                                 <a href="{{ route('admin.account.exceptional') }}" class="side-menu__item">
                                     <i class="bx bx-error-alt side-menu__icon"></i>
                                     <span class="side-menu__label">Exceptional Dashboard</span>
-                                    @include('admin.layouts.partials.pending-count', [
-                                    'queue' => 'exceptional'
-                                ])
+                                    <span
+                                    class="badge bg-danger/10 text-danger ms-auto crm-nav-count"
+                                    data-exceptional-badge
+                                    data-count-url="{{ route('admin.account.exceptional.pending-count', [], false) }}"
+                                    hidden
+                                    data-pending-queue="exceptional"
+                                    style="display: none"
+                                ></span>
                                 </a>
                                 
                             </li>
@@ -2263,6 +2273,77 @@
             }
         });
     </script>
+
+    <script>
+    (() => {
+        const selector = '[data-exceptional-badge]';
+        let count = null;
+        let loading = false;
+        let retried = false;
+
+        function renderCount() {
+            document.querySelectorAll(selector).forEach((badge) => {
+                const visible = Number.isInteger(count) && count > 0;
+                badge.hidden = !visible;
+
+                if (!visible) {
+                    badge.style.display = 'none';
+                    return;
+                }
+
+                badge.textContent = String(count);
+                badge.title = `${count} pending`;
+                badge.setAttribute('aria-label', `${count} pending`);
+                badge.style.removeProperty('display');
+            });
+        }
+
+        async function loadCount() {
+            const badge = document.querySelector(selector);
+            if (!badge || loading) return;
+
+            if (count !== null) {
+                renderCount();
+                return;
+            }
+
+            loading = true;
+
+            try {
+                const response = await fetch(badge.dataset.countUrl, {
+                    headers: { Accept: 'application/json' },
+                    credentials: 'same-origin',
+                });
+
+                if (!response.ok) return;
+
+                const result = await response.json();
+                if (Number.isInteger(result.count)) {
+                    count = result.count;
+                    renderCount();
+                } else if (result.count === null && !retried) {
+                    retried = true;
+                    window.setTimeout(loadCount, 8000);
+                }
+            } catch {
+                // The sidebar link works even if the badge request fails.
+            } finally {
+                loading = false;
+            }
+        }
+
+        function start() {
+            document.addEventListener('crm:navigation-changed', loadCount);
+            loadCount();
+        }
+
+        if (document.readyState === 'complete') {
+            start();
+        } else {
+            window.addEventListener('load', start, { once: true });
+        }
+    })();
+</script>
 
     <!-- Main JS -->
     <script src="/assets/admin/js/main.js"></script>

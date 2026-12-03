@@ -499,6 +499,10 @@ class OperationsVendorRefundFlowTest extends TestCase
             $table->string('service')->nullable();
             $table->timestamps();
         });
+        
+        Schema::create('lead_followups', function (Blueprint $table) {
+        $table->uuid('id')->primary();
+       });
 
         // The shared refund summary header counts customer refunds too.
         Schema::create('lead_refunds', function (Blueprint $table) {
@@ -506,6 +510,9 @@ class OperationsVendorRefundFlowTest extends TestCase
             $table->uuid('lead_followup_id')->nullable();
             $table->integer('status')->nullable();
             $table->timestamps();
+            $table->decimal('original_amount', 15, 2)->nullable();
+            $table->decimal('refund_amount', 15, 2)->nullable();
+            $table->text('refund_reason')->nullable();
         });
 
         // Refund table products come from the lead, not vendor service lines.

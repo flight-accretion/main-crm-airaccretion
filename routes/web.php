@@ -1347,6 +1347,9 @@ Route::post(
         Route::get('/dashboard', [AccountsHomeController::class, 'index'])
             ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OWNER')
             ->name('admin.account.dashboard');
+            Route::get('/exceptional/pending-count', [ExceptionalController::class, 'pendingBadgeCount'])
+    ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')
+    ->name('admin.account.exceptional.pending-count');
         // Exceptional Dashboard
         Route::get('/exceptional', [ExceptionalController::class, 'index'])->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.account.exceptional');
         Route::post('/exceptional/{followupId}/update-total', [ExceptionalController::class, 'updateTotal'])->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.account.exceptional.update-total');

@@ -400,6 +400,10 @@ private function assertProfitLossRepresentativeAllowed(
                     'total_amount' => $totalAmount,
                     'received_amount' => $totalReceived, // Only approved payments
                     'balance' => $totalAmount - $totalReceived,
+                    'customer_pending_amount' => max(
+                        0,
+                        round($totalAmount - $totalReceived, 2)
+                    ),
                     'status' => $latest->status ?? 'pending',
                     'created_at' => $latest->created_at,
                     'payment_status' => $paymentStatus,

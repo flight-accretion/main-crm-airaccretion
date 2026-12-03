@@ -9,6 +9,8 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
+use App\Services\SidebarPendingCounts;
+use Illuminate\Support\Facades\Cache;
 
 class ExceptionalController extends Controller
 {
@@ -16,160 +18,89 @@ class ExceptionalController extends Controller
      * Show dashboard entries where received_amount (sum of followups) > total_amount
      */
     public function index(Request $request)
-    {
-        if (!auth()->check()) {
-            return redirect()->route('login');
-        }
-
-        try {
-            $fromDate = $request->input('from_date');
-            $toDate = $request->input('to_date');
-
-
-
-$fromDate = $request->input('from_date');
-$toDate = $request->input('to_date');
-
-$query = LeadFollowup::query();
-
-if ($fromDate && $toDate) {
-    $query->whereBetween('created_at', [
-        Carbon::parse($fromDate)->startOfDay(),
-        Carbon::parse($toDate)->endOfDay(),
-    ]);
-} elseif ($fromDate) {
-    $query->where(
-        'created_at',
-        '>=',
-        Carbon::parse($fromDate)->startOfDay()
-    );
-} elseif ($toDate) {
-    $query->where(
-        'created_at',
-        '<=',
-        Carbon::parse($toDate)->endOfDay()
-    );
-}
-
-$addedToSalesCount = $query
-    ->where('added_to_sales', true)
-    ->distinct()
-    ->count('lead_id');
-
-$payments = app(
-    \App\Services\ExceptionalOpenCases::class
-)->rows($fromDate, $toDate);
-    
-            // Important: evaluate exceptional entries at lead level, not only payment-status followups.
-            // A later voucher/service update can reduce total_amount while received payment remains higher.
-            $query = LeadFollowup::with(['enquiry.client', 'enquiry.rideSegments']);
-
-            if ($fromDate && $toDate) {
-                $query->whereBetween('created_at', [Carbon::parse($fromDate)->startOfDay(), Carbon::parse($toDate)->endOfDay()]);
-            } elseif ($fromDate) {
-                $query->where('created_at', '>=', Carbon::parse($fromDate)->startOfDay());
-            } elseif ($toDate) {
-                $query->where('created_at', '<=', Carbon::parse($toDate)->endOfDay());
-            }
-
-            $addedToSalesCount = (clone $query)->where('added_to_sales', true)
-                ->distinct()->count('lead_id');
-
-            // Dates select active bookings, not fragments of their financial history.
-            // Retain prior pricing/payment rows and exclude revisions after the selected end date.
-            $history = LeadFollowup::with(['enquiry.client', 'enquiry.rideSegments'])
-                ->whereIn('lead_id', (clone $query)->select('lead_id'));
-            if ($toDate) {
-                $history->where('created_at', '<=', Carbon::parse($toDate)->endOfDay());
-            }
-            $allPayments = $history->orderByDesc('created_at')->orderByDesc('id')->get();
-
-            $auditsByFollowup = PaymentAuditTrail::whereIn('lead_followup_id', $allPayments->pluck('id'))
-                ->get(['lead_followup_id', 'paid_amount', 'payment_status'])
-                ->groupBy('lead_followup_id');
-            // Includes reversed audits: used only to decide audited vs legacy data.
-            $auditedFollowupIds = PaymentAuditTrail::withReversed()
-                ->whereIn('lead_followup_id', $allPayments->pluck('id'))
-                ->pluck('lead_followup_id')
-                ->map(fn ($id) => (string) $id)
-                ->flip();
-            $refundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allPayments->pluck('id'))
-                ->get()->keyBy('lead_followup_id');
-
-            $payments = $allPayments
-                ->groupBy('lead_id')
-                ->map(function ($group) use ($auditsByFollowup, $refundsByFollowup, $auditedFollowupIds) {
-                    $sortedGroup = $group->sortByDesc('created_at')->values();
-                    $latest = $sortedGroup->first();
-                    $client = $latest->enquiry->client ?? null;
-                    $ride = $latest->enquiry->rideSegments->first() ?? null;
-                    // An explicit zero price is authoritative. Legacy zero rows can be notes.
-                    $latestWithAmount = $sortedGroup->first(fn ($f) => $f->hasAuthoritativeOverpaymentTotal());
-                    $effectiveTotalFollowup = $latestWithAmount ?: $latest;
-                    $totalAmount = (float) ($effectiveTotalFollowup->total_amount ?? 0);
-
-                    $totalReceivedFromFollowups = (float) $group->sum(function ($g) {
-                        return (float) ($g->received_amount ?? 0);
-                    });
-
-                    // Get approved received amount too (for reference)
-                    $audits = $group->flatMap(fn ($followup) => $auditsByFollowup->get($followup->id, collect()));
-                    $approvedPayments = $audits->where('payment_status', PaymentAuditTrail::STATUS_APPROVED);
-                    $totalReceivedApproved = $approvedPayments->sum('paid_amount');
-
-                    // Prefer approved audit total; fallback to received_amount sum for older data.
-                    $hasAnyAudit = $audits->isNotEmpty()
-                        || $group->contains(fn ($followup) => isset($auditedFollowupIds[(string) $followup->id]));
-                    $effectiveReceived = $hasAnyAudit ? (float) $totalReceivedApproved : $totalReceivedFromFollowups;
-
-                    // Check if a refund note already exists for the effective total followup
-                    $existingRefund = $refundsByFollowup->get($effectiveTotalFollowup->id);
-
-                    return (object) [
-                        'followup_id' => $effectiveTotalFollowup->id,
-                        'lead_id' => $latest->lead_id,
-                        'first_name' => $client->name ?? '',
-                        'phone_number' => $client->contact_number ?? '',
-                        'email' => $client->email ?? '',
-                        'from_date' => $ride->from_date ?? null,
-                        'total_amount' => $totalAmount,
-                        'explicit_zero_price' => $totalAmount === 0.0 && $effectiveTotalFollowup->pricing_revision === true,
-                        'received_amount' => $effectiveReceived,
-                        'received_amount_approved' => $totalReceivedApproved,
-                        'balance' => $totalAmount - $effectiveReceived,
-                        'service_ids' => $effectiveTotalFollowup->service_ids,
-                        'has_refund_note' => $existingRefund ? true : false,
-                        'refund_id' => $existingRefund ? $existingRefund->id : null,
-                        'added_to_sales' => (bool) $effectiveTotalFollowup->added_to_sales,
-                        'created_at' => $latest->created_at,
-                    ];
-                })
-                ->filter(function ($item) {
-                    return (float) $item->received_amount > $item->total_amount
-                        && ($item->total_amount > 0 || $item->explicit_zero_price);
-                })
-                ->values();
-
-            $services = Service::select('id', 'service')->get();
-
-            
-        return view('admin.account.exceptional.exceptional', compact(
-            'payments',
-            'services',
-            'fromDate',
-            'toDate',
-            'addedToSalesCount'
-        ));
-        } catch (\Exception $e) {
-            Log::error('Error loading exceptional dashboard: ' . $e->getMessage());
-            return view('admin.account.exceptional.exceptional', [
-                'payments' => collect(),
-                'services' => collect(),
-                'fromDate' => null,
-                'toDate' => null
-            ]);
-        }
+{
+    if (!auth()->check()) {
+        return redirect()->route('login');
     }
+
+    $validated = $request->validate([
+        'from_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+        ],
+        'to_date' => [
+            'nullable',
+            'date_format:Y-m-d',
+            ...($request->filled('from_date')
+    ? ['after_or_equal:from_date']
+    : []),
+        ],
+    ]);
+
+    $fromDate = $validated['from_date'] ?? null;
+    $toDate = $validated['to_date'] ?? null;
+
+    try {
+        $query = LeadFollowup::query();
+
+        if ($fromDate) {
+            $query->where(
+                'created_at',
+                '>=',
+                Carbon::parse($fromDate)->startOfDay()
+            );
+        }
+
+        if ($toDate) {
+            $query->where(
+                'created_at',
+                '<=',
+                Carbon::parse($toDate)->endOfDay()
+            );
+        }
+
+        $addedToSalesCount = $query
+            ->where('added_to_sales', true)
+            ->distinct()
+            ->count('lead_id');
+
+        $payments = app(
+            \App\Services\ExceptionalOpenCases::class
+        )->rows($fromDate, $toDate);
+
+        $services = Service::select(
+            'id',
+            'service'
+        )->get();
+
+        return view(
+            'admin.account.exceptional.exceptional',
+            compact(
+                'payments',
+                'services',
+                'fromDate',
+                'toDate',
+                'addedToSalesCount'
+            )
+        );
+
+    } catch (\Throwable $e) {
+
+        Log::error(
+            'Error loading exceptional dashboard',
+            [
+                'from_date' => $fromDate,
+                'to_date' => $toDate,
+                'exception' => $e,
+            ]
+        );
+
+        abort(
+            503,
+            'Unable to load Exceptional Dashboard. Please try again.'
+        );
+    }
+}
 
     /**
      * Show edit total amount page for a followup (edits latest followup total for that lead)
@@ -435,4 +366,25 @@ $payments = app(
             ], 500);
         }
     }
+
+    public function pendingBadgeCount(Request $request, SidebarPendingCounts $counts)
+{
+    $cacheKey = 'crm:sidebar:exceptional:pending:v1';
+    $count = Cache::get($cacheKey);
+
+    if (
+        $count === null
+        && Cache::add($cacheKey . ':refreshing', true, 90)
+    ) {
+        $count = $counts->countFor($request->user(), 'exceptional');
+
+        if ($count !== null) {
+            Cache::put($cacheKey, $count, 90);
+        }
+    }
+
+    return response()->json([
+        'count' => $count,
+    ])->header('Cache-Control', 'private, no-store');
+}
 }
