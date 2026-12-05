@@ -162,11 +162,11 @@ document.addEventListener('DOMContentLoaded', function () {
             <a
                 class="ow-card ow-kpi s3"
                 href="{{ route('admin.report.profit-loss', $period['query']) }}"
-                aria-label="Open Booking Profit in the Profit and Loss Report"
+                aria-label="Open Booking Profit/Loss in the Profit and Loss Report"
                 style="display:block;text-decoration:none;color:inherit"
             >
                 <div class="ow-kpi-top">
-                    <span class="ow-kpi-label">Booking Profit</span>
+                    <span class="ow-kpi-label">Booking Profit/Loss</span>
                     <span class="ow-kpi-ico green">
                         <i class="ri-line-chart-line" aria-hidden="true"></i>
                     </span>
@@ -187,6 +187,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     <span class="ow-kpi-foot">
                         Final chargeable booking amount less final vendor cost
                         &middot; bookings first paid in {{ $period['short_label'] }}
+                        &middot; vs {{ $period['previous_label'] }}
                     </span>
                 </div>
 
@@ -200,12 +201,12 @@ document.addEventListener('DOMContentLoaded', function () {
             <a
                 class="ow-card ow-kpi s3"
                 href="{{ route('admin.report.profit-loss', $period['query']) }}"
-                aria-label="Open Commision earned Profit and Loss Report"
+                aria-label="Open Earned Revenue Profit/Loss Report"
                 style="display:block;text-decoration:none;color:inherit"
             >
                 <div class="ow-kpi-top">
                     {{-- T-048: exact owner-requested spelling "Commision earned". --}}
-                    <span class="ow-kpi-label">Commision earned</span>
+                    <span class="ow-kpi-label">Earned Revenue Profit/Loss</span>
                     <span class="ow-kpi-ico green">
                         <i class="ri-funds-line" aria-hidden="true"></i>
                     </span>
@@ -235,7 +236,7 @@ document.addEventListener('DOMContentLoaded', function () {
             </a>
 
                 <div class="ow-card ow-kpi s3">
-                    <div class="ow-kpi-top"><span class="ow-kpi-label">Collected</span><span class="ow-kpi-ico brand"><i
+                    <div class="ow-kpi-top"><span class="ow-kpi-label">Approved Customer Collections (Period)</span><span class="ow-kpi-ico brand"><i
                                 class="ri-bank-card-line" aria-hidden="true"></i></span></div>
                     <div class="ow-kpi-mid">
                         <span class="ow-kpi-value" data-tnum
@@ -246,7 +247,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     </div>
                 </div>
                 <div class="ow-card ow-kpi s3">
-                    <div class="ow-kpi-top"><span class="ow-kpi-label">Paid Out</span><span class="ow-kpi-ico red"><i
+                    <div class="ow-kpi-top"><span class="ow-kpi-label">Total Disbursements (Period)</span><span class="ow-kpi-ico red"><i
                                 class="ri-money-rupee-circle-line" aria-hidden="true"></i></span></div>
                     <div class="ow-kpi-mid">
                         <span class="ow-kpi-value" data-tnum
@@ -307,7 +308,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             <div class="ow-att-amt">&#8377;{{ $compact($attention['payments']['amount']) }} waiting</div>
                         </div>
                     </div>
-                    <h3>Payments pending approval</h3>
+                    <h3>Customer Payments Awaiting Approval</h3>
                     <div class="ow-att-sub">
                         @if($attention['payments']['oldest_days'] !== null)<span class="ow-tag hot">oldest
                         {{ $attention['payments']['oldest_days'] }} days</span>@else<span class="ow-tag">none
@@ -325,7 +326,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             </div>
                         </div>
                     </div>
-                    <h3>Vendor payments overdue</h3>
+                    <h3>Vendor Balance Amount</h3>
                     <div class="ow-att-sub"><span class="ow-tag hot">past service date</span></div>
                     <span class="ow-att-link">Vendor payments <i class="ri-arrow-right-line" aria-hidden="true"></i></span>
                 </a>
@@ -340,7 +341,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             </div>
                         </div>
                     </div>
-                    <h3>Customer refunds pending</h3>
+                    <h3>Customer Refund Due</h3>
                     <div class="ow-att-sub">
                         @if($attention['customer_refunds']['oldest_days'] !== null)<span class="ow-tag hot">oldest
                         {{ $attention['customer_refunds']['oldest_days'] }} days</span>@else<span class="ow-tag">none
@@ -357,7 +358,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             <div class="ow-att-amt">&#8377;{{ $compact($attention['vendor_refunds']['amount']) }} due</div>
                         </div>
                     </div>
-                    <h3>Vendor refunds due</h3>
+                    <h3>Vendor Refund Due</h3>
                     <div class="ow-att-sub"><span class="ow-tag">open cases</span></div>
                     <span class="ow-att-link">Vendor refunds <i class="ri-arrow-right-line" aria-hidden="true"></i></span>
                 </a>
@@ -368,9 +369,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 <div class="ow-card s8">
                     <div class="ow-card-head">
                         <div>
-                            <h2>Sales</h2>
+                            <h2>Sales Amount</h2>
                             <p>
-                            Approved sales &middot;
+                            Sales Amount &middot;
                             {{ $period['label'] }}
                         </p>
                         </div>
@@ -1182,7 +1183,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     <div class="ow-ps-kpi">
         <div class="ow-ps-kpi-top">
-            <span>Achieved Sales</span>
+            <span>Sales Amount</span>
             <i class="ri-funds-line"></i>
         </div>
 
@@ -1208,7 +1209,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     <div class="ow-ps-kpi">
         <div class="ow-ps-kpi-top">
-            <span>Profit %</span>
+            <span>Product Sales Profit Margin %</span>
             <i class="ri-line-chart-line"></i>
         </div>
 
@@ -1218,9 +1219,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 : 'N/A' }}
         </strong>
 
-        <small>Effective Received Cash <span id="ps-received">&#8377;{{ number_format($ps['received'], 2) }}</span></small>
+        <small>Customer Received Amount <span id="ps-received">&#8377;{{ number_format($ps['received'], 2) }}</span></small>
         <small>Adjusted Vendor Cost <span id="ps-vendor-cost">&#8377;{{ number_format($ps['vendor_cost'], 2) }}</span></small>
-        <small>Profit Amount <span id="ps-profit-amount">&#8377;{{ number_format($ps['profit_amount'], 2) }}</span></small>
+        <small>Product Sales Profit Amount <span id="ps-profit-amount">&#8377;{{ number_format($ps['profit_amount'], 2) }}</span></small>
     </div>
 
     <div class="ow-ps-kpi">
@@ -1370,7 +1371,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     &#8377;{{ $compact($ps['total']) }}
                 </strong>
 
-                    <span>Achieved sales</span>
+                    <span>Sales Amount</span>
 
                 </div>
 

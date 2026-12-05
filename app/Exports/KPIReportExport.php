@@ -395,9 +395,9 @@ class KPIReportSummarySheet implements FromCollection, WithHeadings, WithMapping
             'Cancelled',
             'Completed',
             'Conversion Rate %',
-            'Target Amount',
-            'Achieved Amount',
-            'Remaining Amount'
+            'Sales Target Amount',
+            'Sales Achievement Amount',
+            'Remaining Sales Target Amount'
         ];
     }
 
@@ -554,7 +554,7 @@ class KPIReportSalespersonSheet implements FromCollection, WithHeadings, WithMap
             'Active',
             'Cancelled',
             'Completed',
-            'Conversion Rate (in %)'
+            'Conversion Rate %'
         ];
     }
 

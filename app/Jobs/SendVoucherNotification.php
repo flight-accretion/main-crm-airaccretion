@@ -6,6 +6,7 @@ use App\Http\Controllers\SendMessageController;
 use App\Mail\VoucherMail;
 use App\Models\Voucher;
 use App\Services\ActivityAuditService;
+use App\Services\VoucherItineraryVersion;
 use App\Support\SafeLogContext;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -38,16 +39,22 @@ class SendVoucherNotification implements ShouldQueue
         $voucher = Voucher::findOrFail($this->voucherId);
 
         try {
+            $deliversVoucher = $this->deliversVoucher();
+            $attachment = $deliversVoucher ? $this->validateVoucherAttachment($voucher) : null;
+
             if ($this->channel === 'email') {
-                Mail::to($this->payload['recipient'] ?? null)->send(new VoucherMail(
+                $recipient = $this->payload['recipient'] ?? null;
+                Mail::to($recipient)->send(new VoucherMail(
                     $this->payload['template'],
                     $this->payload['subject'],
                     $this->payload['data'] ?? [],
-                    $this->payload['file'] ?? null
+                    $attachment ?? ($this->payload['file'] ?? null)
                 ));
 
-                $this->markVoucherCustomerSent($voucher, 'email');
-                $this->recordSentAudit($voucher, 'sent_email', $this->payload['recipient'] ?? null);
+                if ($deliversVoucher && in_array($recipient, Mail::failures(), true)) {
+                    throw new \RuntimeException('Voucher email recipient was rejected.');
+                }
+                $this->recordDelivery($voucher, $deliversVoucher, $recipient);
                 return;
             }
 
@@ -61,12 +68,14 @@ class SendVoucherNotification implements ShouldQueue
 
                 $result = $sendMessageController->{$method}(...$args);
 
-                if (is_array($result) && array_key_exists('success', $result) && !$result['success']) {
+                $successKey = $method === 'sendWhatsAppMessage' ? 'result' : 'success';
+                if (($deliversVoucher && ($result[$successKey] ?? false) !== true)
+                    || (is_array($result) && array_key_exists('success', $result) && !$result['success'])) {
                     throw new \RuntimeException($result['message'] ?? $result['error'] ?? 'Voucher WhatsApp send failed.');
                 }
 
-                $this->markVoucherCustomerSent($voucher, 'whatsapp');
-                $this->recordSentAudit($voucher, 'sent_whatsapp', $args[0] ?? null);
+                $recipient = $method === 'sendWhatsAppMessage' ? ($args[3] ?? null) : ($args[0] ?? null);
+                $this->recordDelivery($voucher, $deliversVoucher, $recipient);
                 return;
             }
 
@@ -79,6 +88,52 @@ class SendVoucherNotification implements ShouldQueue
 
             throw $e;
         }
+    }
+
+    private function deliversVoucher(): bool
+    {
+        $method = $this->payload['method'] ?? 'sendWhatsAppMessage';
+
+        return $this->channel === 'email'
+            ? ($this->payload['template'] ?? null) === 'emails.voucher'
+            : $method === 'sendWhatsCrmVoucherMessage'
+                || ($method === 'sendWhatsAppMessage' && ($this->payload['args'][1] ?? null) === 'customer_whatsapp_msg_0e');
+    }
+
+    private function validateVoucherAttachment(Voucher $voucher): string
+    {
+        $version = $this->payload['itinerary_version'] ?? null;
+        $path = $this->payload['pdf_path'] ?? '';
+        $digest = $this->payload['pdf_sha256'] ?? null;
+        $refresh = 'Regenerate and resend the voucher.';
+        if (!is_string($version) || !$voucher->lead || !hash_equals(VoucherItineraryVersion::forLead($voucher->lead), $version)
+            || ($voucher->lead->activeVoucherRideSegments->isEmpty() && $voucher->lead->rideSegments()->cancelled()->exists())) {
+            throw new \DomainException('Voucher itinerary changed or cannot be verified. ' . $refresh);
+        }
+
+        $prefix = 'vouchers/voucher-' . $voucher->id . '-';
+        $suffix = substr($path, strlen($prefix));
+        if (!str_starts_with($path, $prefix) || !preg_match('/^[a-f0-9-]{36}\.pdf$/D', $suffix)) {
+            throw new \DomainException('Voucher attachment path cannot be verified. ' . $refresh);
+        }
+
+        $localPath = storage_path('app/public/' . $path);
+        $storedDigest = is_file($localPath) && is_readable($localPath) ? hash_file('sha256', $localPath) : false;
+        if (!is_string($digest) || $storedDigest === false || !hash_equals($storedDigest, $digest)) {
+            throw new \DomainException('Voucher attachment changed or is missing. ' . $refresh);
+        }
+
+        if ($this->channel === 'whatsapp') {
+            $method = $this->payload['method'] ?? 'sendWhatsAppMessage';
+            $args = $this->payload['args'] ?? [];
+            $url = $method === 'sendWhatsAppMessage' ? ($args[4] ?? '') : ($args[2] ?? '');
+            if (!str_ends_with(parse_url($url, PHP_URL_PATH) ?: '', '/storage/' . $path)
+                || ($method === 'sendWhatsAppMessage' && (int) ($args[0] ?? 0) !== 2)) {
+                throw new \DomainException('Voucher attachment URL cannot be verified. ' . $refresh);
+            }
+        }
+
+        return $localPath;
     }
 
     private function markVoucherCustomerSent(Voucher $voucher, string $via): void
@@ -94,16 +149,20 @@ class SendVoucherNotification implements ShouldQueue
             ]);
     }
 
-    private function recordSentAudit(Voucher $voucher, string $action, ?string $recipient): void
+    private function recordDelivery(Voucher $voucher, bool $deliversVoucher, ?string $recipient): void
     {
+        if ($deliversVoucher) {
+            $this->markVoucherCustomerSent($voucher, $this->channel);
+        }
+
         app(ActivityAuditService::class)->record(
             'voucher',
-            $action,
+            ($deliversVoucher ? 'sent_' : 'registration_link_sent_') . $this->channel,
             $voucher,
             [],
             [
                 'recipient' => $recipient,
-                'customer_sent_at' => now(),
+                ($deliversVoucher ? 'customer_sent_at' : 'registration_link_sent_at') => now(),
             ],
             [
                 'lead_id' => $voucher->lead_id,

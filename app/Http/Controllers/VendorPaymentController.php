@@ -21,6 +21,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use App\Models\VendorRefund;
 use App\Services\ActivityAuditService;
 use App\Support\NotificationRecipientGuard;
+use App\Support\RefundApproval;
 use App\Support\WhatsAppPhoneNumber;
 
 class VendorPaymentController extends Controller
@@ -2206,9 +2207,14 @@ $balanceAmount =
             ], 423);
         }
 
+        // refund_status / refund_amount are not lead_vendor_payments columns in
+        // every schema, so also check for actual vendor refund rows. Approved
+        // decision: a refund that was only rejected (never completed) does not
+        // block; every other refund row still does.
         if (
             !empty($vendorPayment->refund_status)
             || (float) ($vendorPayment->refund_amount ?? 0) > 0
+            || $this->hasBlockingVendorRefund($vendorPayment->id)
         ) {
             return response()->json([
                 'success' => false,
@@ -2216,9 +2222,32 @@ $balanceAmount =
             ], 423);
         }
 
+        // Approved decision: the parent and its single service line change
+        // together. With several lines the amount must be edited per service on
+        // the Voucher page, so a direct aggregate edit is refused.
+        $details = LeadVendorPaymentDetail::query()
+            ->where('lead_vendor_payment_id', $vendorPayment->id)
+            ->lockForUpdate()
+            ->get();
+
+        if ($details->count() > 1) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This vendor payment has several service lines. Edit each vendor amount from the Voucher page.',
+            ], 422);
+        }
+
         $vendorPayment->update([
             'total_vendor_service_amount' => $request->total_vendor_service_amount,
         ]);
+
+        if ($details->count() === 1) {
+            $detail = $details->first();
+            $oldValues['detail_amount'] = $detail->vendor_service_amount;
+            $detail->update([
+                'vendor_service_amount' => $request->total_vendor_service_amount,
+            ]);
+        }
 
         $vendorPayment->loadMissing('lead.client');
 
@@ -2227,11 +2256,11 @@ $balanceAmount =
             'updated',
             $vendorPayment,
             $oldValues,
-            [
+            array_merge([
                 'vendor_id' => $vendorPayment->vendor_id,
                 'amount' => $vendorPayment->total_vendor_service_amount,
                 'status' => $vendorPayment->payment_status,
-            ],
+            ], isset($detail) ? ['detail_amount' => $detail->vendor_service_amount] : []),
             [
                 'lead_id' => $vendorPayment->lead_id,
                 'client_id' => $vendorPayment->lead?->client_id,
@@ -2242,6 +2271,26 @@ $balanceAmount =
             'success' => true,
             'message' => 'Payment amount updated successfully',
         ]);
+    }
+
+    /**
+     * A vendor refund row blocks an amount edit unless its approval was
+     * rejected and it was never completed.
+     */
+    private function hasBlockingVendorRefund(string $leadVendorPaymentId): bool
+    {
+        $query = VendorRefund::query()->where('lead_vendor_payment_id', $leadVendorPaymentId);
+
+        if (RefundApproval::available('vendor_refunds')) {
+            $query->where(function ($refund) {
+                $refund->whereNull('approval_status')
+                    ->orWhere('approval_status', '!=', RefundApproval::REJECTED)
+                    ->orWhere('status', VendorRefund::STATUS_COMPLETED)
+                    ->orWhereNotNull('completed_at');
+            });
+        }
+
+        return $query->exists();
     }
 
     /**

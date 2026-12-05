@@ -45,13 +45,13 @@
                 <p><b class="{{ $delta >= 0 ? 'ah-positive' : 'ah-negative' }}">{{ $delta >= 0 ? '+' : '' }}{{ $delta }}%</b> vs &#8377;{{ $compact($previous['collected']) }} last month</p>
             @else<p>Last month &#8377;{{ $compact($previous['collected']) }}</p>@endif
         </div>
-        <div class="ah-money-item"><h3>Paid to vendors</h3><strong title="&#8377;{{ $rupees($money['vendor_paid']) }}">&#8377;{{ $compact($money['vendor_paid']) }}</strong><p>{{ number_format($money['vendor_payments']) }} payments in {{ $month->format('M Y') }}</p></div>
-        <div class="ah-money-item"><h3>Refund exposure</h3><strong title="&#8377;{{ $rupees($money['exposure']) }}">&#8377;{{ $compact($money['exposure']) }}</strong><p>Customer &#8377;{{ $compact($pending['customer_amount']) }} &middot; vendor &#8377;{{ $compact($pending['vendor_refund_amount']) }}</p><small>Current outstanding</small></div>
+        <div class="ah-money-item"><h3>Gross Vendor Paid Amount</h3><strong title="&#8377;{{ $rupees($money['vendor_paid']) }}">&#8377;{{ $compact($money['vendor_paid']) }}</strong><p>{{ number_format($money['vendor_payments']) }} payments in {{ $month->format('M Y') }}</p></div>
+        <div class="ah-money-item"><h3>Total Outstanding Refund Exposure</h3><strong title="&#8377;{{ $rupees($money['exposure']) }}">&#8377;{{ $compact($money['exposure']) }}</strong><p>Customer Refund Due &#8377;{{ $compact($pending['customer_amount']) }} &middot; Vendor Refund Due &#8377;{{ $compact($pending['vendor_refund_amount']) }}</p><small>Current outstanding</small></div>
         <div class="ah-money-item"><h3>Net inflow</h3><strong class="{{ $money['net'] < 0 ? 'ah-negative' : '' }}" title="&#8377;{{ $rupees($money['net']) }}">&#8377;{{ $compact($money['net']) }}</strong><p>After vendor payments and actual refunds</p><small>Last month &#8377;{{ $compact($previous['net']) }}</small></div>
     </section>
     <section class="ah-chart-panel" aria-labelledby="accounts-chart-title">
-        <header><div><h2 id="accounts-chart-title">Received per day &mdash; last 14 days</h2><p>{{ $chartStart->format('d M') }} &ndash; {{ $chartEnd->format('d M Y') }} &middot; Approved collections</p></div><strong>&#8377;{{ $compact(array_sum(array_column($chart, 'amount'))) }}</strong></header>
-        <div class="ah-chart" role="list" aria-label="Daily approved collections">
+        <header><div><h2 id="accounts-chart-title">Approved Customer Collections (Period) &mdash; last 14 days</h2><p>{{ $chartStart->format('d M') }} &ndash; {{ $chartEnd->format('d M Y') }} &middot; Approved Customer Collections (Period)</p></div><strong>&#8377;{{ $compact(array_sum(array_column($chart, 'amount'))) }}</strong></header>
+        <div class="ah-chart" role="list" aria-label="Approved Customer Collections (Period)">
             @foreach($chart as $day)
                 <div class="ah-chart-day" role="listitem" tabindex="0" aria-label="{{ $day['date'] }}: Rs. {{ $rupees($day['amount']) }}" data-amount="{{ $day['amount'] }}">
                     <span class="ah-chart-value">&#8377;{{ $compact($day['amount']) }}</span>

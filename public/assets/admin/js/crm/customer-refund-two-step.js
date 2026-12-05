@@ -281,7 +281,7 @@
         const thead = document.createElement('thead');
         const headingRow = document.createElement('tr');
 
-        ['Date', 'Amount', 'Method', 'Status', 'Action'].forEach(name => {
+        ['Date', 'Customer Refund Payment Amount', 'Method', 'Status', 'Action'].forEach(name => {
             const th = document.createElement('th');
             th.textContent = name;
             headingRow.appendChild(th);
@@ -679,7 +679,7 @@
                 cents(chargeValue) > paid
             ) {
                 showAlert(
-                    'Cancellation charge must be between ₹0 and the approved payment amount.',
+                    'Customer Cancellation Charge must be between ₹0 and the Customer Received Amount.',
                     true
                 );
                 return;

@@ -69,7 +69,7 @@
         <div class="oh-two"><a class="oh-summary" href="{{ route('admin.refunds.index') }}">
                 <h2>Refund amount pending <span class="oh-badge red">Pending</span></h2>
                 <strong>&#8377;{{ number_format($customerRefund + $vendorRefund, 2) }}</strong>
-                <p>Customer &#8377;{{ number_format($customerRefund, 2) }} &middot; Vendor
+                <p>Customer Refund Due{{ number_format($customerRefund, 2) }} &middot; Open Vendor Refund Amount
                     &#8377;{{ number_format($vendorRefund, 2) }}<br>Current pending refund records</p>
             </a>
            
@@ -94,7 +94,7 @@
                 </strong>
 
                 <p>
-                    Outstanding balance
+                    Customer Balance Amount
                     &#8377;{{ number_format($partPaidBalance, 2) }}
                     <br>
                     Approved payments vs booking total

@@ -11,6 +11,7 @@ use App\Models\Country;
 use App\Models\Product;
 use App\Models\Service;
 use App\Models\ExtraService;
+use App\Services\VendorPricingService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Validator;
@@ -205,6 +206,18 @@ class VendorController extends Controller
         'service_ids.*' => 'uuid|exists:services,id',
         'extra_service_ids' => 'nullable|array',
         'extra_service_ids.*' => 'uuid|exists:extra_services,id',
+
+        'service_amounts' => 'sometimes|array',
+        'service_amounts.*' => [
+            'nullable',
+            'regex:/\A[0-9]{1,13}(?:\.[0-9]{1,2})?\z/'
+        ],
+
+        'extra_service_amounts' => 'sometimes|array',
+        'extra_service_amounts.*' => [
+            'nullable',
+            'regex:/\A[0-9]{1,13}(?:\.[0-9]{1,2})?\z/'
+        ],
         // Bank details: allow alphanumeric and common punctuation
         'bank_details' => [
             'nullable',
@@ -235,13 +248,19 @@ class VendorController extends Controller
         'profile_image.image' => 'Profile image must be an image file.',
         'profile_image.max' => 'Profile image size should not exceed 10MB.',
         'map_link.url' => 'Map link must be a valid URL.',
+        'service_amounts.*.regex' => 'Vendor amount must be 0 or more, with up to 13 digits and 2 decimal places.',
+        'extra_service_amounts.*.regex' => 'Vendor amount must be 0 or more, with up to 13 digits and 2 decimal places.',
+        'service_amounts.array' => 'Vendor amounts are invalid.',
+        'extra_service_amounts.array' => 'Vendor amounts are invalid.',
     ]);
 
    
 
-    if ($validator->fails()) {
-        return back()->withErrors($validator)->withInput()->with('error', 'Please check the form validations and try again');
-    }
+   $this->validateVendorPricingKeys($validator, $request);
+
+if ($validator->fails()) {
+    return back()->withErrors($validator)->withInput()->with('error', 'Please check the form validations and try again');
+}
   // Additional validation: at least one service or extra service should be selected
     if (empty($request->service_ids) && empty($request->extra_service_ids)) {
         return back()->withErrors(['service_validation' => 'At least one service or extra service must be selected.'])
@@ -263,6 +282,16 @@ class VendorController extends Controller
                 'product_ids' => $request->product_ids ?? [],
                 'service_ids' => $request->service_ids ?? [],
                 'extra_service_ids' => $request->extra_service_ids ?? [],
+
+                'service_amounts' => $this->mergeVendorPricing(
+                    $request->input('service_ids') ?? [],
+                    $request->input('service_amounts') ?? []
+                ),
+
+                'extra_service_amounts' => $this->mergeVendorPricing(
+                    $request->input('extra_service_ids') ?? [],
+                    $request->input('extra_service_amounts') ?? []
+                ),
                 'name' => $request->name,
                 'email' => $request->email,
                 'contact_number' => $fullContactNumber,
@@ -281,6 +310,10 @@ class VendorController extends Controller
             return redirect()->route('admin.vendors.index')->with('success', 'Vendor added successfully!');
         } catch (\Exception $e) {
             DB::rollBack();
+            // The vendor row was not saved, so its newly uploaded image is orphaned.
+            if (!empty($profileImagePath)) {
+                Storage::disk('public')->delete($profileImagePath);
+            }
             return back()->withInput()->with('error', 'Error creating vendor: ' . $e->getMessage());
         }
     }
@@ -629,6 +662,18 @@ class VendorController extends Controller
         'service_ids.*' => 'uuid|exists:services,id',
         'extra_service_ids' => 'nullable|array',
         'extra_service_ids.*' => 'uuid|exists:extra_services,id',
+
+        'service_amounts' => 'sometimes|array',
+        'service_amounts.*' => [
+            'nullable',
+            'regex:/\A[0-9]{1,13}(?:\.[0-9]{1,2})?\z/'
+        ],
+
+        'extra_service_amounts' => 'sometimes|array',
+        'extra_service_amounts.*' => [
+            'nullable',
+            'regex:/\A[0-9]{1,13}(?:\.[0-9]{1,2})?\z/'
+        ],
         'bank_details' => [
             'nullable',
             'string',
@@ -652,7 +697,13 @@ class VendorController extends Controller
         'profile_image.image' => 'Profile image must be an image file.',
         'profile_image.max' => 'Profile image size should not exceed 2MB.',
         'map_link.url' => 'Map link must be a valid URL.',
+        'service_amounts.*.regex' => 'Vendor amount must be 0 or more, with up to 13 digits and 2 decimal places.',
+        'extra_service_amounts.*.regex' => 'Vendor amount must be 0 or more, with up to 13 digits and 2 decimal places.',
+        'service_amounts.array' => 'Vendor amounts are invalid.',
+        'extra_service_amounts.array' => 'Vendor amounts are invalid.',
     ]);
+
+    $this->validateVendorPricingKeys($validator, $request);
 
     // Additional validation: at least one service or extra service should be selected
     if (empty($request->service_ids) && empty($request->extra_service_ids)) {
@@ -674,21 +725,42 @@ class VendorController extends Controller
 
     DB::beginTransaction();
 
+    $newProfileImagePath = null;
+    $oldProfileImagePath = null;
+
     try {
-        // Handle file upload
+        // Lock the vendor row first so concurrent edits cannot overwrite each
+        // other's pricing; read the latest saved values under that lock.
+        $vendor = Vendor::whereKey($vendor->id)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        // Handle file upload. The old image is deleted only after the new
+        // vendor row is committed, so a failed update never loses it.
         $profileImagePath = $vendor->profile_image;
         if ($request->hasFile('profile_image')) {
-            // Delete old image if exists
-            if ($profileImagePath && Storage::disk('public')->exists($profileImagePath)) {
-                Storage::disk('public')->delete($profileImagePath);
-            }
-            $profileImagePath = $request->file('profile_image')->store('vendor_images', 'public');
+            $oldProfileImagePath = $profileImagePath;
+            $newProfileImagePath = $request->file('profile_image')->store('vendor_images', 'public');
+            $profileImagePath = $newProfileImagePath;
         }
 
         $fullContactNumber = ($request->country_code) . '-' . ($request->contact_number);
+
         $serviceIds = $request->has('service_ids') ? $request->service_ids : [];
         $productIds = $request->has('product_ids') ? $request->product_ids : [];
         $extraServiceIds = $request->has('extra_service_ids') ? $request->extra_service_ids : [];
+
+        $serviceAmounts = $this->mergeVendorPricing(
+            $serviceIds ?? [],
+            $request->input('service_amounts') ?? [],
+            $vendor->service_amounts ?? []
+        );
+
+        $extraServiceAmounts = $this->mergeVendorPricing(
+            $extraServiceIds ?? [],
+            $request->input('extra_service_amounts') ?? [],
+            $vendor->extra_service_amounts ?? []
+        );
 
         // Update vendor
         $vendor->update([
@@ -696,6 +768,8 @@ class VendorController extends Controller
             'product_ids' => $productIds,
             'service_ids' => $serviceIds,
             'extra_service_ids' => $extraServiceIds,
+            'service_amounts' => $serviceAmounts,
+            'extra_service_amounts' => $extraServiceAmounts,
             'email' => $request->email,
             'contact_number' => $fullContactNumber,
             'country_id' => $request->country_id,
@@ -710,6 +784,14 @@ class VendorController extends Controller
 
         DB::commit();
 
+        if (
+            $oldProfileImagePath
+            && $oldProfileImagePath !== $newProfileImagePath
+            && Storage::disk('public')->exists($oldProfileImagePath)
+        ) {
+            Storage::disk('public')->delete($oldProfileImagePath);
+        }
+
         if ($isAjax) {
             return response()->json(['success' => true, 'message' => 'Vendor updated successfully!']);
         }
@@ -717,6 +799,10 @@ class VendorController extends Controller
 
     } catch (\Exception $e) {
         DB::rollBack();
+        // Discard the replacement image; the old image is still referenced.
+        if ($newProfileImagePath) {
+            Storage::disk('public')->delete($newProfileImagePath);
+        }
         if ($isAjax) {
             return response()->json([
                 'success' => false,
@@ -955,5 +1041,56 @@ class VendorController extends Controller
             ], 500);
         }
     }
+
+
+private function validateVendorPricingKeys($validator, Request $request): void
+{
+    $validator->after(function ($validator) use ($request) {
+        $fields = [
+            'service_amounts' => 'service_ids',
+            'extra_service_amounts' => 'extra_service_ids',
+        ];
+
+        foreach ($fields as $amountField => $idField) {
+            $amounts = $request->input($amountField);
+
+            // A non-array amount map is rejected by the "array" rule.
+            if (!is_array($amounts)) {
+                continue;
+            }
+
+            // An explicit null / non-array selection means "nothing selected",
+            // so every submitted amount is then for an unselected item.
+            $selectedIds = $request->input($idField);
+            $selectedIds = is_array($selectedIds)
+                ? array_map('strval', array_filter($selectedIds, 'is_scalar'))
+                : [];
+
+            foreach ($amounts as $id => $amount) {
+                if (
+                    !Str::isUuid((string) $id)
+                    || !in_array((string) $id, $selectedIds, true)
+                ) {
+                    $validator->errors()->add(
+                        $amountField . '.' . $id,
+                        'Amounts must belong to selected services.'
+                    );
+                }
+            }
+        }
+    });
+}
+
+private function mergeVendorPricing(
+    array $selectedIds,
+    array $submittedAmounts,
+    array $existingAmounts = []
+): array {
+    return app(VendorPricingService::class)->mergeSelectedAmounts(
+        $selectedIds,
+        $submittedAmounts,
+        $existingAmounts
+    );
+}
 
 }

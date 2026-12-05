@@ -107,7 +107,7 @@
                             <th>Time</th>
                             <th>Status</th>
                             <th>Payment</th>
-                            <th>Due</th>
+                            <th>Customer Balance Amount</th>
                             <th>Owner</th>
                             <th>Details</th>
                         </tr>

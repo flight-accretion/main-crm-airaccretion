@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
         page.querySelector('#target-product-field').hidden=field('incentive_basis').value!=='company';
         const teamMode=field('incentive_basis').value==='team';
         page.querySelector('#target-team-rate-field').hidden=!teamMode;
-        page.querySelector('#target-multiplier-label').textContent=teamMode?'Manager incentive multiplier on own sales':'Incentive multiplier';
+        page.querySelector('#target-multiplier-label').textContent=teamMode?'Manager Own Sales Incentive Rate':'Applicable Incentive Rate';
         field('incentive_team_multiplier').required=enabled.checked&&teamMode;
         page.querySelector('#target-team-rate-percent').textContent=((Number(field('incentive_team_multiplier').value)||0)*100).toFixed(2)+'%';
         page.querySelector('#target-rate-percent').textContent=((Number(field('incentive_multiplier').value)||0)*100).toFixed(2)+'%';

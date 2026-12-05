@@ -237,8 +237,8 @@
                 id="compact-dnp-count">{{ count($dnpLeads ?? []) }}</strong><span>DNP / Call Backlog</span><small>Calls
                 marked not connected this month</small></a>
         <section class="sd-stat sd-stat--green"><strong
-                id="compact-sales-amount">&#8377;{{ number_format($salesAchieved, 0) }}</strong><span>Sales This
-                Month</span><small id="compact-sales-percent">{{ round($salesTargetPercent) }}% of target</small>
+                id="compact-sales-amount">&#8377;{{ number_format($salesAchieved, 0) }}</strong><span>Sales Achievement
+                Amount</span><small id="compact-sales-percent">{{ round($salesTargetPercent) }}% of target</small>
         </section>
     </section>
 
@@ -260,20 +260,20 @@
                 </div>
             </header>
             <div class="sd-target-top">
-                <div><small>ACHIEVED</small><strong
+                <div><small>Sales Achievement Amount</small><strong
                         id="compact-target-achieved">&#8377;{{ number_format($salesAchieved, 2) }}</strong></div>
                 <div class="sd-target-percent"><b
-                        id="compact-target-percent">{{ round($salesTargetPercent, 2) }}%</b><small>Monthly
-                        target</small></div>
+                        id="compact-target-percent">{{ round($salesTargetPercent, 2) }}%</b><small>Sales Target
+                        Achievement %</small></div>
             </div>
             <div class="sd-progress"><span id="compact-target-bar" style="width: {{ $salesTargetPercent }}%"></span>
             </div>
             <div class="sd-target-metrics">
-                <div><small>Target</small><b id="compact-target-value">&#8377;{{ number_format($salesTarget, 2) }}</b>
+                <div><small>Sales Target Amount</small><b id="compact-target-value">&#8377;{{ number_format($salesTarget, 2) }}</b>
                 </div>
-                <div><small>Remaining</small><b
+                <div><small>Remaining Sales Target Amount</small><b
                         id="compact-target-remaining">&#8377;{{ number_format($salesRemaining, 2) }}</b></div>
-                <div><small>Required / day</small><b
+                <div><small>Required Daily Sales Target Amount</small><b
                         id="compact-target-required">&#8377;{{ number_format((float) ($salesTargetData['required_daily_target'] ?? 0), 2) }}</b>
                 </div>
             </div>
@@ -563,20 +563,20 @@
                                         <div class="xl:col-span-12 col-span-12">
                                             <div class="">
                                                 <p class="text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                    <span id="executive_achieved_label">Achieved</span> :<span
+                                                    <span id="executive_achieved_label">Sales Achievement Amount</span> :<span
                                                         id="executive_achieved"
                                                         class="ltr:float-right rtl:float-left text-[1rem] font-semibold text-success">₹{{
                     number_format($executiveInitialProgress['achieved_amount'] ?? 0, 2) }}</span>
                                                 </p>
                                                 <p
                                                     class="hidden text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                    Sales Amount :<span
+                                                    Sales Achievement Amount :<span
                                                         class="ltr:float-right rtl:float-left text-[1rem] font-semibold text-success">₹{{
                     number_format($executiveInitialProgress['sales_amount'] ??
                         $executiveInitialProgress['achieved_amount'] ?? 0, 2) }}</span>
                                                 </p>
                                                 <p class="text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                    <span id="executive_target_label">Target</span> :<span id="executive_target"
+                                                    <span id="executive_target_label">Sales Target Amount</span> :<span id="executive_target"
                                                         class="ltr:float-right rtl:float-left text-[1rem] font-semibold">₹{{
                     number_format($executiveInitialProgress['target_amount'] ?? 0, 2) }}</span>
                                                 </p>
@@ -588,7 +588,7 @@
                                                 </p>
                                                 <p
                                                     class="hidden text-[0.9rem] font-semibold mb-4 text-[#8c9097] dark:text-white/50">
-                                                    Required Daily Target :<span id="executive_required_daily"
+                                                    Required Daily Sales Target Amount :<span id="executive_required_daily"
                                                         class="ltr:float-right rtl:float-left text-[0.9rem] font-semibold text-primary">â‚¹{{
                     number_format($targetProgress['required_daily_target'] ?? 0, 2) }}</span>
                                                 </p>
@@ -606,7 +606,7 @@
                                                 </p>
                                                 <p
                                                     class="hidden text-[0.9rem] font-semibold mb-4 text-[#8c9097] dark:text-white/50">
-                                                    Gap vs Target :<span id="executive_gap"
+                                                    Remaining Sales Target Amount :<span id="executive_gap"
                                                         class="ltr:float-right rtl:float-left text-[0.9rem] font-semibold text-warning">&#8377;{{
                     number_format($targetProgress['gap_vs_target'] ?? 0, 2) }}</span>
                                                 </p>
@@ -800,19 +800,19 @@
                                     <div class="xl:col-span-12 col-span-12">
                                         <div class="">
                                             <p class="text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                <span id="manager_achieved_label">Achieved</span> :<span
+                                                <span id="manager_achieved_label">Sales Achievement Amount</span> :<span
                                                     id="manager_achieved"
                                                     class="ltr:float-right rtl:float-left text-[1rem] font-semibold text-success">₹{{
             number_format($managerInitialProgress['achieved_amount'] ?? 0, 2) }}</span>
                                             </p>
                                             <p class="text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                <span id="manager_target_label">Target</span> :<span id="manager_target"
+                                                <span id="manager_target_label">Sales Target Amount</span> :<span id="manager_target"
                                                     class="ltr:float-right rtl:float-left text-[1rem] font-semibold">₹{{
             number_format($managerInitialProgress['target_amount'] ?? 0, 2) }}</span>
                                             </p>
                                             {{-- <p
                                                 class="text-[1rem] font-semibold mb-5 text-[#8c9097] dark:text-white/50">
-                                                Sales Amount :<span id="manager_sales"
+                                                Sales Achievement Amount :<span id="manager_sales"
                                                     class="ltr:float-right rtl:float-left text-[1rem] font-semibold text-primary">₹{{
                                                     number_format($teamTargetProgress['sales_amount'] ??
                                                     $teamTargetProgress['achieved_amount'] ?? 0, 2) }}</span>
@@ -825,7 +825,7 @@
                                             </p>
                                             <p
                                                 class="hidden text-[0.9rem] font-semibold mb-4 text-[#8c9097] dark:text-white/50">
-                                                Required Daily Target :<span id="manager_required_daily"
+                                                Required Daily Sales Target Amount :<span id="manager_required_daily"
                                                     class="ltr:float-right rtl:float-left text-[0.9rem] font-semibold text-primary">&#8377;{{
             number_format($teamTargetProgress['required_daily_target'] ?? 0, 2) }}</span>
                                             </p>
@@ -843,7 +843,7 @@
                                             </p>
                                             <p
                                                 class="hidden text-[0.9rem] font-semibold mb-4 text-[#8c9097] dark:text-white/50">
-                                                Gap vs Target :<span id="manager_gap"
+                                                Remaining Sales Target Amount :<span id="manager_gap"
                                                     class="ltr:float-right rtl:float-left text-[0.9rem] font-semibold text-warning">&#8377;{{
             number_format($teamTargetProgress['gap_vs_target'] ?? 0, 2) }}</span>
                                             </p>
@@ -884,11 +884,11 @@
                                                             class="mb-0 truncate text-sm font-semibold text-gray-800 dark:text-white">
                                                             {{ $member['user_name'] ?? 'Team Member' }}</p>
                                                         <p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">
-                                                            Achieved:
+                                                            Sales Achievement Amount:
                                                             &#8377;{{ number_format($memberInitialProgress['achieved_amount'] ?? 0, 2) }}
                                                         </p>
                                                         <p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">
-                                                            Target:
+                                                            Sales Target Amount:
                                                             &#8377;{{ number_format($memberInitialProgress['target_amount'] ?? 0, 2) }}
                                                         </p>
                                                         <p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">
@@ -1485,8 +1485,8 @@
                     html += '<div class="mb-2 flex items-center justify-between gap-3">';
                     html += '<div class="min-w-0">';
                     html += '<p class="mb-0 truncate text-sm font-semibold text-gray-800 dark:text-white">' + escapeHtml(item.user_name || 'Team Member') + '</p>';
-                    html += '<p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">Achieved: ' + formatCurrency(progress.achieved_amount || 0) + '</p>';
-                    html += '<p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">Target: ' + formatCurrency(progress.target_amount || 0) + '</p>';
+                    html += '<p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">Sales Achievement Amount: ' + formatCurrency(progress.achieved_amount || 0) + '</p>';
+                    html += '<p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">Sales Target Amount: ' + formatCurrency(progress.target_amount || 0) + '</p>';
                     html += '<p class="mb-0 text-[0.75rem] text-[#8c9097] dark:text-white/50">Remaining: ' + formatCurrency(progress.remaining_amount || 0) + '</p>';
                     html += '</div>';
                     html += '<span class="text-sm font-semibold text-primary">' + displayPct + '%</span>';

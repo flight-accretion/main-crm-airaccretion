@@ -121,13 +121,13 @@
                 <th>Product</th>
                 <th>Customer Name</th>
                 <th>Number</th>
-                <th>Vendor Service Cost</th>
+                <th>Original Vendor Amount</th>
                 <th>Final Vendor Payable</th>
-                <th>Balance Amount</th>
-                <th>Paid Amount</th>
+                <th>Vendor Balance Amount</th>
+                <th>Gross Vendor Paid Amount</th>
                 <th>Vendor Refund Received</th>
-                <th>Paid Amount</th>
-                <th>Refund Due</th>
+                <th>Net Vendor Paid Amount</th>
+                <th>Vendor Refund Due</th>
                 <th>Status</th>
                 <th>Paid Date</th>
                 <th>Ride Status</th>

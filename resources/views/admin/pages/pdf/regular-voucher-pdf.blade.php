@@ -231,7 +231,7 @@ body {
             <h4>
                 @php
                     // Get the primary service name
-                    $primaryService = $voucher->vendorPayments->first()->paymentDetails->first()->service ?? null;
+                    $primaryService = $voucher->vendorPayments->first()?->paymentDetails->first()?->service;
                     $serviceName = $primaryService ? $primaryService->service : 'PRIVATE PLANE CHARTER';
                 @endphp
                 {{ strtoupper($serviceName) }}
@@ -432,12 +432,11 @@ body {
         </div>
         <div class="box-body">
             <div class="card">
-                @if ($voucher->lead->rideSegments->count() > 0)
-                    @foreach ($voucher->lead->rideSegments as $ride)
+               @if ($voucher->lead->activeVoucherRideSegments->count() > 0)
+    @foreach ($voucher->lead->activeVoucherRideSegments as $ride)
                         <div class="card-header">
                             @php
                                 // Use the same primary service name logic as in the header
-                                $primaryService = $voucher->vendorPayments->first()->paymentDetails->first()->service ?? null;
                                 $serviceName = strtolower($primaryService ? $primaryService->service : 'PRIVATE PLANE CHARTER');
                                                                 
                                 // Check for specific service types in the full service name

@@ -18,9 +18,9 @@
                     <label class="k-fg sc-full" for="service-name">Service name *<input id="service-name" name="service" value="{{ old('service', $service->service ?? '') }}" maxlength="100" required></label>
                     <label class="k-fg" for="product_id">Product *<select id="product_id" name="product_id" class="js-example-basic-single" required><option value="">Select product</option>@foreach($products as $product)<option value="{{ $product->id }}" {{ (string)$selectedProduct === (string)$product->id ? 'selected' : '' }}>{{ $product->product }}</option>@endforeach</select></label>
                     <label class="k-fg" for="service-description">Description<textarea id="service-description" name="description" maxlength="255" rows="2">{{ old('description', $service->description ?? '') }}</textarea></label>
-                    <label class="k-fg" for="service_amount_input">Service amount (client pays) *<input type="number" id="service_amount_input" name="service_amount" value="{{ old('service_amount', $service->service_amount ?? '') }}" min="0" max="9999999" step="1" required></label>
+                    <label class="k-fg" for="service_amount_input">Service List Price *<input type="number" id="service_amount_input" name="service_amount" value="{{ old('service_amount', $service->service_amount ?? '') }}" min="0" max="9999999" step="1" required></label>
                     <label class="k-fg" for="fees_percent_input">Fees %<input type="number" id="fees_percent_input" name="fees_percent" value="{{ old('fees_percent', $service->fees_percent ?? 0) }}" min="0" max="100" step="0.01"></label>
-                    <div class="sc-full"><label for="amount_after_fees_preview">Original amount (fees minus)</label><output id="amount_after_fees_preview" class="sc-net" for="service_amount_input fees_percent_input">0.00</output></div>
+                    <div class="sc-full"><label for="amount_after_fees_preview">Service Amount After Fees</label><output id="amount_after_fees_preview" class="sc-net" for="service_amount_input fees_percent_input">0.00</output></div>
                 </div>
             </section>
             <section class="sc-form-section" aria-labelledby="service-extra-title"><h2 id="service-extra-title">Extra services (add-ons)</h2>
@@ -39,7 +39,7 @@
         </div>
         <aside class="sc-preview"><h2>Pricing preview</h2><div class="sc-preview-card"><h3 data-service-preview-name>Service name</h3><dl>
             <div><dt>Service amount</dt><dd data-service-preview-amount></dd></div><div><dt>Fees <span data-service-preview-fees-percent></span></dt><dd data-service-preview-fees></dd></div>
-            <div><dt>Original amount</dt><dd class="sc-green" data-service-preview-net></dd></div><div><dt>Add-ons</dt><dd data-service-preview-extras></dd></div><div class="sc-total"><dt>Total with selected add-ons</dt><dd data-service-preview-total></dd></div>
+            <div><dt>Service Amount After Fees</dt><dd class="sc-green" data-service-preview-net></dd></div><div><dt>Add-ons</dt><dd data-service-preview-extras></dd></div><div class="sc-total"><dt>Total with selected add-ons</dt><dd data-service-preview-total></dd></div>
         </dl></div><button class="k-primary" type="submit"><i class="ti ti-device-floppy" aria-hidden="true"></i> {{ $editing ? 'Update service' : 'Save service' }}</button></aside>
         </div>
     </form>

@@ -428,8 +428,8 @@ $referencesByLead = PaymentAuditTrail::withReversed()
         'Service Date',
         'Service',
         'Payment Reference',
-        'Received Amount',
-        'Total Amount',
+        'Customer Received Amount',
+        'Total Customer Amount',
         'Status',
         'Payment Status',
     ];

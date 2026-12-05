@@ -253,7 +253,7 @@
                                                 {{-- <th data-priority="3">Vendor Name</th> --}}
                                                 {{-- <th data-priority="4">Assigned Rep</th> --}}
                                                 {{-- <th data-priority="5">Created Date</th> --}}
-                                                <th data-priority="10">Paid/Total</th>
+                                                <th data-priority="10">Customer Received Amount / Total Customer Amount</th>
                                                 <th data-priority="11">Status</th>
                                                 <th data-priority="12">Actions</th>
                                             </tr>
@@ -569,8 +569,8 @@
                                         <div class="grid grid-cols-12 gap-6">
                                             <div
                                                 class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Original
-                                                    Amount<span class="text-danger">*</span></label>
+                                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Refund
+                                                    Assessment Base<span class="text-danger">*</span></label>
                                                 <div class="input-group">
                                                     <span class="input-group-text">₹</span>
                                                     <input type="number"
@@ -582,8 +582,8 @@
                                             </div>
                                             <div
                                                 class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Refund
-                                                    Amount<span class="text-danger">*</span></label>
+                                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Refund
+                                                    Assessment Amount<span class="text-danger">*</span></label>
                                                 <div class="input-group">
                                                     <span class="input-group-text">₹</span>
                                                     <input type="number" class="form-control" id="ride-refund-amount"
@@ -751,7 +751,7 @@
                                             <div class="vendor-refund-field col-span-12 md:col-span-6">
 
                                                 <label class="ti-form-label">
-                                                    Vendor Amount
+                                                    Original Vendor Amount
                                                     <span class="text-danger">*</span>
                                                 </label>
 
@@ -779,7 +779,7 @@
                                             <div class="vendor-refund-field col-span-12 md:col-span-6">
 
                                                 <label class="ti-form-label">
-                                                    Paid To Vendor
+                                                    Gross Vendor Paid Amount
                                                 </label>
 
                                                 <div class="form-control bg-gray-100" id="ride-vendor-paid-amount">
@@ -799,7 +799,7 @@
 
                                                 <label class="ti-form-label">
 
-                                                    Cancellation Amount
+                                                    Vendor Cancellation Charge
 
                                                     <span class="text-danger">
                                                         *
@@ -1209,17 +1209,17 @@
                                 <div class="box-body bg-gray-50">
                                     <div class="grid grid-cols-12 gap-6 items-center">
                                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Total
+                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Total Customer
                                                 Amount</label>
                                             <p class="text-gray-800 dark:text-white" id="total-amount">₹0</p>
                                         </div>
                                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Paid
+                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Received
                                                 Amount</label>
                                             <p class="text-gray-800 dark:text-white text-success" id="paid-amount">₹0</p>
                                         </div>
                                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Balance</label>
+                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Balance Amount</label>
                                             <p class="text-danger-800 dark:text-white text-danger" id="balance-amount">₹0
                                             </p>
                                         </div>

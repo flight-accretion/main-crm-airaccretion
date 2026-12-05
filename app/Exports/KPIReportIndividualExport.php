@@ -272,7 +272,7 @@ class KPIReportIndividualExport implements FromCollection, WithHeadings, WithMap
             'Active',
             'Cancelled',
             'Completed',
-            'Conversion Rate (in %)'
+            'Conversion Rate %'
         ];
     }
 
@@ -338,15 +338,15 @@ class KPIReportIndividualExport implements FromCollection, WithHeadings, WithMap
                 $sheet->mergeCells('A' . $summaryStartRow . ':F' . $summaryStartRow);
 
                 $summaryStartRow++;
-                $sheet->setCellValue('A' . $summaryStartRow, 'Target Amount');
+                $sheet->setCellValue('A' . $summaryStartRow, 'Sales Target Amount');
                 $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['target_amount'], 2));
 
                 $summaryStartRow++;
-                $sheet->setCellValue('A' . $summaryStartRow, 'Achieved Amount');
+                $sheet->setCellValue('A' . $summaryStartRow, 'Sales Achievement Amount');
                 $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['achieved_amount'], 2));
 
                 $summaryStartRow++;
-                $sheet->setCellValue('A' . $summaryStartRow, 'Remaining Amount');
+                $sheet->setCellValue('A' . $summaryStartRow, 'Remaining Sales Target Amount');
                 $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['remaining_amount'], 2));
 
                 // Style summary section

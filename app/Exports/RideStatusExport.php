@@ -315,7 +315,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             'Vendor Name',
             'Assigned Rep',
             'Created Date',
-            'Paid/Total',
+            'Customer Received Amount / Total Customer Amount',
             'Status',
         ];
     }

@@ -569,24 +569,24 @@
   </div>
   <div class="pnl-stats">
     <div class="pnl-stat"><span class="pnl-stat-value">{{ $money($profitSummary['revenue']) }}</span><span
-        class="pnl-stat-label">Chargeable booking revenue</span><span class="pnl-stat-help">Final customer booking value
+        class="pnl-stat-label">Chargeable Booking Revenue</span><span class="pnl-stat-help">Final customer booking value
         after customer refunds</span></div>
     <div class="pnl-stat pnl-stat--amber"><span
-        class="pnl-stat-value">{{ $money($profitSummary['vendor_cost']) }}</span><span class="pnl-stat-label">Vendor
-        cost</span><span class="pnl-stat-help">Adjusted vendor payable in the report</span></div>
+        class="pnl-stat-value">{{ $money($profitSummary['vendor_cost']) }}</span><span class="pnl-stat-label">Booking Vendor
+        Cost</span><span class="pnl-stat-help">Adjusted vendor payable in the report</span></div>
     <div class="pnl-stat pnl-stat--green"><span
         class="pnl-stat-value {{ $profitSummary['gross_profit'] < 0 ? 'pnl-negative' : 'pnl-positive' }}">{{ $signedMoney($profitSummary['gross_profit']) }}</span><span
-        class="pnl-stat-label">Gross profit</span><span class="pnl-stat-help">Before overhead and operating
+        class="pnl-stat-label">Booking Profit/Loss</span><span class="pnl-stat-help">Before overhead and operating
         expenses</span></div>
     <div class="pnl-stat pnl-stat--red"><span
         class="pnl-stat-value {{ $profitSummary['gross_margin'] < 0 ? 'pnl-negative' : '' }}">{{ number_format($profitSummary['gross_margin'], 1) }}%</span><span
-        class="pnl-stat-label">Gross margin</span><span class="pnl-stat-help">Profit divided by chargeable booking
+        class="pnl-stat-label">Booking Profit Margin %</span><span class="pnl-stat-help">Profit divided by chargeable booking
         revenue</span></div>
   </div>
   <div class="pnl-analysis-grid">
     <section class="pnl-analysis">
       <h4>Profitability by product</h4>
-      <p>Gross profit from the records in this report.</p>
+      <p>Booking Profit/Loss from the records in this report.</p>
       <div class="pnl-bars">@forelse($productBreakdown as $product)
         <div class="pnl-bar-row"><span>{{ $product->product }}</span>
           <div class="pnl-track">
@@ -695,9 +695,9 @@
           <tr>
             <th style="width:22%">Customer / product</th>
             <th style="width:18%">Vendor</th>
-            <th style="width:14%;text-align:right">Booking revenue</th>
-            <th style="width:14%;text-align:right">Vendor cost</th>
-            <th style="width:18%;text-align:right">Profit / margin</th>
+            <th style="width:14%;text-align:right">Chargeable Booking Revenue</th>
+            <th style="width:14%;text-align:right">Booking Vendor Cost</th>
+            <th style="width:18%;text-align:right">Booking Profit/Loss / Booking Profit Margin %</th>
             <th style="width:14%">Details</th>
           </tr>
         </thead>
@@ -709,7 +709,7 @@
             <td><span class="pnl-line">{{ $row->vendor_name }}</span><span class="pnl-sub">Paid
                 {{ $row->paid_date }}</span></td>
             <td style="text-align:right"><span class="pnl-money">{{ $money($row->booking_revenue_amount) }}</span><span
-                class="pnl-sub">Cash received {{ $money($row->client_received_amount) }}</span></td>
+                class="pnl-sub">Customer Received Amount {{ $money($row->client_received_amount) }}</span></td>
             <td style="text-align:right"><span class="pnl-money">{{ $money($row->vendor_amount) }}</span></td>
             <td style="text-align:right"><span
                 class="pnl-money {{ $row->profit_loss < 0 ? 'pnl-negative' : 'pnl-positive' }}">{{ $signedMoney($row->profit_loss) }}</span><span
@@ -734,10 +734,10 @@
         <div class="pnl-mobile-grid">
           <div><span>Vendor</span><b>{{ $row->vendor_name }}</b></div>
           <div><span>Paid date</span><b>{{ $row->paid_date }}</b></div>
-          <div><span>Chargeable booking revenue</span><b>{{ $money($row->booking_revenue_amount) }}</b><span>Cash
-              received</span><b>{{ $money($row->client_received_amount) }}</b></div>
-          <div><span>Vendor cost</span><b>{{ $money($row->vendor_amount) }}</b></div>
-          <div><span>Gross profit</span><b
+          <div><span>Chargeable Booking Revenue</span><b>{{ $money($row->booking_revenue_amount) }}</b><span>Customer
+              Received Amount</span><b>{{ $money($row->client_received_amount) }}</b></div>
+          <div><span>Booking Vendor Cost</span><b>{{ $money($row->vendor_amount) }}</b></div>
+          <div><span>Booking Profit/Loss</span><b
               class="{{ $row->profit_loss < 0 ? 'pnl-negative' : 'pnl-positive' }}">{{ $signedMoney($row->profit_loss) }}</b>
           </div>
           <div><span>Sales person</span><b>{{ $row->sales_person_name }}</b></div>

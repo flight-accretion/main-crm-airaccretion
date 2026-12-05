@@ -114,7 +114,7 @@
                     <span class="hr-meta">{{ $reportLabel }}</span>
                 </div>
                 <div class="hr-account-row">
-                    <div><h3>Earned incentive &middot; {{ $reportPeriod->format('M Y') }}</h3>
+                    <div><h3>Total Incentive Amount &middot; {{ $reportPeriod->format('M Y') }}</h3>
                         <p>{{ $incentiveSummary ? ($incentiveSummary['error'] ?: $incentiveSummary['earning'].' earning / '.$incentiveSummary['configured'].' configured employees') : 'Select dates within one month' }}</p>
                     </div>
                     <span class="hr-tag hr-tag-neutral">{{ $incentiveSummary && $incentiveSummary['amount'] !== null ? 'Rs. '.number_format($incentiveSummary['amount'], 2) : 'N/A' }}</span>
@@ -128,8 +128,8 @@
                     <span class="hr-tag hr-tag-neutral">{{ $pendingManualKpis !== null ? number_format($pendingManualKpis) : 'N/A' }}</span>
                 </div>
                 <div class="hr-target-summary">
-                    <div><span>Monthly target</span><strong>{{ $targetAvailable ? 'Rs. ' . number_format($salesTarget, 2) : 'N/A' }}</strong></div>
-                    <div><span>Selected-period sales</span><strong>{{ $targetAvailable ? 'Rs. ' . number_format($salesAchieved, 2) : 'N/A' }}</strong></div>
+                    <div><span>Sales Target Amount</span><strong>{{ $targetAvailable ? 'Rs. ' . number_format($salesTarget, 2) : 'N/A' }}</strong></div>
+                    <div><span>Sales Achievement Amount</span><strong>{{ $targetAvailable ? 'Rs. ' . number_format($salesAchieved, 2) : 'N/A' }}</strong></div>
                 </div>
             </section>
         </div>

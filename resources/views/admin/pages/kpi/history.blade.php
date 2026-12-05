@@ -29,21 +29,21 @@
             <div class="hp-stat"><span>Average KPI</span><strong>{{ $scored->isEmpty() ? 'N/A' : number_format($scored->avg('score'),1).' / 5' }}</strong><small>Recorded months only &middot; {{ $scored->count() }} of {{ $rows->count() }}</small></div>
             <div class="hp-stat"><span>Latest KPI</span><strong>{{ $latest['score'] === null ? 'N/A' : $latest['score'].' / 5' }}</strong><small>{{ $latest['label'] }} &middot; {{ $latest['source'] }}</small></div>
             @if($hasTarget)
-                <div class="hp-stat"><span>Total target</span><strong>{{ $statMoney($rows->sum('target')) }}</strong><small>{{ $targetRows->count() }} assigned months in period</small></div>
-                <div class="hp-stat"><span>Sales achieved</span><strong>{{ $statMoney($rows->sum('achieved')) }}</strong><small>{{ $rows->sum('target') > 0 ? number_format($rows->sum('achieved')/$rows->sum('target')*100,1).'% of target' : 'No positive target amount' }}</small></div>
+                <div class="hp-stat"><span>Sales Target Amount</span><strong>{{ $statMoney($rows->sum('target')) }}</strong><small>{{ $targetRows->count() }} assigned months in period</small></div>
+                <div class="hp-stat"><span>Sales Achievement Amount</span><strong>{{ $statMoney($rows->sum('achieved')) }}</strong><small>{{ $rows->sum('target') > 0 ? number_format($rows->sum('achieved')/$rows->sum('target')*100,1).'% of target' : 'No positive target amount' }}</small></div>
             @endif
         </div>
         <div class="hp-charts {{ $hasTarget ? '' : 'hp-single-chart' }}">
         <section class="hp-section"><div class="hp-section-heading"><h2>KPI score</h2><span class="hp-badge">Out of 5</span></div><div data-history-chart="kpi" class="hp-chart"></div><div class="hp-chart-foot"><span><b class="hp-dot"></b>Scored month</span><span><b class="hp-dot hp-unscored"></b>Not scored &middot; shown at 0</span></div></section>
         @if($hasTarget)
-            <section class="hp-section"><div class="hp-section-heading"><h2>Target vs achieved</h2><span class="hp-badge">INR lakh</span></div><div data-history-chart="target" class="hp-chart"></div><div class="hp-chart-foot"><span><b class="hp-swatch hp-target"></b>Target</span><span><b class="hp-swatch hp-achieved"></b>Achieved <b class="hp-swatch hp-met"></b>&ge;100%</span><span>- = no target assigned</span></div></section>
+            <section class="hp-section"><div class="hp-section-heading"><h2>Sales Target Amount / Sales Achievement Amount</h2><span class="hp-badge">INR lakh</span></div><div data-history-chart="target" class="hp-chart"></div><div class="hp-chart-foot"><span><b class="hp-swatch hp-target"></b>Sales Target Amount</span><span><b class="hp-swatch hp-achieved"></b>Sales Achievement Amount <b class="hp-swatch hp-met"></b>&ge;100%</span><span>- = no target assigned</span></div></section>
         @endif
         </div>
         <section class="hp-section hp-breakdown"><div class="hp-section-heading"><h2>Monthly breakdown</h2><span class="hp-badge">{{ $rows->count() }} months</span></div>
-            <table class="hp-history-table"><thead><tr><th>Month</th><th>KPI score</th><th>Score source</th>@if($hasTarget)<th>Target</th><th>Achieved</th><th>Achievement</th>@endif<th>Period status</th></tr></thead><tbody>
+            <table class="hp-history-table"><thead><tr><th>Month</th><th>KPI score</th><th>Score source</th>@if($hasTarget)<th>Sales Target Amount</th><th>Sales Achievement Amount</th><th>Sales Target Achievement %</th>@endif<th>Period status</th></tr></thead><tbody>
             @foreach($rows->reverse() as $row)
                 <tr class="{{ $row['score'] === null && $row['target'] === null ? 'hp-missing' : '' }}"><td data-label="Month">{{ $row['label'] }}</td><td data-label="KPI score">{{ $row['score'] === null ? 'Not available' : $row['score'].' / 5' }}</td><td data-label="Score source"><span class="hp-badge {{ $row['source'] === 'Finalized' ? 'hp-finalized' : '' }}">{{ $row['source'] }}</span></td>
-                @if($hasTarget)<td data-label="Target">{{ $money($row['target']) }}</td><td data-label="Achieved">{{ $row['achieved'] === null ? '-' : $money($row['achieved']) }}</td><td data-label="Achievement">{{ $row['achievement'] === null ? '-' : number_format($row['achievement'],1).'%' }}</td>@endif
+                @if($hasTarget)<td data-label="Sales Target Amount">{{ $money($row['target']) }}</td><td data-label="Sales Achievement Amount">{{ $row['achieved'] === null ? '-' : $money($row['achieved']) }}</td><td data-label="Sales Target Achievement %">{{ $row['achievement'] === null ? '-' : number_format($row['achievement'],1).'%' }}</td>@endif
                 <td data-label="Period status"><span class="hp-badge {{ $row['period_status'] === 'Month to date' ? 'hp-mtd' : ($row['score'] === null && $row['target'] === null ? 'hp-not-scored' : 'hp-finalized') }}">{{ $row['period_status'] === 'Month to date' ? $row['period_status'] : ($row['score'] === null && $row['target'] === null ? 'Not scored' : $row['period_status']) }}</span></td></tr>
             @endforeach
             </tbody></table>

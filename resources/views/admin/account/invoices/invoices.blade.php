@@ -86,8 +86,8 @@
                                         id="modal-ride-status">-</span>
                                 </div>
                                 <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                    <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Payment
-                                        Progress</label>
+                                    <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Payment
+                                        Progress %</label>
                                     <div class="flex items-center gap-x-3 whitespace-nowrap w-full mb-4">
                                         <div class="ti-main-progress w-full progress bg-gray-200 dark:bg-bodybg">
                                             <div class="ti-main-progress-bar bg-primary text-xs text-white text-center"
@@ -1122,31 +1122,31 @@
                             <p class="text-gray-800 dark:text-white">${v.name || 'N/A'}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Original Amount</label>
+                            <label class="ti-form-label">Original Vendor Amount</label>
                             <p class="text-gray-800">₹${formatNumber(v.original_amount ?? v.total_amount ?? 0)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Final Payable</label>
+                            <label class="ti-form-label">Final Vendor Payable</label>
                             <p class="text-gray-800">₹${formatNumber(finalPayable)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Gross Paid</label>
+                            <label class="ti-form-label">Gross Vendor Paid Amount</label>
                             <p class="text-gray-800">₹${formatNumber(grossPaid)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Vendor Refund</label>
+                            <label class="ti-form-label">Vendor Refund Received</label>
                             <p class="text-success">₹${formatNumber(refunded)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Net Paid</label>
+                            <label class="ti-form-label">Net Vendor Paid Amount</label>
                             <p class="text-success">₹${formatNumber(paid)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Balance</label>
+                            <label class="ti-form-label">Vendor Balance Amount</label>
                             <p class="text-danger">₹${formatNumber(balance)}</p>
                         </div>
                         <div class="xl:col-span-4 col-span-12">
-                            <label class="ti-form-label">Refund Due</label>
+                            <label class="ti-form-label">Vendor Refund Due</label>
                             <p class="text-danger">₹${formatNumber(refundDue)}</p>
                         </div>
                     </div>

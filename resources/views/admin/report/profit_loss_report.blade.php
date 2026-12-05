@@ -153,12 +153,12 @@
               <tr class="border-b border-defaultborder">
                 <th>S.No</th>
                 <th scope="col" class="text-start">Customer Name</th>
-                <th scope="col" class="text-start">Client Received Amount</th>
+                <th scope="col" class="text-start">Customer Received Amount</th>
                 <th scope="col" class="text-start">Paid Date</th>
                 <th scope="col" class="text-start">Vendor Name</th>
-                <th scope="col" class="text-start">Vendor Amount</th>
-                <th scope="col" class="text-start">Profit/Loss</th>
-                <th scope="col" class="text-start">Profit/Loss %</th>
+                <th scope="col" class="text-start">Booking Vendor Cost</th>
+                <th scope="col" class="text-start">Booking Profit/Loss</th>
+                <th scope="col" class="text-start">Booking Profit Margin %</th>
                 <th scope="col" class="text-start">Sales Person</th>
                 <th scope="col" class="text-start">Manager</th>
               </tr>

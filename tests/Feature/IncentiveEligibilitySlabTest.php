@@ -296,7 +296,7 @@ class IncentiveEligibilitySlabTest extends TargetIncentiveReportTest
         $paidDateColumn = array_search('Paid Date', $rows[0], true);
         $this->assertNotFalse($paidDateColumn);
         $this->assertSame('05-11-2026', $csv[$paidDateColumn]);
-        $this->assertSame(500.0, $this->amount($csv[array_search('Received Amount', $rows[0], true)]));
+        $this->assertSame(500.0, $this->amount($csv[array_search('Customer Received Amount', $rows[0], true)]));
         $path = tempnam(sys_get_temp_dir(), 'parity-');
         try {
             file_put_contents($path, $this->download('excel'));

@@ -722,7 +722,7 @@
                                         <i class="ri-list-check-2 text-primary"></i> Service & Discount Breakdown
                                     </h6>
                                     <button type="button" id="edit_total_btn" class="ti-btn ti-btn-warning">
-                                        <i class="ri-edit-line"></i> Edit Total Amount
+                                        <i class="ri-edit-line"></i> Edit Total Customer Amount
                                     </button>
                                 </div>
                                 <div class="table-responsive">
@@ -730,9 +730,9 @@
                                         <thead class="bg-primary text-white">
                                             <tr>
                                                 <th>Service / Extra Service</th>
-                                                <th class="text-end">Original Amount</th>
+                                                <th class="text-end">Original Customer Amount</th>
                                                 <th class="text-end" style="width: 180px;">Discount Amount</th>
-                                                <th class="text-end">Final Amount</th>
+                                                <th class="text-end">Total Customer Amount</th>
                                                 <th class="text-center">Remove</th>
                                             </tr>
                                         </thead>
@@ -785,7 +785,7 @@
                         <!-- Payment Fields - Shown only for payment-related statuses -->
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12"
                             id="received_amount_field" style="display: none;">
-                            <label for="received_amount" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Received
+                            <label for="received_amount" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Installment
                                 Amount<span class="text-danger">*</span></label>
                             <input type="number" step="0.01" class="form-control rounded-sm form-control-sm"
                                 id="received_amount" name="received_amount" value="{{ old('received_amount') }}">
@@ -872,7 +872,7 @@
                         <!-- Pending Amount (non-editable) - shown for payment statuses -->
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12"
                             id="pending_amount_container" style="display: none;">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Pending Amount</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Balance Amount</label>
                             <input type="text" readonly id="pending_amount_display"
                                 class="form-control rounded-sm form-control-sm cursor-not-allowed"
                                 value="₹{{ number_format($pendingAmount, 2) }}" style="background-color: lightgray;">
@@ -4073,7 +4073,7 @@ function reconcileManualBookingTotal(manualTotal) {
                     // Reset received amount label
                     const receivedAmountLabel = document.querySelector('label[for="received_amount"]');
                     if (receivedAmountLabel) {
-                        receivedAmountLabel.innerHTML = 'Received Amount<span class="text-danger">*</span>';
+                        receivedAmountLabel.innerHTML = 'Customer Installment Amount<span class="text-danger">*</span>';
                     }
 
                     // Restore received amount interactivity

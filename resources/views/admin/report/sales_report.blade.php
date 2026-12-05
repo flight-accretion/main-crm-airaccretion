@@ -233,10 +233,10 @@
                 <th data-priority="2">Client Name</th>
                 <th data-priority="3">Email</th>
                 <th data-priority="4">Contact</th>
-                <th data-priority="5">Received Amount</th>
-                <th data-priority="6">Pending Amount</th>
-                <th data-priority="7">Total Amount</th>
-                <th data-priority="8">Refund Amount</th>
+                <th data-priority="5">Customer Received Amount</th>
+                <th data-priority="6">Customer Balance Amount</th>
+                <th data-priority="7">Total Customer Amount</th>
+                <th data-priority="8">Legacy Processed Customer Refund Amount</th>
                 <th data-priority="9">Sales Amount</th>
                 <th data-priority="10">Sales Person</th>
                 <th data-priority="11">Product Name</th>

@@ -30,9 +30,9 @@
     <div class="header">
         <div class="company-name">ACCRETION AVIATION</div>
         <div class="voucher-title">
-            @if($voucher->lead->rideSegments->count() > 0)
+            @if($voucher->lead->activeVoucherRideSegments->count() > 0)
                 @php
-                    $firstService = $voucher->lead->rideSegments->first();
+                    $firstService = $voucher->lead->activeVoucherRideSegments->first();
                     $serviceName = strtoupper($firstService->service->service_name ?? 'SERVICE VOUCHER');
                 @endphp
                 {{ $serviceName }} VOUCHER
@@ -70,7 +70,7 @@
     @endif
 
     <!-- Travel Details - Multiple Trips -->
-    @foreach($voucher->lead->rideSegments as $index => $ride)
+    @foreach($voucher->lead->activeVoucherRideSegments as $index => $ride)
     <div class="section">
         <div class="section-title">TRAVEL DETAILS - TRIP {{ $index + 1 }}</div>
         

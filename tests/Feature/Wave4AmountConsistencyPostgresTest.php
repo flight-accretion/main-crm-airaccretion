@@ -552,7 +552,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'to_date' => '2026-10-20 10:00:00', 'is_tba' => false]);
         $this->followup($lead, ['status' => 5], 1);
 
-        $payload['rides'] = [['from_place' => 'Goa', 'to_place' => 'Pune', 'service_date' => '2026-10-20',
+        $payload['rides'] = [['id' => $ride->id, 'from_place' => 'Goa', 'to_place' => 'Pune', 'service_date' => '2026-10-20',
             'time_from' => '09:00', 'time_to' => '10:00']];
         $this->post(route('admin.vouchers.store'), $payload)->assertRedirect()->assertSessionHas('error');
         $this->assertSame('Mumbai', $ride->fresh()->from_place);
@@ -650,24 +650,24 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'user_type_id' => $type->id, 'status' => 1]);
     }
 
-    // T-048 + T-069: two distinct metrics, exact owner spelling, P&L navigation, no duplicated card.
-    public function test_owner_cards_show_booking_profit_and_commision_earned_once_with_pl_links(): void
+    // T-048 + T-069: two distinct metrics, approved labels, P&L navigation, no duplicated card.
+    public function test_owner_cards_show_booking_and_earned_revenue_profit_loss_once_with_pl_links(): void
     {
         $html = $this->actingAs($this->ownerUser())
             ->get(route('admin.owner.dashboard', ['month' => '2026-10']))->assertOk()->getContent();
         // Both P&L cards open P&L for the Owner's selected reporting period.
         $profitLossUrl = e(route('admin.report.profit-loss', ['period' => 'monthly', 'month' => '2026-10']));
 
-        $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Commision earned</span>'));
-        $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Booking Profit</span>'));
+        $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Earned Revenue Profit/Loss</span>'));
+        $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Booking Profit/Loss</span>'));
         $this->assertStringNotContainsString('Commission earned', $html);
         $this->assertMatchesRegularExpression(
-            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Commision earned~', $html);
+            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Earned Revenue Profit/Loss Report"~', $html);
         $this->assertMatchesRegularExpression(
-            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Booking Profit~', $html);
+            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Booking Profit/Loss in the Profit and Loss Report"~', $html);
         $this->assertStringContainsString('class="ow-grid ow-kpi-row"', $html);
 
-        // Different metrics: Booking Profit (chargeable - vendor) vs Commision earned (min(cash, chargeable) - vendor).
+        // Booking profit uses chargeable revenue. Earned-revenue profit uses the lesser of cash and chargeable revenue.
         [$lead, $followup] = $this->ownBooking(28000);
         $this->vendorPayable($lead, 20000);
         $this->approve($followup, 14000, '2026-10-10');

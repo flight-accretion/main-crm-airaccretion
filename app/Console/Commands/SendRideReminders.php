@@ -49,6 +49,7 @@ class SendRideReminders extends Command
 
             // Cancelled rides are excluded here so they never use up the batch limit.
             $rides = LeadRide::whereBetween('from_date', [$from, $to])
+                ->active()
                 ->whereLeadNotCancelled()
                 ->with('enquiry.client', 'enquiry.vouchers', 'serviceAddress')
                 ->orderBy('from_date')

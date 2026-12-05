@@ -67,7 +67,7 @@ class IncentivePageTest extends TargetIncentiveReportTest
         $data=$this->page()->getData();$data['errors']=new \Illuminate\Support\ViewErrorBag();
         $source=str_replace(["@extends('admin.layouts.header')","@section('content')","@endsection"],'',file_get_contents(resource_path('views/admin/targets/incentives.blade.php')));
         $html=\Illuminate\Support\Facades\Blade::render($source,$data);
-        foreach(['Target Amount','Achieved Sales Amount','Achievement (%)','Earned Incentive','data-download-person','id="target-export"'] as $text)$this->assertSame(true,str_contains($html,$text));
+        foreach(['<th>Sales Target Amount</th>','<th>Sales Achievement Amount</th>','<th>Sales Target Achievement %</th>','<th>Total Incentive Amount</th>','data-download-person','id="target-export"'] as $text)$this->assertSame(true,str_contains($html,$text));
         $this->assertSame(false,str_contains($html,'@selected'));
         $dir=getenv('CRM_INCENTIVE_PAGE_DIR');
         if($dir)file_put_contents($dir.'/incentives.html','<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#f4f5f7;font:14px Arial}.crm-targets{max-width:1440px;margin:auto}</style></head><body>'.$html.'</body></html>');

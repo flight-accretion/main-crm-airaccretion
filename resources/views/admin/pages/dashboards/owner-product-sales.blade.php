@@ -262,7 +262,7 @@
 
                 <div class="ow-ps-stat">
 
-                    <span>Achieved Sales</span>
+                    <span>Sales Amount</span>
 
                     <strong>
                         &#8377;{{ number_format(
@@ -311,6 +311,13 @@
         </section>
 
         <section class="ow-grid ow-row" aria-label="Product sales financial metrics">
+            @php
+                $productMetricLabels = [
+                    'Effective Received Cash' => 'Customer Received Amount',
+                    'Profit Amount' => 'Product Sales Profit Amount',
+                    'Profit %' => 'Product Sales Profit Margin %',
+                ];
+            @endphp
             @foreach([
                 'Effective Received Cash' => $report['received'],
                 'Adjusted Vendor Cost' => $report['vendor_cost'],
@@ -318,7 +325,7 @@
             ] as $label => $amount)
                 <div class="ow-card s4">
                     <div class="ow-ps-stat">
-                        <span>{{ $label }}</span>
+                        <span>{{ $productMetricLabels[$label] ?? $label }}</span>
                         <strong>&#8377;{{ number_format($amount, 2) }}</strong>
                     </div>
                 </div>
@@ -329,7 +336,7 @@
             ] as $label => $percentage)
                 <div class="ow-card s4">
                     <div class="ow-ps-stat">
-                        <span>{{ $label }}</span>
+                        <span>{{ $productMetricLabels[$label] ?? $label }}</span>
                         <strong>{{ $percentage === null ? 'N/A' : number_format($percentage, 2) . '%' }}</strong>
                     </div>
                 </div>

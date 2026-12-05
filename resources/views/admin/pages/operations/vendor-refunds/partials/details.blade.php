@@ -62,11 +62,11 @@
                     <div class="grid grid-cols-12 gap-6">
                         @foreach ([
                             'vr-original-amount' => 'Original Vendor Amount',
-                            'vr-cancellation-amount' => 'Cancellation Amount',
-                            'vr-gross-paid' => 'Total Paid To Vendor',
-                            'vr-refund-received' => 'Refund Received',
-                            'vr-net-paid' => 'Net Paid To Vendor',
-                            'vr-refund-due' => 'Refund Due',
+                            'vr-cancellation-amount' => 'Vendor Cancellation Charge',
+                            'vr-gross-paid' => 'Gross Vendor Paid Amount',
+                            'vr-refund-received' => 'Vendor Refund Received',
+                            'vr-net-paid' => 'Net Vendor Paid Amount',
+                            'vr-refund-due' => 'Vendor Refund Due',
                         ] as $id => $label)
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">{{ $label }}</label>

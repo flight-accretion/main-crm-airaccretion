@@ -69,9 +69,9 @@ class SidebarPendingCounts
                     ->whereRaw('lead_followups.created_at = (select max(latest_invoice_followups.created_at) from lead_followups as latest_invoice_followups where latest_invoice_followups.lead_id = lead_followups.lead_id)'))
                 ->whereDoesntHave('invoice')->count(),
 
-                'exceptional' => app(
-                    \App\Services\ExceptionalOpenCases::class
-                )->pendingCount(),
+            'exceptional' => app(
+                \App\Services\ExceptionalOpenCases::class
+              )->rows()->count(),
 
         };
     }

@@ -20,6 +20,7 @@ class UpcomingRidesDesignTest extends KpiFeatureTestCase
         parent::setUp();
         Schema::create('lead_rides', function (Blueprint $table) {
             $table->uuid('id')->primary(); $table->uuid('lead_id'); $table->dateTime('from_date'); $table->dateTime('to_date')->nullable();
+            $table->timestamp('cancelled_at')->nullable();
             $table->string('from_place')->nullable(); $table->string('to_place')->nullable(); $table->timestamps();
         });
         Schema::create('vouchers', function (Blueprint $table) {$table->uuid('id')->primary(); $table->uuid('lead_id'); $table->timestamps();});

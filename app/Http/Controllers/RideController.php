@@ -819,6 +819,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             ->whereBetween(DB::raw('DATE(from_date)'), [$fromDate->toDateString(), $toDate->toDateString()])
             ->whereHas('enquiry.vouchers')
             // Cancelled rides never show, whatever status filter is used.
+            ->active()
             ->whereLeadNotCancelled();
 
         $currentUser = $request->user();
@@ -1153,6 +1154,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             ->whereNotNull('from_date')
             ->whereHas('enquiry.vouchers')
             // Cancelled rides never show on the calendar.
+            ->active()
             ->whereLeadNotCancelled()
             ->orderBy('from_date', 'asc');
 

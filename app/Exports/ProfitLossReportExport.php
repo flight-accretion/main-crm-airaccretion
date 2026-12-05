@@ -513,11 +513,11 @@ if (
         return [
             'Customer Name',
             'Chargeable Booking Amount',
-            'Cash Received Amount',
+            'Customer Received Amount',
             'Vendor Name',
             'Vendor Amount',
-            'Profit/Loss',
-            'Profit/Loss %',
+            'Booking Profit/Loss',
+            'Booking Profit Margin %',
             'Sales Person',
             'Manager',
         ];

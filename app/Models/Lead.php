@@ -106,6 +106,15 @@ class Lead extends Model
         return $this->hasMany(LeadRide::class, 'lead_id');
     }
 
+    public function activeVoucherRideSegments()
+    {
+        return $this->hasMany(LeadRide::class, 'lead_id')
+            ->whereNull('cancelled_at')
+            ->orderBy('from_date')
+            ->orderBy('created_at')
+            ->orderBy('id');
+    }
+
     public function getProductsAttribute()
     {
         return $this->getProductsCollection();

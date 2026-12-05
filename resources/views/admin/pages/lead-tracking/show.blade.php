@@ -242,8 +242,8 @@
                                 <th>Followed By</th>
                                 <th>Status</th>
                                 <th>Next Follow-up Date</th>
-                                <th>Amount</th>
-                                <th>Received</th>
+                                <th>Historical Customer Price</th>
+                                <th>Legacy Recorded Customer Receipt Amount</th>
                                 <th>Note</th>
                             </tr>
                         </thead>
@@ -307,19 +307,19 @@
                 <div class="grid grid-cols-12 gap-4">
                     <div class="xl:col-span-4 col-span-12">
                         <div class="border p-4 rounded">
-                            <p class="text-muted mb-1">Total Amount</p>
+                            <p class="text-muted mb-1">Total Customer Amount</p>
                             <h4 class="font-bold text-primary">₹{{ number_format($totalAmount, 2) }}</h4>
                         </div>
                     </div>
                     <div class="xl:col-span-4 col-span-12">
                         <div class="border p-4 rounded">
-                            <p class="text-muted mb-1">Received Amount</p>
+                            <p class="text-muted mb-1">Customer Received Amount</p>
                             <h4 class="font-bold text-success">₹{{ number_format($receivedAmount, 2) }}</h4>
                         </div>
                     </div>
                     <div class="xl:col-span-4 col-span-12">
                         <div class="border p-4 rounded">
-                            <p class="text-muted mb-1">Balance Amount</p>
+                            <p class="text-muted mb-1">Customer Balance Amount</p>
                             <h4 class="font-bold text-warning">₹{{ number_format($balanceAmount, 2) }}</h4>
                         </div>
                     </div>
@@ -346,7 +346,7 @@
                             <tr>
                                 <th>S.No</th>
                                 <th>Date</th>
-                                <th>Amount</th>
+                                <th>Customer Installment Amount</th>
                                 <th>Payment Method</th>
                                 <th>Note</th>
                             </tr>
@@ -393,7 +393,7 @@
                             <tr>
                                 <th>S.No</th>
                                 <th>Date</th>
-                                <th>Amount</th>
+                                <th>Customer Installment Amount</th>
                                 <th>Payment Method</th>
                                 <th>Reason</th>
                             </tr>
@@ -436,13 +436,13 @@
                             <tr>
                                 <th>S.No</th>
                                 <th>Vendor Name</th>
-                                <th>Original Amount</th>
-                                <th>Final Payable</th>
-                                <th>Gross Paid</th>
-                                <th>Vendor Refund</th>
-                                <th>Net Paid</th>
-                                <th>Balance</th>
-                                <th>Refund Due</th>
+                                <th>Original Vendor Amount</th>
+                                <th>Final Vendor Payable</th>
+                                <th>Gross Vendor Paid Amount</th>
+                                <th>Vendor Refund Received</th>
+                                <th>Net Vendor Paid Amount</th>
+                                <th>Vendor Balance Amount</th>
+                                <th>Vendor Refund Due</th>
                                 <th>Status</th>
                             </tr>
                         </thead>
@@ -508,19 +508,19 @@
                     </div>
                     <div class="xl:col-span-3 col-span-12">
                         <div class="border p-4 rounded bg-success-transparent">
-                            <p class="text-muted mb-1">Net Paid to Vendors</p>
+                            <p class="text-muted mb-1">Net Vendor Paid Amount</p>
                             <h4 class="font-bold">₹{{ number_format($vendorPaymentSummary['paid'], 2) }}</h4>
                         </div>
                     </div>
                     <div class="xl:col-span-3 col-span-12">
                         <div class="border p-4 rounded bg-success-transparent">
-                            <p class="text-muted mb-1">Vendor Refund</p>
+                            <p class="text-muted mb-1">Vendor Refund Received</p>
                             <h4 class="font-bold">₹{{ number_format($vendorPaymentSummary['refunded'] ?? 0, 2) }}</h4>
                         </div>
                     </div>
                     <div class="xl:col-span-3 col-span-12">
                         <div class="border p-4 rounded bg-warning-transparent">
-                            <p class="text-muted mb-1">Vendor Balance</p>
+                            <p class="text-muted mb-1">Vendor Balance Amount</p>
                             <h4 class="font-bold">₹{{ number_format($vendorPaymentSummary['balance'], 2) }}</h4>
                         </div>
                     </div>

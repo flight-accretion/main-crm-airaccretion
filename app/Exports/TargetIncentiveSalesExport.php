@@ -9,8 +9,8 @@ class TargetIncentiveSalesExport extends TargetIncentiveExport
     public function headings(): array
     {
         return array_merge((new SalesReportExport())->headings(), [
-            'Individual Incentive', 'Own Incentive', 'Team Incentive', 'Company/Product Incentive',
-            'Total Incentive', 'Incentive Recipients',
+            'Sales Executive Incentive', 'Manager Own Sales Incentive', 'Manager Team Sales Incentive', 'Company/Product Incentive',
+            'Total Incentive Amount', 'Incentive Recipients',
         ]);
     }
 

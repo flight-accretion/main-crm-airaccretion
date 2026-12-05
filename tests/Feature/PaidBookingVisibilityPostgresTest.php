@@ -4,6 +4,7 @@ namespace Tests\Feature;
 use App\Models\{Lead, LeadFollowup, LeadRide, PaymentAuditTrail, User, UserType, Voucher};
 use App\Services\Operations\OperationsLeadEligibilityService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Tests\Support\IsolatedWave2PostgresTestCase;
 
@@ -19,7 +20,9 @@ class PaidBookingVisibilityPostgresTest extends IsolatedWave2PostgresTestCase
     {
         parent::setUp();
         $path = database_path('migrations/2026_11_21_120000_create_customer_payment_reversals.php');
-        if (is_file($path)) (require $path)->up();
+        if (is_file($path) && !Schema::hasTable('customer_payment_reversals')) {
+            (require $path)->up();
+        }
         $this->actingAs(User::where('email', 'super-admin@wave1.invalid')->firstOrFail());
     }
 
@@ -157,6 +160,8 @@ class PaidBookingVisibilityPostgresTest extends IsolatedWave2PostgresTestCase
         [$rescheduled] = $this->booking([7, 10]);
         [$rejectedInstallment] = $this->booking([9, 10]);
         $ride = LeadRide::where('lead_id', $rescheduled->id)->sole();
+        $cancelled = $ride->replicate();
+        $cancelled->forceFill(['id' => (string) Str::uuid(), 'cancelled_at' => now()])->saveQuietly();
         $dates = ['from_date' => now()->toDateString(), 'to_date' => now()->addDays(10)->toDateString()];
         $upcoming = route('admin.rides.upcoming');
         $calendar = route('admin.rides.calendar.events');
@@ -171,10 +176,14 @@ class PaidBookingVisibilityPostgresTest extends IsolatedWave2PostgresTestCase
         $default = $this->get($upcoming.'?'.http_build_query($dates + ['per_page' => 100]))
             ->assertOk()->viewData('ridesData');
         $this->assertTrue($default->contains('lead_id', $rejectedInstallment->id));
+        $this->assertTrue($default->contains('id', $ride->id));
+        $this->assertFalse($default->contains('id', $cancelled->id));
+        $this->assertTrue($rescheduled->rideSegments()->whereKey($cancelled->id)->exists());
 
         $staleEvents = $this->getJson($calendar.'?'.http_build_query($dates + ['status' => 8]))->assertOk()->json();
         $this->assertFalse(collect($staleEvents)->contains('id', $ride->id));
         $events = $this->getJson($calendar.'?'.http_build_query($dates + ['status' => 7]))->assertOk()->json();
+        $this->assertFalse(collect($events)->contains('id', $cancelled->id));
         $event = collect($events)->firstWhere('id', $ride->id);
         $this->assertSame(7, (int) ($event['extendedProps']['statusId'] ?? 0));
     }

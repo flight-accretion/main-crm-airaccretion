@@ -77,10 +77,10 @@
                                             @enderror
                                         </div>
                                         <div class="space-y-2">
-                                            <label class="ti-form-label mb-0">Extra Service Amount *</label>
+                                            <label class="ti-form-label mb-0">Extra Service List Price *</label>
                                             <input type="number" name="extra_service_amount"
                                                 class="ti-form-input extra-service-amount rounded-sm form-control-sm"
-                                                placeholder="Service Amount" value="{{ old('extra_service_amount') }}"
+                                                placeholder="Extra Service List Price" value="{{ old('extra_service_amount') }}"
                                                 min="0" required>
                                             @error('extra_service_amount')
                                                 <span class="text-red-500 text-xs">{{ $message }}</span>
@@ -182,7 +182,7 @@
                                     <th>S.No</th>
                                     <th>Extra Service Name</th>
                                     <th>Description</th>
-                                    <th>Amount</th>
+                                    <th>Extra Service List Price</th>
                                     <th>Status</th>
                                     <th>Actions</th>
                                 </tr>
@@ -346,7 +346,7 @@
 
                                     <div class="space-y-2">
                                         <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Extra Service
-                                            Amount</label>
+                                            List Price</label>
                                         <input type="number" name="extra_service_amount" id="edit_extra_service_amount"
                                             class="ti-form-input rounded-sm form-control-sm" required>
                                     </div>
@@ -414,7 +414,7 @@
 
                                 <div class="space-y-2">
                                     <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Extra Service
-                                        Amount</label>
+                                        List Price</label>
                                     <p class="text-gray-800 dark:text-white" id="view_extra_service_amount"></p>
                                 </div>
 

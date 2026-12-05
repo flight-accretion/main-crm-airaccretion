@@ -42,7 +42,7 @@
 
     // Rides within 48h first (amber rows); otherwise the existing newest-first order is kept.
     $isUrgentLead = fn ($lead) => $lead->vouchers->isEmpty()
-        && $lead->rideSegments->contains(fn ($ride) => !$ride->is_tba && $ride->from_date && $ride->from_date->between(now(), $within48hLimit));
+        && $lead->activeVoucherRideSegments->contains(fn ($ride) => !$ride->is_tba && $ride->from_date && $ride->from_date->between(now(), $within48hLimit));
     $queueLeads = $leads->sortBy(fn ($lead) => $isUrgentLead($lead) ? 0 : 1)->values();
 
     $chipQuery = request()->except(['voucher_state', 'page']);
@@ -240,8 +240,8 @@
                     @foreach ($queueLeads as $enquiry)
                         @php
                             $viewUrl = route('admin.leads.view', $enquiry->id);
-                            $firstSegment = $enquiry->rideSegments->first();
-                            $lastSegment = $enquiry->rideSegments->last();
+                            $firstSegment = $enquiry->activeVoucherRideSegments->first();
+                            $lastSegment = $enquiry->activeVoucherRideSegments->last();
                             $voucher = $enquiry->vouchers->sortByDesc('created_at')->first();
                             $isUrgent = $isUrgentLead($enquiry);
 

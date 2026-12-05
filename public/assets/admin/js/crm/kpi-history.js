@@ -38,8 +38,8 @@
             const plotWidth = width - left - right, plotHeight = height - top - bottom;
             const observed = rows.flatMap(row => target ? [row.target, row.achieved] : [row.score]).filter(value => value !== null);
             const maximum = target ? Math.max(1, Math.ceil(Math.max(0, ...observed) / 100000)) : 5;
-            const svg = node('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': target ? 'Monthly target and achieved sales, INR lakh' : 'Monthly KPI score out of five'});
-            svg.appendChild(node('title', {}, target ? 'Target and achieved sales' : 'KPI history'));
+            const svg = node('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': target ? 'Monthly Sales Target Amount / Sales Achievement Amount, INR lakh' : 'Monthly KPI score out of five'});
+            svg.appendChild(node('title', {}, target ? 'Sales Target Amount / Sales Achievement Amount' : 'KPI history'));
             const detail = document.createElement('p'); detail.className = 'hp-chart-detail';
             detail.setAttribute('aria-live', 'polite');
             container.replaceChildren(svg, detail);
@@ -62,7 +62,7 @@
                     [row.target, row.achieved].forEach((value, series) => {
                         if (value === null) return;
                         const rect = node('rect', {x: xx+(series ? 1 : -bar-1), y: y(value), width: bar, height: Math.max(1,top+plotHeight-y(value)), rx: 2, fill: series ? (row.achievement >= 100 ? 'var(--hp-green)' : 'var(--hp-blue)') : 'var(--hp-navy)', opacity: series ? 1 : 0.22});
-                        rect.appendChild(node('title', {}, row.label + ': ' + (series ? 'Achieved' : 'Target') + ' INR ' + Number(value).toLocaleString('en-IN')));
+                        rect.appendChild(node('title', {}, row.label + ': ' + (series ? 'Sales Achievement Amount' : 'Sales Target Amount') + ' INR ' + Number(value).toLocaleString('en-IN')));
                         svg.appendChild(rect);
                         if (series && row.achievement !== null && (plotWidth/rows.length >= 32 || index % stride === 0)) svg.appendChild(node('text', {x:xx+1+bar/2,y:Math.max(16,y(value)-6),'text-anchor':'middle',style:row.achievement>=100?'fill:var(--hp-green)':''}, Math.round(row.achievement)+'%'));
                     });
@@ -88,7 +88,7 @@
                 const bounds = svg.getBoundingClientRect();
                 const index = Math.max(0, Math.min(rows.length-1, Math.floor((event.clientX-bounds.left-left)/plotWidth*rows.length)));
                 const row = rows[index];
-                detail.textContent = row.label + ' - ' + (target ? row.target === null ? 'Target not assigned' : 'Target INR ' + Number(row.target).toLocaleString('en-IN') + ' | Achieved INR ' + Number(row.achieved).toLocaleString('en-IN') + ' | ' + (row.achievement === null ? 'N/A' : row.achievement + '%') : (row.score === null ? 'Not available' : row.score + '/5') + ' | ' + row.source);
+                detail.textContent = row.label + ' - ' + (target ? row.target === null ? 'Target not assigned' : 'Sales Target Amount INR ' + Number(row.target).toLocaleString('en-IN') + ' | Sales Achievement Amount INR ' + Number(row.achieved).toLocaleString('en-IN') + ' | ' + (row.achievement === null ? 'N/A' : row.achievement + '%') : (row.score === null ? 'Not available' : row.score + '/5') + ' | ' + row.source);
             }
             hit.addEventListener('pointermove', show); hit.addEventListener('pointerdown', show); svg.appendChild(hit);
             if (!observed.length) detail.textContent = 'No recorded KPI scores for this period.';

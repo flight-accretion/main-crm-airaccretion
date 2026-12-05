@@ -30,7 +30,7 @@ class VendorsDesignTest extends TestCase
                 if ($table==='users') $t->uuid('user_type_id');
                 if ($table==='vendors') {
                     $t->uuid('city_id')->nullable(); $t->string('contact_number'); $t->text('address')->nullable(); $t->text('map_link')->nullable(); $t->text('bank_details')->nullable(); $t->string('profile_image')->nullable();
-                    foreach (['product_ids','service_ids','extra_service_ids'] as $column) $t->text($column)->nullable();
+                    foreach (['product_ids','service_ids','extra_service_ids','service_amounts','extra_service_amounts'] as $column) $t->text($column)->nullable();
                 }
             });
         }
@@ -51,10 +51,16 @@ class VendorsDesignTest extends TestCase
     {
         $this->vendor(); $this->vendor(['name'=>'Hotel partner','status'=>0,'email'=>null]);
         $response=$this->get(route('admin.vendors.index'))->assertOk()->assertSee('data-vendor-catalog',false)
-            ->assertSee('<th>Email</th>',false)->assertDontSee('<th>Type</th>',false)->assertDontSee('Open follow-ups')
+            ->assertSee('<th>Email</th>',false)->assertDontSee('Open follow-ups')
             ->assertSee('Deactivate')->assertSee('Activate')->assertSee('view-vendor-btn',false)->assertSee('edit-vendor-btn',false)
             ->assertSee('id="filter-section" hidden',false)->assertSee('No email on file')
             ->assertViewHas('vendorSummary',fn($s)=>$s['total']===2 && $s['active']===1 && $s['inactive']===1 && $s['no_email']===1);
+        // The vendor LISTING must not regain a vendor "Type" column. The pricing
+        // table inside the Add/Edit modals has its own Service/Extra Service
+        // "Type" column, so the check is scoped to the listing table header.
+        $this->assertSame(1, preg_match('#<table id="vendors-table"[^>]*><thead><tr>(.*?)</tr></thead>#s', $response->getContent(), $listingHeader));
+        $this->assertStringContainsString('<th>Email</th>', $listingHeader[1]);
+        $this->assertStringNotContainsString('<th>Type</th>', $listingHeader[1]);
         foreach (['vendor_name','email','product_id','service_id','status'] as $name) $response->assertSee('name="'.$name.'"',false);
         $response->assertSee('id="add-vendor-form-element"',false)->assertSee('name="bank_details"',false)->assertSee('id="edit-vendor-form"',false);
         $this->get(route('admin.vendors.index',['status'=>'0','vendor_name'=>'Hotel']))->assertOk()->assertViewHas('vendors',fn($v)=>$v->total()===1);

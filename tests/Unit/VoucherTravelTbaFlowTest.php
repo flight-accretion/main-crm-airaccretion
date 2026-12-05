@@ -52,14 +52,13 @@ class VoucherTravelTbaFlowTest extends TestCase
         $request = Request::create('/admin/vouchers/store', 'POST', [
             'rides' => [
                 [
+                    'id' => $ride->id,
                     'is_tba' => '1',
                     'service_date' => '2026-10-04',
                     'total_time' => '0.50',
                 ],
             ],
         ]);
-
-        $lead->load('rideSegments');
 
         $method = new ReflectionMethod(VoucherController::class, 'updateTravelInformation');
         $method->setAccessible(true);
@@ -105,6 +104,7 @@ class VoucherTravelTbaFlowTest extends TestCase
             $table->string('to_place')->nullable();
             $table->uuid('service_address_id')->nullable();
             $table->boolean('is_tba')->default(false);
+            $table->timestamp('cancelled_at')->nullable();
             $table->decimal('total_time', 5, 2)->nullable();
             $table->timestamps();
         });

@@ -38,12 +38,12 @@
                         <th>S.No</th>
                         <th>Client Name</th>
                         <th>Vendor Name</th>
-                        <th>Vendor Amount</th>
-                        <th>Cancellation Amount</th>
-                        <th>Gross Paid</th>
-                        <th>Received Amount</th>
-                        <th>Net Paid</th>
-                        <th>Refund Due</th>
+                        <th>Original Vendor Amount</th>
+                        <th>Vendor Cancellation Charge</th>
+                        <th>Gross Vendor Paid Amount</th>
+                        <th>Vendor Refund Received</th>
+                        <th>Net Vendor Paid Amount</th>
+                        <th>Vendor Refund Due</th>
                         <th>Refund Type</th>
                         <th>Refund Date</th>
                         <th>Reason</th>

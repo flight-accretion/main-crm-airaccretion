@@ -146,6 +146,11 @@ class OperationsDashboardFilterTest extends TestCase
 
         $serviceId = $this->enrichLead($matchLead, 'Match Service', 1);
         $this->enrichLead($otherLead, 'Other Service', 3, '2026-11-01');
+        DB::table('lead_rides')->insert([
+            'id' => (string) Str::uuid(), 'lead_id' => $otherLead,
+            'from_date' => '2026-10-15 10:00:00', 'to_date' => '2026-10-15 11:00:00',
+            'cancelled_at' => '2026-09-21 10:00:00',
+        ]);
 
         DB::table('clients')->where('name', 'Filter Other')->update(['contact_number' => '1112223333']);
 
@@ -170,6 +175,11 @@ class OperationsDashboardFilterTest extends TestCase
             $response->assertSee('Filter Match');
             $response->assertDontSee('Filter Other');
         }
+
+        $this->actingAs($viewer)
+            ->get(route('admin.operations.queue', ['review', 'from_service_date' => '2026-10-01',
+                'to_service_date' => '2026-10-31', 'status' => 'pending', 'operations_user_id' => $viewer->id]))
+            ->assertOk()->assertSee('Filter Match')->assertDontSee('Filter Other');
 
         // From service date only: the lead travelling in November matches, October does not.
         $this
@@ -432,6 +442,7 @@ class OperationsDashboardFilterTest extends TestCase
             $table->uuid('lead_id');
             $table->dateTime('from_date')->nullable();
             $table->dateTime('to_date')->nullable();
+            $table->dateTime('cancelled_at')->nullable();
             $table->string('from_place')->nullable();
             $table->string('to_place')->nullable();
             $table->timestamps();

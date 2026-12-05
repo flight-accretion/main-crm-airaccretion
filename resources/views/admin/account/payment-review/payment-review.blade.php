@@ -118,8 +118,8 @@
                             <th>Service date</th>
                             <th class="pr-col-service">Product</th>
                             <th>Payment Reference</th>
-                            <th>Received / Total</th>
-                            <th>Balance</th>
+                            <th>Recorded Customer Receipts / Total Customer Amount</th>
+                            <th>Customer Balance Amount</th>
                             <!-- <th>Status</th> -->
                             <th>Payment status</th>
                             <th class="pr-col-action">Action</th>
@@ -169,11 +169,11 @@
                                         <span class="text-muted">—</span>
                                     @endforelse
                                 </td>
-                                <td data-label="Received / Total">
+                                <td data-label="Recorded Customer Receipts / Total Customer Amount">
                                     <strong>₹{{ number_format($received, 2) }} / ₹{{ number_format($total, 2) }}</strong>
-                                    <small>Approved ₹{{ number_format($receivedApproved, 2) }}</small>
+                                    <small>Approved Customer Receipts ₹{{ number_format($receivedApproved, 2) }}</small>
                                 </td>
-                                <td data-label="Balance">
+                                <td data-label="Customer Balance Amount">
                                     @if((float) $payment->balance > 0)
                                         <span class="pr-tag {{ $received > 0 ? 'amber' : 'red' }}">₹{{ number_format($payment->balance, 2) }}</span>
                                     @else
@@ -246,8 +246,8 @@
             </div>
 
             <div class="pr-verdict">
-                <div class="pr-verdict-cell"><span>Total amount</span><strong id="total-amount">₹0</strong></div>
-                <div class="pr-verdict-cell"><span>Received amount</span><strong class="is-ok" id="paid-amount">₹0</strong></div>
+                <div class="pr-verdict-cell"><span>Total Customer Amount</span><strong id="total-amount">₹0</strong></div>
+                <div class="pr-verdict-cell"><span>Customer Received Amount</span><strong class="is-ok" id="paid-amount">₹0</strong></div>
                 <div class="pr-verdict-cell"><span>Balance</span><strong class="is-due" id="balance-amount">₹0</strong></div>
                 <div class="pr-verdict-note" id="pr-verdict-note" hidden></div>
             </div>

@@ -1,0 +1,595 @@
+
+.vendor-pricing-section {
+    margin-top: 20px;
+    border: 1px solid var(--default-border, #e2e8f0);
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.vendor-pricing-heading {
+    padding: 16px;
+}
+
+.vendor-pricing-heading h6 {
+    margin: 0 0 5px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.vendor-pricing-heading small,
+.vendor-pricing-note {
+    opacity: 0.75;
+    font-size: 12px;
+}
+
+.vendor-pricing-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.vendor-pricing-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.vendor-pricing-table th,
+.vendor-pricing-table td {
+    padding: 12px;
+    text-align: left;
+    vertical-align: middle;
+    border-bottom: 1px solid var(--default-border, #e2e8f0);
+}
+
+.vendor-pricing-table th {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.vendor-pricing-table input,
+.vendor-pricing-table select {
+    width: 100%;
+    min-width: 110px;
+    padding: 8px;
+    border: 1px solid var(--default-border, #d1d5db);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+}
+
+.vendor-pricing-empty {
+    padding: 24px 16px;
+    text-align: center;
+    opacity: 0.7;
+}
+
+.vendor-pricing-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 16px;
+    font-size: 14px;
+}
+
+.vendor-pricing-footer strong {
+    font-size: 18px;
+    color: #16a34a;
+}
+
+.vendor-pricing-note {
+    display: block;
+    padding: 0 16px 14px;
+}
+
+.vendor-pricing-remove {
+    border: 0;
+    background: transparent;
+    color: #dc2626;
+    cursor: pointer;
+    padding: 6px;
+}
+
+@media (max-width: 767px) {
+    .vendor-pricing-table thead {
+        display: none;
+    }
+
+    .vendor-pricing-table,
+    .vendor-pricing-table tbody,
+    .vendor-pricing-table tr,
+    .vendor-pricing-table td {
+        display: block;
+        width: 100%;
+    }
+
+    .vendor-pricing-table tr {
+        padding: 12px;
+        border-bottom: 1px solid var(--default-border, #e2e8f0);
+    }
+
+    .vendor-pricing-table td {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        border: 0;
+        padding: 6px 0;
+    }
+
+    .vendor-pricing-table td::before {
+        content: attr(data-label);
+        font-size: 12px;
+        font-weight: 500;
+        flex: 0 0 38%;
+    }
+
+    .vendor-pricing-table input,
+    .vendor-pricing-table select {
+        min-width: 0;
+        max-width: 60%;
+    }
+
+    .vendor-pricing-footer {
+        padding: 12px;
+    }
+}
+
+
+/* =========================================
+   Vendor Responsive Modal
+   ========================================= */
+
+#edit-vendor.vendor-wide-modal {
+    width: 94vw !important;
+    max-width: 1100px !important;
+    box-sizing: border-box;
+}
+
+#edit-vendor.vendor-wide-modal .ti-offcanvas-header {
+    padding: 18px 24px;
+    border-bottom: 1px solid var(--default-border, #e2e8f0);
+}
+
+#edit-vendor.vendor-wide-modal .edit-vendor-body {
+    padding: 24px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+}
+
+#edit-vendor.vendor-wide-modal .box {
+    margin-bottom: 0;
+}
+
+#edit-vendor.vendor-wide-modal .box-body {
+    padding: 20px;
+}
+
+#edit-vendor.vendor-wide-modal .select2-container {
+    width: 100% !important;
+    max-width: 100%;
+}
+
+#edit-vendor.vendor-wide-modal .vendor-pricing-section {
+    width: 100%;
+    margin-top: 20px;
+}
+
+#edit-vendor.vendor-wide-modal .vendor-pricing-table {
+    min-width: 0;
+}
+
+#edit-vendor.vendor-wide-modal .ti-form-input {
+    width: 100%;
+    min-width: 0;
+}
+
+#edit-vendor.vendor-wide-modal
+#edit-vendor-form > .mt-5 {
+    display: flex;
+    justify-content: flex-end;
+    padding: 16px 0;
+}
+
+#edit-vendor.vendor-wide-modal
+#edit-vendor-form > .mt-5 button {
+    min-width: 150px;
+}
+
+/* Tablet */
+
+@media (max-width: 1024px) {
+    #edit-vendor.vendor-wide-modal {
+        width: 96vw !important;
+        max-width: 900px !important;
+    }
+
+    #edit-vendor.vendor-wide-modal .edit-vendor-body {
+        padding: 16px;
+    }
+}
+
+/* Mobile */
+
+@media (max-width: 767px) {
+    #edit-vendor.vendor-wide-modal {
+        width: 100vw !important;
+        max-width: 100vw !important;
+    }
+
+    #edit-vendor.vendor-wide-modal .ti-offcanvas-header {
+        padding: 14px 16px;
+    }
+
+    #edit-vendor.vendor-wide-modal .edit-vendor-body {
+        padding: 12px;
+    }
+
+    #edit-vendor.vendor-wide-modal .box-body {
+        padding: 12px;
+    }
+
+    #edit-vendor.vendor-wide-modal
+    #edit-vendor-form > .mt-5 button {
+        width: 100%;
+    }
+
+    #edit-vendor.vendor-wide-modal .vendor-pricing-section {
+        margin-top: 14px;
+    }
+}
+
+
+/* Add Vendor Responsive Modal */
+
+#add-vendor-form.vendor-wide-modal {
+    width: 94vw !important;
+    max-width: 1100px !important;
+    box-sizing: border-box;
+}
+
+#add-vendor-form .ti-offcanvas-header {
+    padding: 18px 24px;
+    border-bottom: 1px solid var(--default-border, #e2e8f0);
+}
+
+#add-vendor-form-element {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 24px;
+}
+
+#add-vendor-form-element .box-body {
+    padding: 0;
+}
+
+#add-vendor-form-element .box-body > .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#add-vendor-form-element .grid > div {
+    min-width: 0;
+}
+
+#add-vendor-form-element .select2-container {
+    width: 100% !important;
+    max-width: 100%;
+}
+
+#add-vendor-form-element .vendor-pricing-section {
+    margin-top: 20px;
+}
+
+#add-vendor-form-element .box-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding: 16px 0;
+}
+
+#add-vendor-form-element .box-footer button {
+    min-width: 150px;
+}
+
+@media (max-width: 1024px) {
+    #add-vendor-form.vendor-wide-modal {
+        width: 96vw !important;
+        max-width: 900px !important;
+    }
+
+    #add-vendor-form-element {
+        padding: 16px;
+    }
+}
+
+@media (max-width: 767px) {
+    #add-vendor-form.vendor-wide-modal {
+        width: 100vw !important;
+        max-width: 100vw !important;
+    }
+
+    #add-vendor-form-element {
+        padding: 12px;
+    }
+
+    #add-vendor-form-element .box-body > .grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #add-vendor-form-element .col-span-2 {
+        grid-column: 1 / -1;
+    }
+
+    #add-vendor-form-element .box-footer button {
+        width: 100%;
+    }
+}
+
+
+
+/* =========================================
+   Centered Add / Edit Vendor Modal
+   ========================================= */
+
+#add-vendor-form.vendor-wide-modal,
+#edit-vendor.vendor-wide-modal {
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    right: auto !important;
+    bottom: auto !important;
+
+    transform: translate(-50%, -50%) !important;
+
+    width: calc(100vw - 48px) !important;
+    max-width: 1100px !important;
+
+    height: auto !important;
+    max-height: 90vh !important;
+
+    margin: 0 !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+
+    background: var(--custom-white, #fff);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.22);
+
+    box-sizing: border-box;
+}
+
+/* Only display when modal is open */
+
+#add-vendor-form.vendor-wide-modal.open:not(.hidden),
+#edit-vendor.vendor-wide-modal.open:not(.hidden) {
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+/* Modal header */
+
+#add-vendor-form .ti-offcanvas-header,
+#edit-vendor .ti-offcanvas-header {
+    flex-shrink: 0;
+    padding: 16px 24px !important;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+/* Scrollable modal body */
+
+#add-vendor-form-element,
+#edit-vendor .ti-offcanvas-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    padding: 20px 24px !important;
+    overscroll-behavior: contain;
+}
+
+/* Compact form spacing */
+
+#add-vendor-form-element .box-body > .grid,
+#edit-vendor-form .box-body > .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px !important;
+}
+
+#add-vendor-form-element textarea,
+#edit-vendor-form textarea {
+    min-height: 70px;
+    height: 80px;
+    resize: vertical;
+}
+
+#add-vendor-form-element .grid > div,
+#edit-vendor-form .grid > div {
+    min-width: 0;
+}
+
+/* Footer */
+
+#add-vendor-form-element .box-footer,
+#edit-vendor-form > .mt-5 {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+
+    display: flex;
+    justify-content: flex-end;
+
+    margin-top: 16px;
+    padding: 14px 0 !important;
+
+    background: var(--custom-white, #fff);
+    border-top: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+/* Prevent Select2 selection width overflow */
+
+#add-vendor-form select + .select2-container,
+#edit-vendor select + .select2-container {
+    width: 100% !important;
+    max-width: 100%;
+}
+
+/* Tablet */
+
+@media (max-width: 1024px) {
+    #add-vendor-form.vendor-wide-modal,
+    #edit-vendor.vendor-wide-modal {
+        width: calc(100vw - 40px) !important;
+        max-height: 92vh !important;
+    }
+}
+
+/* Mobile */
+
+@media (max-width: 767px) {
+    #add-vendor-form.vendor-wide-modal,
+    #edit-vendor.vendor-wide-modal {
+        width: calc(100vw - 20px) !important;
+        max-height: 94vh !important;
+        border-radius: 10px !important;
+    }
+
+    #add-vendor-form .ti-offcanvas-header,
+    #edit-vendor .ti-offcanvas-header {
+        padding: 14px 16px !important;
+    }
+
+    #add-vendor-form-element,
+    #edit-vendor .ti-offcanvas-body {
+        padding: 14px !important;
+    }
+
+    #add-vendor-form-element .box-body > .grid,
+    #edit-vendor-form .box-body > .grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px !important;
+    }
+
+    #add-vendor-form-element .col-span-2,
+    #edit-vendor-form .col-span-2 {
+        grid-column: 1 / -1;
+    }
+
+    #add-vendor-form-element .box-footer button,
+    #edit-vendor-form > .mt-5 button {
+        width: 100%;
+    }
+}
+
+
+
+/* Centered View Vendor Modal */
+
+#view-vendor.vendor-wide-modal {
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    right: auto !important;
+    bottom: auto !important;
+
+    transform: translate(-50%, -50%) !important;
+
+    width: calc(100vw - 48px) !important;
+    max-width: 1100px !important;
+
+    height: auto !important;
+    max-height: 90vh !important;
+
+    margin: 0 !important;
+    border-radius: 14px !important;
+    overflow: hidden !important;
+
+    background: var(--custom-white, #fff);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.22);
+    box-sizing: border-box;
+}
+
+#view-vendor.vendor-wide-modal.open:not(.hidden) {
+    display: flex !important;
+    flex-direction: column !important;
+}
+
+/* Fixed Header */
+
+#view-vendor .ti-offcanvas-header {
+    flex-shrink: 0;
+    padding: 16px 24px !important;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+/* Scrollable Content */
+
+#view-vendor .ti-offcanvas-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 20px 24px !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    overscroll-behavior: contain;
+}
+
+#view-vendor .box {
+    margin-bottom: 16px;
+}
+
+#view-vendor .grid > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* Tablet */
+
+@media (max-width: 1024px) {
+    #view-vendor.vendor-wide-modal {
+        width: calc(100vw - 40px) !important;
+        max-height: 92vh !important;
+    }
+}
+
+/* Mobile */
+
+@media (max-width: 767px) {
+    #view-vendor.vendor-wide-modal {
+        width: calc(100vw - 20px) !important;
+        max-height: 94vh !important;
+        border-radius: 10px !important;
+    }
+
+    #view-vendor .ti-offcanvas-header {
+        padding: 14px 16px !important;
+    }
+
+    #view-vendor .ti-offcanvas-body {
+        padding: 14px !important;
+    }
+
+    #view-vendor .grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px !important;
+    }
+}
+
+
+/* Products sit on their own row above Services / Extra Services. */
+#add-vendor-form-element .vendor-products-field,
+#edit-vendor-form .vendor-products-field {
+    grid-column: 1 / -1;
+}
+
+/* Nested pricing validation errors. */
+.vendor-pricing-table input.border-red-500 {
+    border-color: #ef4444;
+}
+
+#edit_pricing_section > .edit-error-msg,
+#add_pricing_section > .text-red-500 {
+    display: block;
+    padding: 0 16px 10px;
+}

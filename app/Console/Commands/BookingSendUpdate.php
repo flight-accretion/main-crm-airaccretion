@@ -86,6 +86,7 @@ class BookingSendUpdate extends Command
             $remaining = $limit - $queued;
 
             $rides = LeadRide::query()
+                ->active()
                 ->select('lead_rides.*')
                 ->with('enquiry.client')
                 ->whereDate('from_date', $targetDate->toDateString())

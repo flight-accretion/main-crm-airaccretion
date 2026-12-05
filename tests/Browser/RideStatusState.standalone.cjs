@@ -44,7 +44,7 @@ vm.runInContext(
     extract('let currentRideId = null;', '// Ride Status page:') +
     extract('function lockRideDetails(locked)', '// A save must finish') +
     extract('function openRidePanel(rideId)', "$(document).on('click', '.rs-status-toggle'") +
-    extract('function loadRideDetails(rideId)', 'function populateRideDetails(data)'), context
+    extract('function loadRideDetails(rideId, onLoaded)', 'function populateRideDetails(data)'), context
 );
 const run = code => vm.runInContext(code, context);
 const ok = (request, name) => request.options.success({success: true, data: {client_name: name, followup_id: `followup-${name}`}});
@@ -115,9 +115,9 @@ context.complete(null, email);
 assert.equal(run('rideActionRequests'), 0);
 assert.equal(run('ensureRideDetailsReady()'), true);
 
-const refundSave = extract('function saveRideRefundData() {', 'function openRefundSuccessModal()');
+const refundSave = extract('                function saveRideRefundData() {', 'function openRefundSuccessModal()');
 assert.match(refundSave, /const refundRideId = String\(currentRideId\)/);
 assert.match(refundSave, /send-refund-email[\s\S]*?\.replace\(':rideId', refundRideId\)/);
 assert.match(refundSave, /encodeURIComponent\(refundFollowupId\)/);
-assert.doesNotMatch(extract('function loadRideDetails(rideId)', 'function populateRideDetails(data)'), /showSampleData\(/);
+assert.doesNotMatch(extract('function loadRideDetails(rideId, onLoaded)', 'function populateRideDetails(data)'), /showSampleData\(/);
 console.log('PASS: stale/aborted/closed requests, load failures, direct API format, pending-write locks and captured refund targets.');

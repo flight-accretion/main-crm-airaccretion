@@ -127,9 +127,9 @@
                 <th scope="col" class="text-start">Cancelled</th>
                 <th scope="col" class="text-start">Completed</th>
                 <th scope="col" class="text-start">Conversion Rate</th>
-                <th scope="col" class="text-start">Target Amount</th>
-                <th scope="col" class="text-start">Achieved Amount</th>
-                <th scope="col" class="text-start">Remaining Amount</th>
+                <th scope="col" class="text-start">Sales Target Amount</th>
+                <th scope="col" class="text-start">Sales Achievement Amount</th>
+                <th scope="col" class="text-start">Remaining Sales Target Amount</th>
                 <th scope="col" class="text-start">Action</th>
               </tr>
             </thead>

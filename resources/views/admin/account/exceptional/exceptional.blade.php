@@ -39,13 +39,13 @@
            
             <div class="ex-stat is-green">
                 <strong>{{ $addedToSalesCount ?? 0 }}</strong>
-                <span>Added to sales</span>
+                <span>Added to Sales Count</span>
                 <small>Processed entries</small>
             </div>
             <div class="ex-stat is-blue">
                 <strong>{{ $refundRows->count() }}</strong>
                 <span>Refund note created</span>
-                <small>{{ $inr($refundRows->sum($excessOf)) }} excess</small>
+                <small>{{ $inr($refundRows->sum($excessOf)) }} Excess Customer Received Amount</small>
             </div>
             <div class="ex-stat is-brand">
                 <strong>{{ $inr($openRows->sum($excessOf)) }}</strong>
@@ -66,7 +66,7 @@
 
         <div class="box custom-box ex-list">
             <div class="box-header justify-between flex">
-                <div class="box-title">Entries where Received &gt; Total</div>
+                <div class="box-title">Entries where Customer Received Amount &gt; Total Customer Amount</div>
             </div>
             <div class="box-body">
                 <div class="table-responsive">
@@ -78,8 +78,8 @@
                                 <th>Client</th>
                                 <th>Phone</th>
                                 <th>Service Date</th>
-                                <th>Received / Total</th>
-                                <th>Balance</th>
+                                <th>Customer Received Amount / Total Customer Amount</th>
+                                <th>Customer Balance</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
@@ -98,8 +98,8 @@
                                     </td>
                                     <td class="text-center" data-label="Phone">{{ $p->phone_number }}</td>
                                     <td class="text-center" data-label="Service Date">{{ $p->from_date ? \Carbon\Carbon::parse($p->from_date)->format('d-m-Y') : 'N/A' }}</td>
-                                    <td class="text-center" data-label="Received / Total"><strong>₹{{ number_format($p->received_amount,2) }} / ₹{{ number_format($p->total_amount,2) }}</strong></td>
-                                    <td class="text-center ex-balance" data-label="Balance">₹{{ number_format($p->balance,2) }}</td>
+                                    <td class="text-center" data-label="Customer Received Amount / Total Customer Amount"><strong>₹{{ number_format($p->received_amount,2) }} / ₹{{ number_format($p->total_amount,2) }}</strong></td>
+                                    <td class="text-center ex-balance" data-label="Customer Balance">₹{{ number_format($p->balance,2) }}</td>
                                     <td data-label="Actions">
                                         <div class="flex gap-2">
                                             {{-- Add to Sales button --}}

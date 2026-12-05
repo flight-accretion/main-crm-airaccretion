@@ -57,7 +57,8 @@ class SendRideReminderNotification implements ShouldQueue
             }
 
             // The ride may have been cancelled after this reminder was queued: never send it.
-            if ((int) optional($lead->latestFollowup()->first())->status === \App\Models\LeadFollowup::STATUS_CANCELLED) {
+            if ($ride->cancelled_at !== null
+                || (int) optional($lead->latestFollowup()->first())->status === \App\Models\LeadFollowup::STATUS_CANCELLED) {
                 $log->update([
                     'status' => RideReminderLog::STATUS_FAILED,
                     'error_message' => 'Skipped: ride cancelled',

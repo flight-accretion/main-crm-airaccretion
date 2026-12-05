@@ -21,7 +21,7 @@ class HistoricPerformanceSheet extends DefaultValueBinder implements FromCollect
     {
         return $this->dataset==='kpi'
             ? ['Employee','Department','Month','KPI score / 5','Weighted score / 5','Score source','Period status']
-            : ['Employee','Department','Month','Target (INR)','Achieved (INR)','Achievement (%)','Period status'];
+            : ['Employee','Department','Month','Sales Target Amount','Sales Achievement Amount','Achievement (%)','Period status'];
     }
     public function collection(): Collection
     {

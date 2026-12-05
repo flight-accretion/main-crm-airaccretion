@@ -273,7 +273,8 @@ public function completeImageCollection(
         $this->applyCaseFilters(
             $cases,
             $filters,
-            'completed_at'
+            'completed_at',
+            includeCancelledTravel: true
         );
 
         $cases = $cases
@@ -425,7 +426,7 @@ public function cancelImageCollection(
         ];
     }
 
-    private function applyCaseFilters($query, array $filters, string $dateColumn): void
+    private function applyCaseFilters($query, array $filters, string $dateColumn, bool $includeCancelledTravel = false): void
     {
         if (!empty($filters['from_date'])) {
             $query->whereDate($dateColumn, '>=', $filters['from_date']);
@@ -519,24 +520,25 @@ public function cancelImageCollection(
     }
 }
 
-        $this->applyLeadFilters($query, $filters);
+        $this->applyLeadFilters($query, $filters, $includeCancelledTravel);
     }
 
     /**
      * Same lead filters as the Leads page, applied to the lead behind a case.
      */
-    private function applyLeadFilters($query, array $filters): void
+    private function applyLeadFilters($query, array $filters, bool $includeCancelledTravel): void
     {
+        $travel = $includeCancelledTravel ? 'lead.rideSegments' : 'lead.activeVoucherRideSegments';
         if (!empty($filters['from_service_date'])) {
             $from = Carbon::parse($filters['from_service_date'])->startOfDay();
 
-            $query->whereHas('lead.rideSegments', fn ($q) => $q->where('from_date', '>=', $from));
+            $query->whereHas($travel, fn ($q) => $q->where('from_date', '>=', $from));
         }
 
         if (!empty($filters['to_service_date'])) {
             $to = Carbon::parse($filters['to_service_date'])->endOfDay();
 
-            $query->whereHas('lead.rideSegments', fn ($q) => $q->where('to_date', '<=', $to));
+            $query->whereHas($travel, fn ($q) => $q->where('to_date', '<=', $to));
         }
 
         if (!empty($filters['from_created_date'])) {

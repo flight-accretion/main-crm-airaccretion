@@ -25,16 +25,20 @@ class Vendor extends Model
         'product_ids',
         'service_ids',
         'extra_service_ids',
+        'service_amounts',
+        'extra_service_amounts',
         'bank_details',
     ];
 
     public $timestamps = true;
 
     protected $casts = [
-        'city_id' => 'string',
-        'product_ids' => 'array',
-        'service_ids' => 'array',
-        'extra_service_ids' => 'array',
+    'city_id' => 'string',
+    'product_ids' => 'array',
+    'service_ids' => 'array',
+    'extra_service_ids' => 'array',
+    'service_amounts' => 'array',
+    'extra_service_amounts' => 'array',
     ];
 
     public function city()
@@ -53,9 +57,36 @@ class Vendor extends Model
         return Service::whereIn('id', $this->service_ids ?? [])->get();
     }
 
-    public function extraServices()
-    {
-        return ExtraService::whereIn('id', $this->extra_service_ids ?? [])->get();
+
+public function extraServices()
+{
+    return ExtraService::whereIn('id', $this->extra_service_ids ?? [])->get();
+}
+
+public function configuredServiceCost(string $serviceId): ?string
+{
+    if (!in_array($serviceId, $this->service_ids ?? [], true)) {
+        return null;
     }
+
+    $amount = ($this->service_amounts ?? [])[$serviceId] ?? null;
+
+    return $amount === null || $amount === ''
+        ? null
+        : (string) $amount;
+}
+
+public function configuredExtraServiceCost(string $extraServiceId): ?string
+{
+    if (!in_array($extraServiceId, $this->extra_service_ids ?? [], true)) {
+        return null;
+    }
+
+    $amount = ($this->extra_service_amounts ?? [])[$extraServiceId] ?? null;
+
+    return $amount === null || $amount === ''
+        ? null
+        : (string) $amount;
+}
 
 }

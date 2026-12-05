@@ -53,7 +53,7 @@ class VoucherPreRegistrationFlowTest extends TestCase
         ]));
         $lead->client->setRelation('country', null);
         $lead->client->setRelation('city', null);
-        $lead->setRelation('rideSegments', collect());
+        $lead->setRelation('activeVoucherRideSegments', collect());
 
         $voucher = new Voucher([
             'id' => (string) Str::uuid(),

@@ -261,7 +261,7 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
 
     public function test_export_permissions_remain_hr_and_super_admin_only(): void
     {
-        foreach (['hr','super'] as $role) $this->assertSame(true,str_contains($this->download('csv',null,10,$role),'Individual Incentive'));
+        foreach (['hr','super'] as $role) $this->assertSame(true,str_contains($this->download('csv',null,10,$role),'Sales Executive Incentive'));
         foreach (['admin','manager','own','operations'] as $role) {
             try { $this->download('csv',null,10,$role); }
             catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $error) { $this->assertSame(403,$error->getStatusCode()); continue; }

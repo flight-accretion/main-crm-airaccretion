@@ -298,22 +298,22 @@
                                                     <div class="grid grid-cols-12 gap-3">
                                                         @if($followup->service_amount)
                                                             <div class="xxl:col-span-3 xl:col-span-3 col-span-12">
-                                                                <span class="text-info">Service Amount: {{ number_format($followup->service_amount, 2) }}</span>
+                                                                <span class="text-info">Recorded Follow-up Service Amount: {{ number_format($followup->service_amount, 2) }}</span>
                                                             </div>
                                                         @endif
                                                         @if($followup->discount_amount)
                                                             <div class="xxl:col-span-3 xl:col-span-3 col-span-12">
-                                                                <span class="text-success">Discount: {{ number_format($followup->discount_amount, 2) }}</span>
+                                                                <span class="text-success">Discount Amount: {{ number_format($followup->discount_amount, 2) }}</span>
                                                             </div>
                                                         @endif
                                                         @if($followup->total_amount)
                                                             <div class="xxl:col-span-3 xl:col-span-3 col-span-12">
-                                                                <span class="text-primary">Total Amount: {{ number_format($followup->total_amount, 2) }}</span>
+                                                                <span class="text-primary">Recorded Follow-up Customer Total: {{ number_format($followup->total_amount, 2) }}</span>
                                                             </div>
                                                         @endif
                                                         @if((float) ($followup->received_amount ?? 0) > 0)
                                                             <div class="xxl:col-span-3 xl:col-span-3 col-span-12">
-                                                                <span class="text-success">Received: {{ number_format($followup->received_amount, 2) }}</span>
+                                                                <span class="text-success">Recorded Follow-up Payment Amount: {{ number_format($followup->received_amount, 2) }}</span>
                                                             </div>
                                                         @endif
                                                     </div>
@@ -403,7 +403,7 @@
                                     <tr class="border-b border-defaultborder">
                                         <th data-priority="1">S.No</th>
                                         <th data-priority="2">Date</th>
-                                        <th data-priority="3">Amount</th>
+                                        <th data-priority="3">Customer Payment Transaction Amount</th>
                                         <th data-priority="4">Method</th>
                                         <th data-priority="5">Narration</th>
                                         <th data-priority="6">Status</th>

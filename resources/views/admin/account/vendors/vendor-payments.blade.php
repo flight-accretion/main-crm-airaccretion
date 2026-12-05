@@ -41,7 +41,7 @@
     <section class="vp-stats" aria-label="Vendor payment summary">
         <div class="vp-stat is-brand">
             <strong>{{ $inrShort($paymentsSummary['payable_amount'] ?? 0) }}</strong>
-            <span>Payable to vendors</span>
+            <span>Total Vendor Balance Due</span>
             <small>{{ number_format($paymentsSummary['payable_vendors'] ?? 0) }} vendor {{ \Illuminate\Support\Str::plural('entry', $paymentsSummary['payable_vendors'] ?? 0) }} with balance</small>
         </div>
         <div class="vp-stat is-red">
@@ -51,12 +51,12 @@
         </div>
         <div class="vp-stat is-green">
             <strong>{{ number_format($paymentsSummary['paid_month_count'] ?? 0) }} <small>· {{ $inrShort($paymentsSummary['paid_month_amount'] ?? 0) }}</small></strong>
-            <span>Paid this month</span>
+            <span>Gross Vendor Paid Amount</span>
             <small>Payments dated {{ now()->format('M Y') }}</small>
         </div>
         <div class="vp-stat is-amber">
             <strong>{{ $inrShort($paymentsSummary['refund_due_amount'] ?? 0) }}</strong>
-            <span>Refund due from vendors</span>
+            <span>Vendor Refund Due</span>
             <small>{{ number_format($paymentsSummary['refund_due_count'] ?? 0) }} vendor {{ \Illuminate\Support\Str::plural('entry', $paymentsSummary['refund_due_count'] ?? 0) }}</small>
         </div>
     </section>
@@ -176,9 +176,9 @@
                             <th class="vp-col-client">Client</th>
                             <th>Service date</th>
                             <th class="vp-col-vendor">Vendor / Product</th>
-                            <th>Vendor Service Cost</th>
-                            <th>Balance Amount</th>
-                            <th>Paid Amount</th>
+                            <th>Final Vendor Payable</th>
+                            <th>Vendor Balance Amount</th>
+                            <th>Net Vendor Paid Amount</th>
                             <th>Date Paid</th>
                             <th>Payment Status</th>
                              <th>Ride Status</th>
@@ -213,9 +213,9 @@
                                         <strong>{{ $vendor['vendor_name'] }}</strong>
                                         <small>{{ ($tableProductNames[$payment['lead_id']] ?? '') ?: 'Not specified' }}</small>
                                     </td>
-                                    <td data-label="Vendor Service Cost">₹{{ number_format($vendor['adjusted_vendor_payable'] ?? $vendor['vendor_service_cost'], 2) }}</td>
-                                    <td data-label="Balance Amount" class="vp-balance {{ (float) $vendor['balance_amount'] > 0 ? 'is-due' : '' }}">₹{{ number_format($vendor['balance_amount'], 2) }}</td>
-                                    <td data-label="Paid Amount">₹{{ number_format($vendor['net_paid_amount'] ?? $vendor['paid_amount'], 2) }}</td>
+                                    <td data-label="Final Vendor Payable">₹{{ number_format($vendor['adjusted_vendor_payable'] ?? $vendor['vendor_service_cost'], 2) }}</td>
+                                    <td data-label="Vendor Balance Amount" class="vp-balance {{ (float) $vendor['balance_amount'] > 0 ? 'is-due' : '' }}">₹{{ number_format($vendor['balance_amount'], 2) }}</td>
+                                    <td data-label="Net Vendor Paid Amount">₹{{ number_format($vendor['net_paid_amount'] ?? $vendor['paid_amount'], 2) }}</td>
                                     <td data-label="Date Paid">{{ $vendor['paid_date'] }}</td>
                                    
                                     <td data-label="Payment Status">
@@ -290,7 +290,7 @@
 
             <div class="vp-verdict">
                 <div class="vp-verdict-cell"><span>Vendor payable</span><strong id="vp-sum-payable">—</strong></div>
-                <div class="vp-verdict-cell"><span>Net paid to vendors</span><strong class="is-ok" id="vp-sum-paid">—</strong></div>
+                <div class="vp-verdict-cell"><span>Net Vendor Paid Amount</span><strong class="is-ok" id="vp-sum-paid">—</strong></div>
                 <div class="vp-verdict-cell"><span>Balance</span><strong id="vp-sum-balance">—</strong></div>
                 <div class="vp-verdict-note" id="vp-sum-note" hidden></div>
             </div>
@@ -403,12 +403,12 @@
                         </div>
 
                         <div class="col-span-4">
-                            <label class="ti-form-label">Balance Amount</label>
+                            <label class="ti-form-label">Vendor Balance Amount</label>
                             <input type="text" class="ti-form-input" id="modal-balance-amount" readonly>
                         </div>
 
                         <div class="col-span-4">
-                            <label class="ti-form-label">Paid Amount *</label>
+                            <label class="ti-form-label">Vendor Installment Amount *</label>
                             <input type="number" class="ti-form-input" id="modal-paid-amount" name="paid_amount"
                                 step="0.01" required>
                             <div id="modal-paid-error" class="field-error text-danger text-sm mt-1"
@@ -1086,31 +1086,31 @@
                         </div>
                        
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Original Amount</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Original Vendor Amount</label>
                             <p class="text-gray-800 dark:text-white">₹${formatNumber(originalVendorAmount)}</p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Final Payable</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Final Vendor Payable</label>
                             <p class="text-gray-800 dark:text-white vendor-total-amount" data-vendor-id="${vendorPayment.id}">₹${formatNumber(finalPayable)}</p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Gross Paid</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Gross Vendor Paid Amount</label>
                             <p class="text-gray-800 dark:text-white">₹${formatNumber(paidFromHist)}</p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Vendor Refund</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Vendor Refund Received</label>
                             <p class="text-gray-800 dark:text-white text-success">₹${formatNumber(refundedAmount)}</p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Net Paid</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Net Vendor Paid Amount</label>
                             <p class="text-gray-800 dark:text-white text-success">₹<span class="vendor-paid-amount" data-vendor-id="${vendorPayment.id}">${formatNumber(netPaidAmount)}</span></p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Balance</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Vendor Balance Amount</label>
                             <p class="text-danger-800 dark:text-white text-danger">₹${formatNumber(balance)}</p>
                         </div>
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Refund Due</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Vendor Refund Due</label>
                             <p class="text-danger-800 dark:text-white text-danger">₹${formatNumber(refundDue)}</p>
                         </div>
 
@@ -1121,16 +1121,16 @@
 
                                     <!-- Total Amount -->
                                     <div class="col-span-4">
-                                        <label class="ti-form-label">Total Amount</label>
+                                        <label class="ti-form-label">Final Vendor Payable</label>
                                         <input type="number" name="total_amount" class="ti-form-input inline-total-amount" 
-                                            step="0.01" placeholder="Enter total amount" required />
+                                            step="0.01" placeholder="Final Vendor Payable" required />
                                     </div>
 
                                     <!-- Paid Amount -->
                                     <div class="col-span-4">
-                                        <label class="ti-form-label">Paid Amount</label>
+                                        <label class="ti-form-label">Vendor Installment Amount</label>
                                         <input type="number" name="paid_amount" class="ti-form-input inline-paid-amount" 
-                                            step="0.01" placeholder="Enter paid amount" required />
+                                            step="0.01" placeholder="Vendor Installment Amount" required />
                                     </div>
 
                                     <!-- Payment Method -->

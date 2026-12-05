@@ -1,11 +1,20 @@
 <?php
 namespace Tests\Feature;
 
+use App\Http\Controllers\SendMessageController;
+use App\Console\Commands\BookingSendUpdate;
+use App\Jobs\SendBookingReminderNotification;
+use App\Jobs\SendRideReminderNotification;
+use App\Jobs\SendVoucherNotification;
+use App\Mail\VoucherMail;
 use App\Models\{Lead, LeadFollowup, LeadRide, LeadVendorPayment, LeadVendorPaymentDetail, PaymentAuditTrail, Service, User, UserType, Vendor, VendorPayment, Voucher};
 use App\Models\Invoice;
 use App\Models\InvoiceRegenerationLog;
 use App\Models\InvoiceVersion;
+use App\Models\RideReminderLog;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -24,11 +33,13 @@ class VoucherVendorHistorySafetyPostgresTest extends IsolatedWave2PostgresTestCa
     {
         parent::setUp();
         $path = database_path('migrations/2026_11_21_120000_create_customer_payment_reversals.php');
-        if (is_file($path)) (require $path)->up();
+        if (is_file($path) && !Schema::hasTable('customer_payment_reversals')) {
+            (require $path)->up();
+        }
         $this->actingAs(User::where('email', 'super-admin@wave1.invalid')->firstOrFail());
     }
 
-    protected function fixture(float $customer = 28000, float $vendor = 20000): array
+    protected function fixture(float $customer = 28000, float $vendor = 20000, bool $createVoucher = true): array
     {
         $base = Lead::findOrFail('2ca80782-2a45-47cf-88ce-9b568610a38d');
         $lead = $base->replicate();
@@ -46,15 +57,404 @@ class VoucherVendorHistorySafetyPostgresTest extends IsolatedWave2PostgresTestCa
         $service = Service::where('service', 'Wave One Invoice QA')->first();
         $vendorRow = Vendor::where('email', 'invoice-vendor@wave1.invalid')->first();
         if (!$ops || !$service || !$vendorRow) $this->markTestSkipped('QA seed lacks Operations user, service or vendor.');
-        $voucher = Voucher::create(['id' => (string) Str::uuid(), 'lead_id' => $lead->id,
-            'operation_team_user_id' => $ops->id, 'status' => 1]);
         $payload = ['lead_id' => $lead->id, 'client_name' => $lead->client->name, 'client_email' => $lead->client->email,
             'client_phone' => '9999990007', 'operation_team_user_id' => $ops->id,
             'services' => [['service_id' => $service->id, 'vendor_id' => $vendorRow->id, 'amount' => $customer, 'vendor_amount' => $vendor]],
             'passengers' => [['name' => 'History Safety Passenger', 'age' => 30]]];
+
+        if (!$createVoucher) {
+            return [$lead, null, $payload, $vendorRow];
+        }
+
+        $voucher = Voucher::create(['id' => (string) Str::uuid(), 'lead_id' => $lead->id,
+            'operation_team_user_id' => $ops->id, 'status' => 1]);
         $this->post(route('admin.vouchers.store'), $payload)->assertRedirect();
         $this->assertNull(session('error'), (string) session('error'));
         return [$lead, $voucher, $payload, $vendorRow];
+    }
+
+    private function travelRide(Lead $lead, string $place, \Carbon\Carbon $date, bool $cancelled = false, bool $tba = false): LeadRide
+    {
+        $ride = new LeadRide([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $lead->id,
+            'from_place' => $place,
+            'to_place' => 'Test Destination',
+            'from_date' => $date,
+            'to_date' => $date->copy()->addHour(),
+            'is_tba' => $tba,
+            'cancelled_at' => $cancelled ? now() : null,
+        ]);
+        $ride->saveQuietly();
+        return $ride;
+    }
+
+    public function test_voucher_forms_and_pdf_templates_show_only_active_segments_in_order(): void
+    {
+        [$lead, $voucher] = $this->fixture();
+        $later = $this->travelRide($lead, 'Later Active Airport', now()->addDays(5));
+        $cancelled = collect(range(1, 6))->map(fn ($index) => $this->travelRide(
+            $lead, "Cancelled Test Airport {$index}", now()->addHours($index), true
+        ));
+
+        $this->get(route('admin.vouchers.form', $lead->id))->assertOk()
+            ->assertSee($later->id)->assertDontSee($cancelled->first()->id);
+
+        $earlier = $this->travelRide($lead, 'Earlier Active Airport', now()->addDays(3), false, true);
+        $this->get(route('admin.vouchers.form', $lead->id))->assertOk()
+            ->assertSeeInOrder([$earlier->id, $later->id])->assertDontSee('Cancelled Test Airport');
+
+        $token = Str::random(40);
+        $voucher->forceFill(['registration_token' => $token])->saveQuietly();
+        $this->get(route('voucher.register.form', ['voucher' => $voucher->id, 'token' => $token]))
+            ->assertOk()->assertSeeInOrder([$earlier->id, $later->id])->assertDontSee('Cancelled Test Airport');
+
+        foreach (['admin.pages.vouchers.voucher-pdf', 'admin.pages.pdf.regular-voucher-pdf'] as $template) {
+            $html = view($template, ['voucher' => $voucher->fresh(), 'pendingAmount' => 0])->render();
+            $this->assertStringNotContainsString('Cancelled Test Airport', $html);
+            $this->assertStringContainsString($earlier->from_place, $html);
+            $this->assertStringContainsString($later->from_place, $html);
+            $this->assertLessThan(strpos($html, $later->from_place), strpos($html, $earlier->from_place));
+        }
+
+        $this->get(route('admin.vouchers.pdf', ['voucher_id' => $voucher->id, 'preview' => 1]))
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->get(route('admin.vouchers.pdf', $voucher->id))
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        $this->assertSame(6, $lead->rideSegments()->cancelled()->count());
+    }
+
+    public function test_voucher_queue_uses_active_travel_for_dates_and_urgency(): void
+    {
+        [$lead, , $payload] = $this->fixture(createVoucher: false);
+        $active = $this->travelRide($lead, 'Future Active Airport', now()->addDays(5));
+        $urgent = $this->travelRide($lead, 'Cancelled Urgent Airport', now()->addHours(12), true, false);
+        $this->travelRide($lead, 'Cancelled TBA Airport', now()->addDays(10), true, true);
+
+        $index = route('admin.vouchers.index');
+        $before = $this->get($index)->assertOk();
+        $this->assertTrue($before->viewData('leads')->contains('id', $lead->id));
+        $before->assertSee('Future Active Airport')->assertDontSee('Cancelled Urgent Airport');
+        $this->get(route('admin.vouchers.form', $lead->id))->assertOk()->assertSee($active->id)->assertDontSee($urgent->id);
+        $beforeCount = $before->viewData('voucherSummary')['within_48h'];
+        foreach (['from_date' => now()->addDays(7), 'to_date' => now()->addDays(2)] as $field => $date) {
+            $filtered = $this->get(route('admin.vouchers.index', [$field => $date->toDateString()]))->assertOk();
+            $this->assertFalse($filtered->viewData('leads')->contains('id', $lead->id));
+        }
+
+        $urgent->forceFill(['cancelled_at' => null])->saveQuietly();
+        $after = $this->get($index)->assertOk();
+        $this->assertSame($beforeCount + 1, $after->viewData('voucherSummary')['within_48h']);
+        $urgent->forceFill(['cancelled_at' => now()])->saveQuietly();
+
+        $this->post(route('admin.vouchers.store'), $payload)->assertRedirect();
+        $this->assertNull(session('error'), (string) session('error'));
+        $voucher = $lead->vouchers()->sole();
+        $generated = route('admin.vouchers.index', ['voucher_state' => 'generated']);
+        $this->assertTrue($this->get($generated)->assertOk()->viewData('leads')->contains('id', $lead->id));
+        $lead->activeVoucherRideSegments()->update(['from_date' => now()->subDays(2)]);
+        $this->assertFalse($this->get($generated)->assertOk()->viewData('leads')->contains('id', $lead->id));
+        $lead->activeVoucherRideSegments()->update(['is_tba' => true]);
+        $this->assertTrue($this->get($generated)->assertOk()->viewData('leads')->contains('id', $lead->id));
+        $voucher->forceFill(['customer_sent_at' => now()])->saveQuietly();
+        $sent = $this->get(route('admin.vouchers.index', ['voucher_state' => 'sent']))->assertOk();
+        $this->assertTrue($sent->viewData('leads')->contains('id', $lead->id));
+    }
+
+    public function test_voucher_store_rejects_invalid_segments_and_rolls_back_other_changes(): void
+    {
+        [$lead, $voucher, $payload] = $this->fixture();
+        [$otherLead] = $this->fixture(createVoucher: false);
+        $active = $this->travelRide($lead, 'Original Airport', now()->addDays(5));
+        $cancelled = $this->travelRide($lead, 'Cancelled Airport', now()->addDays(6), true);
+        $foreign = $this->travelRide($otherLead, 'Foreign Airport', now()->addDays(6));
+        $store = route('admin.vouchers.store');
+
+        foreach ([$cancelled, $foreign] as $invalidRide) {
+            $this->post($store, array_replace($payload, [
+                'client_name' => 'Unsaved Client Name',
+                'rides' => [
+                    ['id' => $active->id, 'from_place' => 'Updated Airport', 'is_tba' => 1],
+                    ['id' => $invalidRide->id, 'from_place' => 'Forbidden Airport', 'is_tba' => 1],
+                ],
+            ]))->assertRedirect()->assertSessionHas('error', fn ($message) => str_contains($message, 'cancelled, or belongs'));
+            $this->assertSame('Original Airport', $active->fresh()->from_place);
+            $this->assertSame($invalidRide->from_place, $invalidRide->fresh()->from_place);
+            $this->assertSame($payload['client_name'], $lead->fresh()->client->name);
+        }
+
+        foreach ([[], ['id' => 'invalid']] as $badId) {
+            $this->post($store, $payload + ['rides' => [$badId + ['is_tba' => 1]]])
+                ->assertSessionHasErrors('rides.0.id');
+        }
+
+        $this->post($store, $payload + ['rides' => [
+            ['id' => $active->id, 'from_place' => 'Updated Airport', 'is_tba' => 1],
+        ]])->assertRedirect();
+        $this->assertSame('Updated Airport', $active->fresh()->from_place);
+        $this->assertSame($voucher->id, $lead->vouchers()->sole()->id);
+    }
+
+    public function test_cancelled_only_travel_blocks_delivery_but_remains_available_to_preview(): void
+    {
+        [$lead, $voucher, $payload] = $this->fixture();
+        Queue::fake([SendVoucherNotification::class]);
+        $this->travelRide($lead, 'Cancelled Airport', now()->addDays(5), true);
+
+        $this->get(route('admin.vouchers.pdf', ['voucher_id' => $voucher->id, 'preview' => 1]))
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+        foreach (['admin.vouchers.send', 'admin.vouchers.send-whatsapp'] as $route) {
+            $this->postJson(route($route, $voucher->id))->assertStatus(422)
+                ->assertJsonPath('message', 'Voucher delivery requires an active travel segment for this booking.');
+        }
+        $this->post(route('admin.vouchers.store'), $payload + ['action' => 'generate_and_send'])
+            ->assertRedirect()->assertSessionHas('error', fn ($message) => str_contains($message, 'requires an active travel segment'));
+        Queue::assertNothingPushed();
+        $this->assertNull($voucher->fresh()->customer_sent_at);
+    }
+
+    public function test_voucher_delivery_revalidates_queued_travel_for_email_and_whatsapp(): void
+    {
+        [$lead, $voucher] = $this->fixture();
+        $ride = $this->travelRide($lead, 'Active Travel Airport', now()->addDays(5), false, true);
+        $later = $this->travelRide($lead, 'Later Travel Airport', now()->addDays(6));
+        Queue::fake([SendVoucherNotification::class]);
+        Mail::fake();
+
+        $this->postJson(route('admin.vouchers.send', $voucher->id))->assertOk();
+        $this->postJson(route('admin.vouchers.send-whatsapp', $voucher->id))->assertOk();
+        Queue::assertPushed(SendVoucherNotification::class, 2);
+        $jobPayload = new \ReflectionProperty(SendVoucherNotification::class, 'payload');
+        $jobPayload->setAccessible(true);
+        $jobs = Queue::pushed(SendVoucherNotification::class);
+        $email = $jobPayload->getValue($jobs[0]);
+        $whatsapp = $jobPayload->getValue($jobs[1]);
+        $this->assertSame([$ride->id, $later->id], $email['ride_ids']);
+        $this->assertSame([$ride->id, $later->id], $whatsapp['ride_ids']);
+        $this->assertSame('TBA', $email['data']['pickup_time']);
+        $this->assertSame('N/A', $email['data']['location']);
+
+        $sender = \Mockery::mock(SendMessageController::class);
+        $sender->shouldReceive('sendWhatsCrmVoucherMessage')->once()->andReturn(['success' => true]);
+        $jobs[0]->handle($sender);
+        Mail::assertSent(VoucherMail::class, 1);
+        $sent = $voucher->fresh();
+        $this->assertNotNull($sent->customer_sent_at);
+        $this->assertSame('email', $sent->customer_sent_via);
+        $this->assertNotNull($sent->customer_sent_by);
+        $this->travel(1)->minutes();
+        $jobs[1]->handle($sender);
+        $this->assertEquals($sent->customer_sent_at, $voucher->fresh()->customer_sent_at);
+        $this->assertSame('email', $voucher->fresh()->customer_sent_via);
+
+        $originalPlace = $later->from_place;
+        $later->forceFill(['from_place' => 'Changed airport'])->saveQuietly();
+        foreach ($jobs as $job) {
+            $this->assertRegenerationRequired($job, $sender);
+        }
+        $later->forceFill(['from_place' => $originalPlace])->saveQuietly();
+        $additional = $this->travelRide($lead, 'Additional Airport', now()->addDays(7));
+        foreach ($jobs as $job) {
+            $this->assertRegenerationRequired($job, $sender);
+        }
+        $additional->forceFill(['cancelled_at' => now()])->saveQuietly();
+        $ride->forceFill(['cancelled_at' => now()])->saveQuietly();
+        foreach ($jobs as $job) {
+            $this->assertRegenerationRequired($job, $sender);
+        }
+        Mail::assertSent(VoucherMail::class, 1);
+    }
+
+    public function test_registration_jobs_do_not_mark_voucher_sent_on_either_channel(): void
+    {
+        [, $voucher] = $this->fixture();
+        $voucher->forceFill(['registration_token' => Str::random(40)])->saveQuietly();
+        Queue::fake([SendVoucherNotification::class]);
+        Mail::fake();
+        $index = route('admin.vouchers.index');
+        $counts = $this->get($index)->assertOk()->viewData('voucherSummary');
+        $this->postJson(route('admin.vouchers.resend-registration-link', $voucher->id))->assertOk();
+        Queue::assertPushed(SendVoucherNotification::class, 2);
+        $sender = \Mockery::mock(SendMessageController::class);
+        $sender->shouldReceive('sendWhatsCrmRegistrationLinkMessage')->once()->andReturn(['success' => true]);
+        foreach (Queue::pushed(SendVoucherNotification::class) as $job) {
+            $job->handle($sender);
+            $state = $voucher->fresh();
+            $this->assertNull($state->customer_sent_at);
+            $this->assertNull($state->customer_sent_by);
+            $this->assertNull($state->customer_sent_via);
+        }
+        Mail::assertSent(VoucherMail::class, fn ($mail) => $mail->template === 'emails.registration_link' && $mail->filePath === null);
+        $this->assertSame($counts, $this->get($index)->assertOk()->viewData('voucherSummary'));
+    }
+
+    public function test_voucher_delivery_rejects_changed_attachment_and_legacy_payloads(): void
+    {
+        [$lead, $voucher] = $this->fixture();
+        $ride = $this->travelRide($lead, 'Current Airport', now()->addDays(5));
+        Queue::fake([SendVoucherNotification::class]);
+        Mail::fake();
+        $this->postJson(route('admin.vouchers.send', $voucher->id))->assertOk();
+        $this->postJson(route('admin.vouchers.send', $voucher->id))->assertOk();
+        [$earlier, $later] = Queue::pushed(SendVoucherNotification::class)->all();
+        $payload = new \ReflectionProperty(SendVoucherNotification::class, 'payload');
+        $original = $payload->getValue($earlier);
+        $next = $payload->getValue($later);
+        $this->assertNotSame($original['pdf_path'], $next['pdf_path']);
+        $this->assertSame($original['itinerary_version'], $next['itinerary_version']);
+        file_put_contents($original['file'], 'wrong attachment');
+        $sender = \Mockery::mock(SendMessageController::class);
+        $this->assertRegenerationRequired($earlier, $sender);
+
+        $legacy = new SendVoucherNotification($voucher->id, 'email', [
+            'template' => 'emails.voucher',
+            'ride_ids' => [$ride->id],
+            'file' => $next['file'],
+        ]);
+        $this->assertRegenerationRequired($legacy, $sender);
+        $this->assertNull($voucher->fresh()->customer_sent_at);
+        Mail::assertNothingSent();
+        $mailFake = Mail::getFacadeRoot();
+        Mail::shouldReceive('to')->once()->andThrow(new \RuntimeException('Mail transport unavailable'));
+        try {
+            $later->handle($sender);
+            $this->fail('Mail transport failure did not reach the queue worker.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Mail transport unavailable', $exception->getMessage());
+        } finally {
+            Mail::swap($mailFake);
+        }
+        $this->assertNull($voucher->fresh()->customer_sent_at);
+        $later->handle($sender);
+        Mail::assertSent(VoucherMail::class, fn ($mail) => $mail->filePath === $next['file']);
+    }
+
+    public function test_whatsapp_failure_keeps_voucher_unsent_and_success_marks_it(): void
+    {
+        [$lead, $voucher] = $this->fixture();
+        $this->travelRide($lead, 'Current Airport', now()->addDays(5));
+        Queue::fake([SendVoucherNotification::class]);
+        $this->postJson(route('admin.vouchers.send-whatsapp', $voucher->id))->assertOk();
+        $job = Queue::pushed(SendVoucherNotification::class)->sole();
+        $sender = \Mockery::mock(SendMessageController::class);
+        $sender->shouldReceive('sendWhatsCrmVoucherMessage')->twice()->andReturn(
+            ['success' => false, 'message' => 'Provider rejected voucher'],
+            ['success' => true]
+        );
+        try {
+            $job->handle($sender);
+            $this->fail('Provider failure did not reach the queue worker.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Provider rejected voucher', $exception->getMessage());
+        }
+        $this->assertNull($voucher->fresh()->customer_sent_at);
+        $job->handle($sender);
+        $this->assertNotNull($voucher->fresh()->customer_sent_at);
+        $this->assertSame('whatsapp', $voucher->fresh()->customer_sent_via);
+    }
+
+    public function test_regular_pdf_uses_existing_service_or_renders_fallback_with_no_details(): void
+    {
+        [$lead, $voucher] = $this->fixture();
+        $active = $this->travelRide($lead, 'Current Airport', now()->addDays(5), false, true);
+        foreach (range(1, 6) as $i) {
+            $this->travelRide($lead, 'Historic Airport ' . $i, now()->addDays($i), true);
+        }
+
+        $render = fn (Voucher $record) => view('admin.pages.pdf.regular-voucher-pdf', [
+            'voucher' => $record,
+            'pendingAmount' => 0,
+        ])->render();
+        $html = $render($voucher->fresh());
+        $this->assertStringContainsStringIgnoringCase('Wave One Invoice QA', $html);
+        $this->assertStringContainsString('Current Airport', $html);
+        $this->assertStringContainsString('TBA', $html);
+        $this->assertStringNotContainsString('Historic Airport', $html);
+
+        $record = $voucher->fresh('vendorPayments.paymentDetails');
+        $record->vendorPayments->first()->setRelation('paymentDetails', new \Illuminate\Database\Eloquent\Collection());
+        $this->assertStringContainsString('PRIVATE PLANE CHARTER', $render($record));
+        $record->setRelation('vendorPayments', new \Illuminate\Database\Eloquent\Collection());
+        $this->assertStringContainsString('PRIVATE PLANE CHARTER', $render($record));
+
+        $active->forceFill(['cancelled_at' => now()])->saveQuietly();
+        $record->unsetRelation('lead');
+        $html = $render($record);
+        $this->assertStringNotContainsString('Current Airport', $html);
+        $this->assertStringNotContainsString('Historic Airport', $html);
+    }
+
+    private function assertRegenerationRequired(SendVoucherNotification $job, SendMessageController $sender): void
+    {
+        try {
+            $job->handle($sender);
+            $this->fail('The worker accepted an unverifiable voucher.');
+        } catch (\DomainException $exception) {
+            $this->assertStringContainsString('Regenerate and resend the voucher.', $exception->getMessage());
+        }
+    }
+
+    public function test_voucher_without_travel_still_generates_and_queues_without_pickup_details(): void
+    {
+        [$lead, , $payload] = $this->fixture(createVoucher: false);
+        Queue::fake([SendVoucherNotification::class]);
+        $this->post(route('admin.vouchers.store'), $payload + ['action' => 'generate_and_send'])
+            ->assertRedirect()->assertSessionHas('success', 'Voucher generated and queued for sending.');
+
+        $voucher = $lead->vouchers()->sole();
+        Queue::assertPushed(SendVoucherNotification::class, 2);
+        $jobPayload = new \ReflectionProperty(SendVoucherNotification::class, 'payload');
+        $jobs = Queue::pushed(SendVoucherNotification::class);
+        $email = $jobPayload->getValue($jobs[0]);
+        $this->assertSame([], $email['ride_ids']);
+        $this->assertSame('', $email['data']['pickup_date']);
+        $this->assertSame('', $email['data']['pickup_time']);
+        $this->assertNull($voucher->customer_sent_at);
+    }
+
+    public function test_unapproved_payment_and_unpermitted_role_still_block_voucher_creation(): void
+    {
+        [$lead, , $payload] = $this->fixture(createVoucher: false);
+        DB::table('payment_audit_trail')->whereIn('lead_followup_id', $lead->leadFollowups()->pluck('id'))
+            ->update(['payment_status' => PaymentAuditTrail::STATUS_PARTIAL_PAYMENT_RECEIVED_SUBMITTED]);
+        $this->post(route('admin.vouchers.store'), $payload)->assertRedirect()
+            ->assertSessionHas('error', 'Voucher can be saved only after approved payment.');
+        $this->assertFalse($lead->vouchers()->exists());
+
+        $this->actingAs(User::where('email', 'sales-executive@wave1.invalid')->firstOrFail());
+        $this->post(route('admin.vouchers.store'), $payload)->assertForbidden();
+        $this->assertFalse($lead->vouchers()->exists());
+    }
+
+    public function test_voucher_linked_reminders_skip_cancelled_segments_at_queue_and_delivery(): void
+    {
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::parse('2032-02-15 09:00:00', 'Asia/Kolkata'));
+        [$lead] = $this->fixture();
+        Queue::fake([SendRideReminderNotification::class, SendBookingReminderNotification::class]);
+        Mail::fake();
+        $ride = $this->travelRide($lead, 'Cancelled Reminder Airport', now()->addHours(5), true);
+        $bookingRide = $this->travelRide($lead, 'Cancelled Booking Airport', now()->addDays(3), true);
+
+        $this->artisan('reminders:send-ride-reminders')->assertExitCode(0);
+        $queueBooking = new \ReflectionMethod(BookingSendUpdate::class, 'queueDueBookingReminders');
+        $this->assertSame(0, $queueBooking->invoke(app(BookingSendUpdate::class), 100));
+        Queue::assertNothingPushed();
+
+        $ride->forceFill(['cancelled_at' => null])->saveQuietly();
+        $bookingRide->forceFill(['cancelled_at' => null])->saveQuietly();
+        $this->artisan('reminders:send-ride-reminders')->assertExitCode(0);
+        $this->assertSame(1, $queueBooking->invoke(app(BookingSendUpdate::class), 100));
+        Queue::assertPushed(SendRideReminderNotification::class, 2);
+        Queue::assertPushed(SendBookingReminderNotification::class, 1);
+
+        $ride->forceFill(['cancelled_at' => now()])->saveQuietly();
+        $sender = \Mockery::mock(SendMessageController::class);
+        foreach (Queue::pushed(SendRideReminderNotification::class) as $job) {
+            $job->handle($sender);
+        }
+        $this->assertSame(2, RideReminderLog::where('ride_id', $ride->id)
+            ->where('status', RideReminderLog::STATUS_FAILED)->count());
+        Mail::assertNothingSent();
     }
 
     /** Legacy shape: a second parent for the same vendor with copied detail rows (as created by a concurrent save). */
@@ -371,7 +771,7 @@ class VoucherVendorHistorySafetyPostgresTest extends IsolatedWave2PostgresTestCa
         $done = LeadFollowup::where('lead_id', $lead->id)->firstOrFail()->replicate();
         $done->forceFill(['id' => (string) Str::uuid(), 'status' => 5, 'received_amount' => null])->saveQuietly();
 
-        $payload['rides'] = [['from_place' => 'Goa', 'to_place' => 'Pune', 'service_date' => '2026-10-20', 'time_from' => '09:00', 'time_to' => '10:00']];
+        $payload['rides'] = [['id' => $ride->id, 'from_place' => 'Goa', 'to_place' => 'Pune', 'service_date' => '2026-10-20', 'time_from' => '09:00', 'time_to' => '10:00']];
         $this->post(route('admin.vouchers.store'), $payload)->assertRedirect()->assertSessionHas('error');
         $this->assertSame('Mumbai', $ride->fresh()->from_place);
 

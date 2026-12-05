@@ -30,7 +30,7 @@ class TargetIncentiveExport extends DefaultValueBinder implements FromCollection
     }
 
     public function title(): string { return 'Employee Summary'; }
-    public function headings(): array { return ['Employee', 'Role', 'Year', 'Month', 'Target', 'Own Sales', 'Sales Basis', 'Products', 'Incentive Sales Basis (overlapping)', 'Own/Individual Multiplier', 'Total Incentive', 'Status', 'Manager Own Sales', 'Team Sales', 'Team Multiplier', 'Own Incentive', 'Team Incentive', 'Individual Incentive', 'Company/Product Incentive', 'Configuration', 'Eligibility Slab', 'Own Achieved Sales (Eligibility)', 'Eligibility Status']; }
+    public function headings(): array { return ['Employee', 'Role', 'Year', 'Month', 'Sales Target Amount', 'Own Sales Achievement Amount', 'Sales Basis', 'Products', 'Incentive Eligible Sales Amount', 'Own/Individual Multiplier', 'Total Incentive Amount', 'Status', 'Manager Own Sales Amount', 'Team Sales Amount', 'Team Multiplier', 'Manager Own Sales Incentive', 'Manager Team Sales Incentive', 'Sales Executive Incentive', 'Company/Product Incentive', 'Configuration', 'Incentive Eligibility Slab Amount', 'Own Sales Achievement Amount', 'Eligibility Status']; }
     protected function totalColumns(): array { return [4, 5, 8, 10, 12, 13, 15, 16, 17, 18]; }
     protected function multiplierColumns(): array { return [9, 14]; }
     protected function widths(): array { return [0 => 28, 1 => 24, 2 => 10, 3 => 10, 7 => 32, 8 => 34, 19 => 24, 21 => 26, 22 => 34]; }

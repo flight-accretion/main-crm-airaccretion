@@ -37,6 +37,8 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use App\Http\Controllers\SendMessageController;
 use App\Jobs\SendVoucherNotification;
+use App\Services\VoucherItineraryVersion;
+use App\Services\VendorPricingService;
 use App\Support\SafeUploadName;
 use App\Support\WhatsAppPhoneNumber;
 use App\Services\ActivityAuditService;
@@ -218,11 +220,11 @@ class VoucherController extends Controller
             // Date filters
             if ($request->filled('from_date')) {
                 $fromDate = Carbon::parse($request->from_date)->startOfDay();
-                $query->whereHas('rideSegments', fn($q) => $q->where('from_date', '>=', $fromDate));
+                $query->whereHas('activeVoucherRideSegments', fn($q) => $q->where('from_date', '>=', $fromDate));
             }
             if ($request->filled('to_date')) {
                 $toDate = Carbon::parse($request->to_date)->endOfDay();
-                $query->whereHas('rideSegments', fn($q) => $q->where('to_date', '<=', $toDate));
+                $query->whereHas('activeVoucherRideSegments', fn($q) => $q->where('to_date', '<=', $toDate));
             }
 
             // Client filters
@@ -294,7 +296,7 @@ class VoucherController extends Controller
                 ->with([
                     'client',
                     'representative',
-                    'rideSegments',
+                    'activeVoucherRideSegments',
                     'leadFollowups.followedBy',
                     'vouchers:id,lead_id,customer_sent_at,customer_sent_via,created_at',
                 ])
@@ -306,12 +308,12 @@ class VoucherController extends Controller
         $countRows = fn (string $state, array $with = []) => $applyJsonIdFilters(
             $buildQuery($state)->select('leads.id', 'leads.service_ids', 'leads.product_ids')->with($with)->get()
         );
-        $pendingRows = $countRows('pending', ['rideSegments:id,lead_id,from_date,is_tba']);
+        $pendingRows = $countRows('pending', ['activeVoucherRideSegments:id,lead_id,from_date,is_tba']);
         $sentRows = $countRows('sent', ['vouchers:id,lead_id,customer_sent_at']);
         $within48hLimit = now()->addHours(48);
         $voucherSummary = [
             'pending' => $pendingRows->count(),
-            'within_48h' => $pendingRows->filter(fn ($lead) => $lead->rideSegments->contains(
+            'within_48h' => $pendingRows->filter(fn ($lead) => $lead->activeVoucherRideSegments->contains(
                 fn ($ride) => !$ride->is_tba && $ride->from_date && $ride->from_date->between(now(), $within48hLimit)
             ))->count(),
             'generated' => $countRows('generated')->count(),
@@ -387,9 +389,9 @@ class VoucherController extends Controller
         $pending = fn ($q) => $q->whereDoesntHave('vouchers');
         $generated = fn ($q) => $q
             ->whereHas('vouchers', fn ($vq) => $vq->whereNull('customer_sent_at'))
-            ->whereHas('rideSegments', fn ($rq) => $rq
+            ->whereHas('activeVoucherRideSegments', fn ($rq) => $rq->where(fn ($dates) => $dates
                 ->where('from_date', '>=', now()->startOfDay())
-                ->orWhere('is_tba', true));
+                ->orWhere('is_tba', true)));
         $sent = fn ($q) => $q->whereHas('vouchers', fn ($vq) => $vq->whereNotNull('customer_sent_at'));
 
         match ($state) {
@@ -438,8 +440,8 @@ class VoucherController extends Controller
                 'client.country',
                 'client.city.state',
                 'client.city.country',
-                'rideSegments.serviceAddress.city.state',
-                'rideSegments.serviceAddress.city.country',
+                'activeVoucherRideSegments.serviceAddress.city.state',
+                'activeVoucherRideSegments.serviceAddress.city.country',
                 'latestFollowup'
             ])->findOrFail($lead_id);
 
@@ -749,7 +751,8 @@ class VoucherController extends Controller
                 'allVendorExtraServices',
                 'allVendors',
                 'selectedVendorExtraGroups'
-            ))->with('registration_link', null);
+            ))->with('registration_link', null)
+                ->with('vendorPricingMatrix', app(VendorPricingService::class)->matrix($allVendors));
         } catch (\Exception $e) {
             Log::error('Error showing voucher form: ' . $e->getMessage());
             Log::error('Stack trace: ' . $e->getTraceAsString());
@@ -955,8 +958,8 @@ class VoucherController extends Controller
                 'passengers',
                 'vendorPayments.vendor',
                 'vendorPayments.paymentDetails.service',
-                'lead.rideSegments.serviceAddress.service',
-                'lead.rideSegments.serviceAddress.city'
+                'lead.activeVoucherRideSegments.serviceAddress.service',
+                'lead.activeVoucherRideSegments.serviceAddress.city'
             ])->find($existingVoucher->id);
 
             // STEP 1: Get services already saved in the voucher (from LeadVendorPaymentDetail)
@@ -1440,7 +1443,8 @@ $allVendors =
                 'allVendorExtraServices',
                 'allVendors',
                 'selectedVendorExtraGroups',
-            ))->with('registration_link', $voucher->registrationLink());
+            ))->with('registration_link', $voucher->registrationLink())
+                ->with('vendorPricingMatrix', app(VendorPricingService::class)->matrix($allVendors));
         } catch (\Exception $e) {
             Log::error('Error showing existing voucher form: ' . $e->getMessage());
             throw $e;
@@ -1453,6 +1457,7 @@ $allVendors =
     public function storeVoucher(Request $request)
     {
         $this->abortUnlessCanManageVoucher();
+        $transactionLevel = DB::transactionLevel();
 
         try {
             // Filter out empty/null passengers from the request BEFORE validation
@@ -1535,6 +1540,7 @@ $allVendors =
                 'passengers.*.back_document' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
                 'extra_upload' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
                 'rides' => 'nullable|array',
+                'rides.*.id' => 'bail|required|uuid|distinct:ignore_case',
                 'rides.*.is_tba' => 'nullable|boolean',
                 'rides.*.service_date' => 'nullable|date',
                 'rides.*.from_date' => 'nullable|date',
@@ -1829,7 +1835,7 @@ $validator->after(function ($validator) use ($request) {
             // Additional server-side date sanity checks: ensure to_date is same or after from_date for each ride
             if ($request->has('rides')) {
                 $dateErrors = new \Illuminate\Support\MessageBag();
-                foreach ($request->rides as $idx => $rideData) {
+                foreach ($request->input('rides') ?? [] as $idx => $rideData) {
                     // skip if TBA
                     $isTba = isset($rideData['is_tba']) && ($rideData['is_tba'] == '1' || $rideData['is_tba'] === true);
                     if ($isTba) continue;
@@ -1897,6 +1903,12 @@ $validator->after(function ($validator) use ($request) {
                 return redirect()->back()
                     ->withInput()
                     ->with('error', 'Voucher can be saved only after approved payment.');
+            }
+
+            if ($request->action === 'generate_and_send'
+                && $lead->activeVoucherRideSegments()->doesntExist()
+                && $lead->rideSegments()->cancelled()->exists()) {
+                throw new \DomainException('Voucher delivery requires an active travel segment for this booking.');
             }
 
             $operationUser = User::with('userType')
@@ -2572,8 +2584,10 @@ if (!empty($oldVendorRefundsMap)) {
             } else {
                 return redirect()->route('admin.vouchers.pdf', $voucherId)->with('success', $successMessage);
             }
-        } catch (\Exception $e) {
-            DB::rollBack();
+        } catch (\Throwable $e) {
+            if (DB::transactionLevel() > $transactionLevel) {
+                DB::rollBack($transactionLevel);
+            }
             Log::error('Error storing voucher: ' . $e->getMessage());
             Log::error('Stack trace: ' . $e->getTraceAsString());
             return redirect()->back()
@@ -2591,8 +2605,8 @@ if (!empty($oldVendorRefundsMap)) {
             $voucher = Voucher::with([
                 'lead.client.country',
                 'lead.client.city',
-                'lead.rideSegments.serviceAddress.service',
-                'lead.rideSegments.serviceAddress.city',
+                'lead.activeVoucherRideSegments.serviceAddress.service',
+                'lead.activeVoucherRideSegments.serviceAddress.city',
                 'passengers',
                 'operationTeamUser',
                 'vendorPayments.vendor',
@@ -2733,8 +2747,8 @@ if (!empty($oldVendorRefundsMap)) {
             $voucher = Voucher::with([
                 'lead.client.country',
                 'lead.client.city',
-                'lead.rideSegments.serviceAddress.service',
-                'lead.rideSegments.serviceAddress.city',
+                'lead.activeVoucherRideSegments.serviceAddress.service',
+                'lead.activeVoucherRideSegments.serviceAddress.city',
                 'passengers',
                 'operationTeamUser',
                 'vendorPayments.vendor',
@@ -2742,8 +2756,13 @@ if (!empty($oldVendorRefundsMap)) {
                 'lead.latestFollowup'
             ])->findOrFail($voucher_id);
 
+            if ($this->voucherTravelWasCancelled($voucher)) {
+                return redirect()->back()->with('error', 'Voucher saved. Delivery requires an active travel segment for this booking.');
+            }
+            $itineraryVersion = VoucherItineraryVersion::forLead($voucher->lead);
+
             // File name + storage path on the public disk (storage/app/public/vouchers)
-            $storePath = 'vouchers/voucher-' . $voucher->id . '.pdf';
+            $storePath = $this->voucherDeliveryPdfPath($voucher);
             $fullStoragePath = storage_path('app/public/' . $storePath);
 
             // Ensure the storage vouchers directory exists
@@ -2816,20 +2835,20 @@ if (!empty($oldVendorRefundsMap)) {
             // storage/app/public/vouchers via the storage:link symlink.
             $filePath = asset('storage/' . $storePath);
 
-            $ride = $voucher->lead->rideSegments->first();
+            $ride = $voucher->lead->activeVoucherRideSegments->first();
 
             // Data
             $data = [
                 'voucher_id'     => $voucher->id,
                 'client_name'    => $voucher->lead->client->name, // Client Name
-                'service'        => $voucher->vendorPayments->first()->paymentDetails->first()->service->service ?? 'N/A', // Service
+                'service'        => $voucher->vendorPayments->first()?->paymentDetails->first()?->service?->service ?? 'N/A', // Service
                 'pickup_date'    => $this->pickupDateLabel($ride), // Pickup Date
                 'pickup_time'    => $this->pickupTimeLabel($ride), // Pickup Time
-                'product'        => $voucher->vendorPayments->first()->paymentDetails->first()->service->products->first()->product ?? 'N/A', // Product
-                'location'       =>  $voucher->lead->rideSegments->first()->serviceAddress->address ?? 'N/A', // Amount
-                'contact_person' => $voucher->lead->rideSegments->first()->serviceAddress->contact_person_name ?? 'N/A', // Contact Person Name
-                'contact_number' => $voucher->lead->rideSegments->first()->serviceAddress->contact_number ?? 'N/A', // Contact Person Number
-                'map_link'       => $voucher->lead->rideSegments->first()->serviceAddress->map_link ?? 'N/A', // Google map link
+                'product'        => $voucher->vendorPayments->first()?->paymentDetails->first()?->service?->products->first()->product ?? 'N/A', // Product
+                'location'       => $ride?->serviceAddress?->address ?? 'N/A',
+                'contact_person' => $ride?->serviceAddress?->contact_person_name ?? 'N/A',
+                'contact_number' => $ride?->serviceAddress?->contact_number ?? 'N/A',
+                'map_link'       => $ride?->serviceAddress?->map_link ?? 'N/A',
                 'naration'       => $voucher->naration ?? 'N/A', // Naration
             ];
             $whatsAppdata = [
@@ -2868,13 +2887,21 @@ if (!empty($oldVendorRefundsMap)) {
                 return redirect()->back()->with('error', 'Client email is not available or invalid. Cannot send voucher email.');
             }
             SendVoucherNotification::dispatch($voucher->id, 'email', [
+                'ride_ids' => $voucher->lead->activeVoucherRideSegments->modelKeys(),
+                'itinerary_version' => $itineraryVersion,
+                'pdf_path' => $storePath,
+                'pdf_sha256' => hash_file('sha256', $fullStoragePath),
                 'recipient' => $recipientEmail,
                 'template' => $emailTemplate,
                 'subject' => $subject,
                 'data' => $data,
-                'file' => $filePath,
+                'file' => $fullStoragePath,
             ]);
             SendVoucherNotification::dispatch($voucher->id, 'whatsapp', [
+                'ride_ids' => $voucher->lead->activeVoucherRideSegments->modelKeys(),
+                'itinerary_version' => $itineraryVersion,
+                'pdf_path' => $storePath,
+                'pdf_sha256' => hash_file('sha256', $fullStoragePath),
                 'method' => 'sendWhatsAppMessage',
                 'args' => [$type, $whatsAppTemplate, $whatsAppdata, $whatsAppNumber, $filePath],
             ]);
@@ -2896,7 +2923,7 @@ if (!empty($oldVendorRefundsMap)) {
             $voucher = Voucher::with([
                 'lead.client.country',
                 'lead.client.city',
-                'lead.rideSegments.serviceAddress',
+                'lead.activeVoucherRideSegments.serviceAddress',
                 'passengers',
                 'vendorPayments.paymentDetails.service'
             ])->findOrFail($voucher_id);
@@ -2904,8 +2931,13 @@ if (!empty($oldVendorRefundsMap)) {
             $this->abortUnlessCanManageVoucher();
             $this->abortUnlessCanViewVoucher($voucher);
 
+            if ($this->voucherTravelWasCancelled($voucher)) {
+                return response()->json(['success' => false, 'message' => 'Voucher delivery requires an active travel segment for this booking.'], 422);
+            }
+            $itineraryVersion = VoucherItineraryVersion::forLead($voucher->lead);
+
             // File name + storage path on public disk
-            $storePath = 'vouchers/voucher-' . $voucher->id . '.pdf';
+            $storePath = $this->voucherDeliveryPdfPath($voucher);
             $fullStoragePath = storage_path('app/public/' . $storePath);
 
             if (!file_exists(dirname($fullStoragePath))) {
@@ -2928,24 +2960,24 @@ if (!empty($oldVendorRefundsMap)) {
             // Generate PDF and save (merge if extra exists)
             $pdf = PDF::loadView('admin.pages.pdf.regular-voucher-pdf', compact('voucher', 'pendingAmount'));
             $pdf->setPaper('A4', 'portrait');
-            $fullStoragePath = $this->saveVoucherPdfWithOptionalExtra($voucher, $pdf, 'vouchers/voucher-' . $voucher->id . '.pdf');
+            $fullStoragePath = $this->saveVoucherPdfWithOptionalExtra($voucher, $pdf, $storePath);
 
             // Prepare email data (reuse same structure used elsewhere)
-            $ride = $voucher->lead->rideSegments->first();
+            $ride = $voucher->lead->activeVoucherRideSegments->first();
             $pickup_date = $this->pickupDateLabel($ride);
             $pickup_time = $this->pickupTimeLabel($ride);
 
             $data = [
                 'voucher_id'     => $voucher->id,
                 'client_name'    => $voucher->lead->client->name,
-                'service'        => $voucher->vendorPayments->first()->paymentDetails->first()->service->service ?? 'N/A',
+                'service'        => $voucher->vendorPayments->first()?->paymentDetails->first()?->service?->service ?? 'N/A',
                 'pickup_date'    => $pickup_date,
                 'pickup_time'    => $pickup_time,
-                'product'        => $voucher->vendorPayments->first()->paymentDetails->first()->service->products->first()->product ?? 'N/A',
-                'location'       => $voucher->lead->rideSegments->first()->serviceAddress->address ?? 'N/A',
-                'contact_person' => $voucher->lead->rideSegments->first()->serviceAddress->contact_person_name ?? 'N/A',
-                'contact_number' => $voucher->lead->rideSegments->first()->serviceAddress->contact_number ?? 'N/A',
-                'map_link'       => $voucher->lead->rideSegments->first()->serviceAddress->map_link ?? 'N/A',
+                'product'        => $voucher->vendorPayments->first()?->paymentDetails->first()?->service?->products->first()->product ?? 'N/A',
+                'location'       => $ride?->serviceAddress?->address ?? 'N/A',
+                'contact_person' => $ride?->serviceAddress?->contact_person_name ?? 'N/A',
+                'contact_number' => $ride?->serviceAddress?->contact_number ?? 'N/A',
+                'map_link'       => $ride?->serviceAddress?->map_link ?? 'N/A',
                 'naration'       => $voucher->naration ?? 'N/A',
             ];
 
@@ -2964,6 +2996,10 @@ if (!empty($oldVendorRefundsMap)) {
                 return response()->json(['success' => false, 'message' => 'Client email is not available or invalid. Cannot send voucher email.'], 400);
             }
             SendVoucherNotification::dispatch($voucher->id, 'email', [
+                'ride_ids' => $voucher->lead->activeVoucherRideSegments->modelKeys(),
+                'itinerary_version' => $itineraryVersion,
+                'pdf_path' => $storePath,
+                'pdf_sha256' => hash_file('sha256', $fullStoragePath),
                 'recipient' => $recipientEmail,
                 'template' => $emailTemplate,
                 'subject' => $subject,
@@ -2992,10 +3028,15 @@ if (!empty($oldVendorRefundsMap)) {
     {
         try {
 
-            $voucher = Voucher::with(['lead.client', 'lead.rideSegments.serviceAddress', 'vendorPayments.paymentDetails.service'])->findOrFail($voucher_id);
+            $voucher = Voucher::with(['lead.client', 'lead.activeVoucherRideSegments.serviceAddress', 'vendorPayments.paymentDetails.service'])->findOrFail($voucher_id);
 
             $this->abortUnlessCanManageVoucher();
             $this->abortUnlessCanViewVoucher($voucher);
+
+            if ($this->voucherTravelWasCancelled($voucher)) {
+                return response()->json(['success' => false, 'message' => 'Voucher delivery requires an active travel segment for this booking.'], 422);
+            }
+            $itineraryVersion = VoucherItineraryVersion::forLead($voucher->lead);
 
             // Compute pending amount from PaymentAuditTrail (approved payments)
             // Ensure we fetch the actual latest followup (most recently created)
@@ -3012,7 +3053,7 @@ if (!empty($oldVendorRefundsMap)) {
             $pendingAmount = max(0, $totalAmount - $approvedPaid);
             // Generate PDF to public storage temporarily
             // Save PDF to public disk so remote providers can fetch via /storage/...
-            $storePath = 'vouchers/voucher-' . $voucher->id . '.pdf';
+            $storePath = $this->voucherDeliveryPdfPath($voucher);
             $fullStoragePath = storage_path('app/public/' . $storePath);
             if (!file_exists(dirname($fullStoragePath))) {
                 mkdir(dirname($fullStoragePath), 0777, true);
@@ -3027,7 +3068,7 @@ if (!empty($oldVendorRefundsMap)) {
             $firstDetail = $firstVendorPayment ? $firstVendorPayment->paymentDetails->first() : null;
             $serviceObj = $firstDetail ? ($firstDetail->service ?? null) : null;
 
-            $ride = $voucher->lead->rideSegments->first();
+            $ride = $voucher->lead->activeVoucherRideSegments->first();
             $pickup_date = $this->pickupDateLabel($ride);
             $pickup_time = $this->pickupTimeLabel($ride);
 
@@ -3089,6 +3130,10 @@ if (!empty($oldVendorRefundsMap)) {
             }
 
             SendVoucherNotification::dispatch($voucher->id, 'whatsapp', [
+                'ride_ids' => $voucher->lead->activeVoucherRideSegments->modelKeys(),
+                'itinerary_version' => $itineraryVersion,
+                'pdf_path' => $storePath,
+                'pdf_sha256' => hash_file('sha256', $fullStoragePath),
                 'method' => 'sendWhatsCrmVoucherMessage',
                 'args' => [$whatsAppNumber, $whatsAppdata, $filePath, $filename, 'customer_whatsapp_msg_ke'],
             ]);
@@ -3256,6 +3301,17 @@ if (!empty($oldVendorRefundsMap)) {
         }
     }
 
+    private function voucherTravelWasCancelled(Voucher $voucher): bool
+    {
+        return $voucher->lead->activeVoucherRideSegments->isEmpty()
+            && $voucher->lead->rideSegments()->cancelled()->exists();
+    }
+
+    private function voucherDeliveryPdfPath(Voucher $voucher): string
+    {
+        return 'vouchers/voucher-' . $voucher->id . '-' . Str::uuid() . '.pdf';
+    }
+
     private function pickupDateLabel($ride): string
     {
         if (!$ride || empty($ride->from_date)) {
@@ -3289,15 +3345,24 @@ if (!empty($oldVendorRefundsMap)) {
             $updated = false;
 
             // Handle ride segments (travel information)
-            if ($request->has('rides')) {
-                foreach ($request->rides as $index => $rideData) {
-                    // Get existing ride segment or create new one
-                    $rideSegment = $lead->rideSegments->get($index);
-                    if (!$rideSegment) {
-                        $rideSegment = new LeadRide();
-                        $rideSegment->id = (string) Str::uuid();
-                        $rideSegment->lead_id = $lead->id;
+            if ($rides = $request->input('rides') ?? []) {
+                $rideIds = array_map('strtolower', array_column($rides, 'id'));
+                $segments = $lead->activeVoucherRideSegments()
+                    ->whereKey($rideIds)
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+
+                foreach ($rides as $rideData) {
+                    if (!$segments->has(strtolower($rideData['id'] ?? ''))) {
+                        throw new \DomainException(
+                            'Travel segment is missing, cancelled, or belongs to another booking. Please refresh the voucher form.'
+                        );
                     }
+                }
+
+                foreach ($rides as $rideData) {
+                    $rideSegment = $segments->get(strtolower($rideData['id']));
 
                     $isTba = isset($rideData['is_tba']) &&
                         ($rideData['is_tba'] == '1' || $rideData['is_tba'] === true);
@@ -3373,7 +3438,9 @@ if (!empty($oldVendorRefundsMap)) {
                         }
                     }
 
-                    $rideSegment->save();
+                    if (!$rideSegment->save()) {
+                        throw new \DomainException('The travel segment could not be saved. Please refresh the voucher form.');
+                    }
 
                     // Update service address contact information if provided
                     if (isset($rideData['service_address_id']) && $rideData['service_address_id']) {
@@ -3423,13 +3490,9 @@ if (!empty($oldVendorRefundsMap)) {
             }
 
             return $updated;
-        } catch (\DomainException $e) {
-            // Completed-ride lock: abort the whole voucher save (rolled back by caller).
-            throw $e;
         } catch (\Exception $e) {
             Log::error('Error updating travel information: ' . $e->getMessage());
-            Log::error('Stack trace: ' . $e->getTraceAsString());
-            return false;
+            throw $e;
         }
     }
 
@@ -3495,7 +3558,7 @@ if (!empty($oldVendorRefundsMap)) {
 
         if ($extraPdfPath && file_exists($extraPdfPath)) {
             // Save base voucher temporarily then merge
-            $tempPath = storage_path('app/public/vouchers/temp-' . $voucher->id . '.pdf');
+            $tempPath = $fullStoragePath . '.tmp';
             if (!file_exists(dirname($tempPath))) {
                 mkdir(dirname($tempPath), 0777, true);
             }

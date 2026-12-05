@@ -144,8 +144,8 @@ class OwnerDashboardTest extends TestCase
             ->assertSee('Owner Dashboard')
             ->assertSee('Owner Rahul ji')
             ->assertSee('Live executive snapshot')
-            // T-048 (Tracker row 49): exact owner spelling "Commision earned".
-            ->assertSee('Commision earned')
+            // The approved label identifies the earned-revenue measure.
+            ->assertSee('Earned Revenue Profit/Loss')
             ->assertSee('Email lead fetch')
             ->assertSee('Lead AI scoring')
             ->assertSee('Exceptional Dashboard')

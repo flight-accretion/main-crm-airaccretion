@@ -11,13 +11,13 @@
             <div class="cr2-heading"><strong>Step 1 · Customer Cancellation</strong><span class="cr2-badge">Assessment</span></div>
             <p class="cr2-description">Review customer payment, enter the cancellation amount and reason, then Save Cancellation. It will appear in the existing Customer Refund Queue.</p>
             <div class="cr2-grid">
-                <label>Payment Received
+                <label>Customer Received Amount
                     <input id="cr2-paid" type="number" step="0.01" value="0.00" readonly>
                 </label>
-                <label>Cancellation Amount *
+                <label>Customer Cancellation Charge *
                     <input id="cr2-charge" name="cancellation_amount" type="number" min="0" step="0.01" required>
                 </label>
-                <label>Refund Due
+                <label>Total Customer Refund Amount
                     <input id="cr2-due" type="text" value="0.00" readonly>
                 </label>
                 <label class="cr2-wide">Cancellation reason *
@@ -58,16 +58,16 @@
             <div class="cr2-heading"><strong>Step 2 · Customer Refund</strong><span class="cr2-badge" id="cr2-status">Assessment Pending</span></div>
             <p class="cr2-description">Record the refund paid back after Step 1. The customer refund is a one-time payment of the full remaining refund amount; partial amounts are not accepted.</p>
             <div class="cr2-grid">
-                <label>Refund Assessed
+                <label>Total Customer Refund Amount
                     <input id="cr2-refund-total" type="text" readonly value="0.00">
                 </label>
-                <label>Already Refunded
+                <label>Customer Refund Paid
                     <input id="cr2-already" type="text" readonly value="0.00">
                 </label>
-                <label>Remaining Refund
+                <label>Customer Refund Due
                     <input id="cr2-remaining" type="text" readonly value="0.00">
                 </label>
-                <label>Refund Amount *
+                <label>Customer Refund Payment Amount *
                     <input name="amount" id="cr2-amount" min="0.01" step="0.01" type="number" required readonly>
                 </label>
                 <label>Refund method *

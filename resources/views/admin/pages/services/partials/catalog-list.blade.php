@@ -55,7 +55,7 @@
                 <tr>
                     <th>Service</th>
                     <th>Product</th>
-                    <th>Pricing (amount − fees → original)</th>
+                    <th>Service List Price / Service Fee / Service Amount After Fees</th>
                     <th>Extra services</th>
                     <th>Status</th>
                     <th>Actions</th>

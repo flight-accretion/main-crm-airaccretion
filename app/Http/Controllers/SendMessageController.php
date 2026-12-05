@@ -122,6 +122,10 @@ class SendMessageController extends Controller
             ]);
         }
 
+        if ($template === 'customer_whatsapp_msg_0e' && ($httpCode < 200 || $httpCode >= 300)) {
+            return ['result' => false, 'error' => $result['message'] ?? 'Interakt rejected the voucher message.'];
+        }
+
         return $result;
     }
 
@@ -1015,6 +1019,10 @@ public function sendWhatsCrmVendorPaymentMessage(
             'MsgID'    => $result['metaResponse']['messages'][0]['id'] ?? 'N/A',
             'Details'  => $details,
         ]);
+
+        if ($httpCode < 200 || $httpCode >= 300) {
+            return ['success' => false, 'error' => $result['message'] ?? 'WhatsCRM rejected the voucher message.'];
+        }
 
         return $result;
     }

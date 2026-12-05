@@ -220,7 +220,7 @@
                 <th data-priority="12">Last Update</th>
                 @if(empty($hidePaymentColumns))
                 <th data-priority="13">Pending Amount</th>
-                <th data-priority="14">Amount</th>
+                <th data-priority="14">Total Customer Amount</th>
                 @endif
                 <th class="text-center" style="min-width: 150px;">
                   Action

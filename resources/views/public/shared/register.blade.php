@@ -146,7 +146,7 @@
                                         <input type="hidden" name="token" value="{{ $token }}">
                                         
                                         @if(isset($voucher))
-                                            <input type="hidden" id="travel-data" value="{{ json_encode($voucher->lead->rideSegments ?? []) }}">
+                                            <input type="hidden" id="travel-data" value="{{ json_encode($voucher->lead->activeVoucherRideSegments ?? []) }}">
                                         @endif
 
                                         @if(isset($isAirAmbulance) && $isAirAmbulance)

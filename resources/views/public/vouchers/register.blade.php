@@ -607,7 +607,7 @@
             attachFileListeners(container);
 
             // Render travel information for this voucher's rides (single or multiple segments)
-            const rides = @json($voucher->lead->rideSegments ?? []);
+            const rides = @json($voucher->lead->activeVoucherRideSegments ?? []);
             // reuse helper functions similar to payment-review
             function calculateDuration(fromDate, toDate) {
                 if (!fromDate || !toDate) return 'Not specified';

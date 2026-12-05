@@ -40,7 +40,7 @@
         </div>
         <div class="ai-table-tools"><span>{{ $vouchers->total() }} {{ $vouchers->total() === 1 ? 'booking' : 'bookings' }}</span><form method="GET" action="{{ route('admin.account.invoices') }}">@foreach(request()->except(['page','per_page']) as $key => $value)@if(is_scalar($value))<input type="hidden" name="{{ $key }}" value="{{ $value }}">@endif @endforeach<label for="invoice-rows">Rows <select id="invoice-rows" name="per_page" onchange="this.form.submit()">@foreach([10,25,50,100] as $size)<option value="{{ $size }}" {{ $vouchers->perPage() === $size ? 'selected' : '' }}>{{ $size }}</option>@endforeach</select></label></form></div>
         <div class="ai-table-wrap"><table class="ai-table" aria-label="Invoices"><colgroup><col style="width:4%"><col style="width:22%"><col style="width:16%"><col style="width:10%"><col style="width:11%"><col style="width:11%"><col style="width:13%"><col style="width:13%"></colgroup>
-            <thead><tr><th scope="col">#</th><th scope="col">Client / billing</th><th scope="col">Product / sales</th><th scope="col">Service date</th><th scope="col">Invoice created</th><th scope="col">Invoice finalize date</th><th scope="col">Amount / P&amp;L</th><th scope="col">Actions</th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Client / billing</th><th scope="col">Product / sales</th><th scope="col">Service date</th><th scope="col">Invoice created</th><th scope="col">Invoice finalize date</th><th scope="col">Current Invoice Amount / P&amp;L</th><th scope="col">Actions</th></tr></thead>
             <tbody>@forelse($invoicesData as $index => $invoice)
                 @php($finalized = $invoice['invoice_status'] === 2)
                 @php($requiresReview = $invoice['invoice_sync_status'] === 'financial_review_required')
@@ -56,7 +56,7 @@
                 @if($requiresReview)
                     <small class="ai-loss">Financial Review Required</small>
                     @if($invoice['latest_invoice_version'] !== null)
-                        <small>Saved V{{ $invoice['latest_invoice_version'] }}: ₹{{ number_format($invoice['saved_invoice_amount'], 2) }}</small>
+                        <small>Saved Invoice Version Amount V{{ $invoice['latest_invoice_version'] }}: ₹{{ number_format($invoice['saved_invoice_amount'], 2) }}</small>
                     @endif
                 @elseif(($invoice['invoice_sync_status'] ?? '') === 'regeneration_required')
                     <small
@@ -97,7 +97,7 @@
                     <td data-label="Service date">{{ $invoice['ride']['from_date'] ? \Carbon\Carbon::parse($invoice['ride']['from_date'])->format('d M Y') : 'Not set' }}</td>
                     <td data-label="Invoice created">{{ $invoice['invoice_created_at']?->format('d M Y') ?: '--' }}</td>
                     <td data-label="Invoice finalize date">{{ $invoice['finalized_date']?->format('d M Y') ?: ($finalized ? 'Not recorded' : '--') }}</td>
-                    <td data-label="Amount / P&L">
+                    <td data-label="Current Invoice Amount / P&L">
                         @if($requiresReview)
                             <small>Pending review</small>
                         @else

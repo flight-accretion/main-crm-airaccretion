@@ -13,6 +13,7 @@
 
     <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/shared/kimi-tokens.css') }}">
     <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/vendors.css') }}?v=2">
+    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/vendor-pricing.css') }}?v=4">
     <div class="crm-kimi vc-page" data-vendor-catalog>
     @include('admin.pages.vendors.partials.catalog-list')
     <div class="grid grid-cols-12">
@@ -31,24 +32,12 @@
                                     <div class="flex items-center justify-between">
                                         <h5 class="font-semibold mb-0 leading-none text-[1.25rem]">Manage Vendors</h5>
                                         <div class="text-danger font-semibold">
-                                            <button type="button"
-                                                class="hs-accordion-toggle ti-btn bg-theme ti-btn-primary-full !py-1 !px-2 ti-btn-wave"
-                                                aria-controls="add-vendor-form">
-                                                <svg class="hs-accordion-active:hidden block size-4 ml-2"
-                                                    xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                                                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                                    stroke-linejoin="round">
-                                                    <path d="M5 12h14" />
-                                                    <path d="M12 5v14" />
-                                                </svg>
-                                                <svg class="hs-accordion-active:block hidden size-4 ml-2"
-                                                    xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
-                                                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                                    stroke-linejoin="round">
-                                                    <path d="M5 12h14" />
-                                                </svg>
-                                                Add Vendor
-                                            </button>
+                                           <button type="button"
+                                        class="ti-btn bg-theme ti-btn-primary-full !py-1 !px-2 ti-btn-wave"
+                                       data-open-vendor-add>
+                                        <i class="ri-add-line"></i>
+                                        Add Vendor
+                                    </button>
                                         </div>
                                     </div>
                                 </div>
@@ -56,8 +45,26 @@
                         </div>
 
                         <div id="add-vendor-form"
-                            class="hs-accordion-content w-full overflow-hidden transition-[height] duration-300 {{ $errors->any() ? '' : 'hidden' }}"
-                            aria-labelledby="add-vendor-accordion">
+                            class="hs-overlay hidden ti-offcanvas ti-offcanvas-right vendor-wide-modal"
+                            tabindex="-1"
+                            aria-labelledby="add-vendor-title">
+
+                            <div class="ti-offcanvas-header">
+                                <div class="flex items-center justify-between w-full">
+                                    <h5 id="add-vendor-title"
+                                        class="font-semibold text-[1.25rem] mb-0">
+                                        Add Vendor
+                                    </h5>
+
+                                    <button type="button"
+                                        class="ti-btn"
+                                        aria-label="Close Add Vendor"
+                                        data-close-vendor-add>
+                                        <i class="ri-close-line text-xl"></i>
+                                    </button>
+                                </div>
+                            </div>
+
                             <form action="{{ route('admin.vendors.store') }}" method="POST" enctype="multipart/form-data"
                                 id="add-vendor-form-element">
                                 @csrf
@@ -171,13 +178,32 @@
                                             @enderror
                                         </div>
 
+                                        <div class="space-y-2 col-span-2 vendor-products-field">
+                                            <label for="add_product_ids" class="ti-form-label mb-0">Products</label>
+                                            <select class="js-example-basic-multiple w-full form-control-sm"
+                                                name="product_ids[]" multiple="multiple" id="add_product_ids">
+                                                @if (old('product_ids'))
+                                                    @foreach ($allProducts->whereIn('id', old('product_ids')) as $product)
+                                                        <option value="{{ $product->id }}" selected>
+                                                            {{ $product->product }}
+                                                        </option>
+                                                    @endforeach
+                                                @endif
+                                            </select>
+                                            @error('product_ids')
+                                                <span class="text-red-500 text-xs">{{ $message }}</span>
+                                            @enderror
+                                        </div>
+
                                         <div class="space-y-2">
                                             <label for="add_service_ids" class="ti-form-label mb-0">Services<span class="text-danger">*</span></label>
                                             <select class="js-example-basic-multiple w-full form-control-sm"
                                                 name="service_ids[]" multiple="multiple" id="add_service_ids">
                                                 @foreach ($allServices as $service)
                                                     <option value="{{ $service->id }}"
-                                                        {{ in_array($service->id, old('service_ids', [])) ? 'selected' : '' }}>
+                                                    data-name="{{ $service->service }}"
+                                                    data-amount="{{ $service->service_amount }}"
+                                                    {{ in_array($service->id, old('service_ids', [])) ? 'selected' : '' }}>
                                                         {{ $service->service }} ({{ $service->service_amount }})
                                                     </option>
                                                 @endforeach
@@ -199,7 +225,9 @@
                                                 id="add_extra_service_ids">
                                                 @foreach ($allExtraServices as $extraService)
                                                     <option value="{{ $extraService->id }}"
-                                                        {{ in_array($extraService->id, old('extra_service_ids', [])) ? 'selected' : '' }}>
+                                                    data-name="{{ $extraService->extra_service }}"
+                                                    data-amount="{{ $extraService->extra_service_amount }}"
+                                                    {{ in_array($extraService->id, old('extra_service_ids', [])) ? 'selected' : '' }}>
                                                         {{ $extraService->extra_service }}
                                                         ({{ $extraService->extra_service_amount }})
                                                     </option>
@@ -214,28 +242,17 @@
                                             @endif
                                         </div>
 
-                                        <div class="space-y-2">
-                                            <label for="add_product_ids" class="ti-form-label mb-0">Products</label>
-                                            <select class="js-example-basic-multiple w-full form-control-sm"
-                                                name="product_ids[]" multiple="multiple" id="add_product_ids">
-                                                @if (old('product_ids'))
-                                                    @foreach ($allProducts->whereIn('id', old('product_ids')) as $product)
-                                                        <option value="{{ $product->id }}" selected>
-                                                            {{ $product->product }}
-                                                        </option>
-                                                    @endforeach
-                                                @endif
-                                            </select>
-                                            @error('product_ids')
-                                                <span class="text-red-500 text-xs">{{ $message }}</span>
-                                            @enderror
-                                        </div>
+
                                     </div>
                                 </div>
-                                <div class="box-footer">
-                                    <button type="submit"
-                                        class="ti-btn ti-btn-primary-full">Submit</button>
-                                </div>
+                               @include('admin.pages.vendors.partials.pricing-table', [
+                                'prefix' => 'add'
+                            ])
+
+                            <div class="box-footer">
+                                <button type="submit"
+                                    class="ti-btn ti-btn-primary-full">Submit</button>
+                            </div>
                             </form>
                         </div>
                     </div>
@@ -265,7 +282,9 @@
     </div>
 
     <!-- Edit Vendor Modal -->
-    <div id="edit-vendor" class="edit-vendor hs-overlay hidden ti-offcanvas ti-offcanvas-right" tabindex="-1">
+    <div id="edit-vendor"
+    class="edit-vendor hs-overlay hidden ti-offcanvas ti-offcanvas-right vendor-wide-modal"
+    tabindex="-1">
         <div class="ti-offcanvas-header">
             <div class="flex items-center">
                 <div class="me-4 gap-0">
@@ -376,42 +395,58 @@
                                             rows="3"></textarea>
                                     </div>
 
-                                    <div class="space-y-2">
-                                        <label for="edit_service_ids" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Services</label>
-                                        <select class="js-example-basic-multiple w-full form-control-sm"
-                                            name="service_ids[]" multiple="multiple" id="edit_service_ids">
-                                        </select>
-                                    </div>
+                        <div class="space-y-2 col-span-2 vendor-products-field">
+                            <label for="edit_product_ids"
+                                class="ti-form-label dark:text-defaulttextcolor/70 mb-0">
+                                Products
+                            </label>
+                            <select class="js-example-basic-multiple w-full form-control-sm"
+                                name="product_ids[]" multiple="multiple"
+                                id="edit_product_ids">
+                            </select>
+                        </div>
 
-                                    <div class="space-y-2">
-                                        <label for="edit_extra_service_ids" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Extra
-                                            Services</label>
-                                        <select class="js-example-basic-multiple w-full form-control-sm"
-                                            name="extra_service_ids[]" multiple="multiple" id="edit_extra_service_ids">
-                                        </select>
-                                    </div>
+                        <div class="space-y-2">
+                            <label for="edit_service_ids"
+                                class="ti-form-label dark:text-defaulttextcolor/70 mb-0">
+                                Services
+                            </label>
+                            <select class="js-example-basic-multiple w-full form-control-sm"
+                                name="service_ids[]" multiple="multiple"
+                                id="edit_service_ids">
+                            </select>
+                        </div>
 
-                                    <div class="space-y-2">
-                                        <label for="edit_product_ids" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Products</label>
-                                        <select class="js-example-basic-multiple w-full form-control-sm"
-                                            name="product_ids[]" multiple="multiple" id="edit_product_ids">
-                                        </select>
-                                    </div>
+                        <div class="space-y-2">
+                            <label for="edit_extra_service_ids"
+                                class="ti-form-label dark:text-defaulttextcolor/70 mb-0">
+                                Extra Services
+                            </label>
+                            <select class="js-example-basic-multiple w-full form-control-sm"
+                                name="extra_service_ids[]" multiple="multiple"
+                                id="edit_extra_service_ids">
+                            </select>
+                        </div>
+
                                 </div>
                             </div>
                         </div>
                     </div>
                 </div>
-                <div class="mt-5">
-                    <button type="submit"
-                        class="ti-btn bg-theme ti-btn-primary-full">Update</button>
-                </div>
+               @include('admin.pages.vendors.partials.pricing-table', [
+                'prefix' => 'edit'
+            ])
+
+            <div class="mt-5">
+                <button type="submit"
+                    class="ti-btn bg-theme ti-btn-primary-full">Update</button>
+            </div>
             </form>
         </div>
     </div>
 
     <!-- View Vendor Modal -->
-    <div id="view-vendor" class="view-vendor hs-overlay hidden ti-offcanvas ti-offcanvas-right" tabindex="-1">
+   <div id="view-vendor" class="view-vendor hs-overlay hidden ti-offcanvas ti-offcanvas-right vendor-wide-modal" tabindex="-1">
         <div class="ti-offcanvas-header">
             <div class="flex items-center">
                 <div class="me-4 gap-0">
@@ -507,6 +542,47 @@
                                     <div class="text-gray-800 dark:text-white" id="view_extra_services">
                                     </div>
                                 </div>
+
+
+<div class="col-span-12">
+    <div class="vendor-pricing-section">
+
+        <div class="vendor-pricing-heading">
+            <h6>Vendor Purchase Amount</h6>
+            <small>Configured purchase amounts for assigned services.</small>
+        </div>
+
+        <div class="vendor-pricing-table-wrap">
+            <table class="vendor-pricing-table">
+                <thead>
+                    <tr>
+                        <th>Service / Extra Service</th>
+                        <th>Type</th>
+                        <th>Vendor Purchase Amount (₹)</th>
+                    </tr>
+                </thead>
+
+                <tbody id="view_pricing_rows"></tbody>
+            </table>
+
+            <div id="view_pricing_empty"
+                class="vendor-pricing-empty">
+                No services assigned.
+            </div>
+        </div>
+
+        <div class="vendor-pricing-footer">
+            <span>Total Configured Vendor Cost</span>
+            <strong id="view_pricing_total">₹0.00</strong>
+        </div>
+
+        <small class="vendor-pricing-note">
+            Unconfigured amounts are excluded from the total.
+        </small>
+
+    </div>
+</div>
+
 
                                 <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                     <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Products</label>
@@ -651,26 +727,28 @@
                     });
                 }
 
-
-
                 $('#add_countrySelect, #add_stateSelect, #add_citySelect').select2({
-                    width: '100%'
+                    width: '100%',
+                    dropdownParent: $('#add-vendor-form')
                 });
 
                 $('#add_service_ids').select2({
                     width: '100%',
-                    placeholder: 'Select services'
+                    placeholder: 'Select services',
+                    dropdownParent: $('#add-vendor-form')
                 });
 
                 $('#add_extra_service_ids').select2({
                     width: '100%',
-                    placeholder: 'Select extra services'
+                    placeholder: 'Select extra services',
+                    dropdownParent: $('#add-vendor-form')
                 });
 
                 $('#add_product_ids').select2({
                     width: '100%',
                     placeholder: 'Select services first',
-                    disabled: true
+                    disabled: true,
+                    dropdownParent: $('#add-vendor-form')
                 });
 
                 // Country change handler for add form
@@ -693,7 +771,8 @@
                     $stateDropdown.empty().append('<option value="">Select State</option>');
                     $cityDropdown.empty().append('<option value="">Select City</option>');
                     $stateDropdown.select2('destroy').select2({
-                                            width: '100%'
+                                            width: '100%',
+                                dropdownParent: $('#add-vendor-form')
                                         });
                     // Refresh Select2 after clearing
                     if (countryId) {
@@ -774,7 +853,8 @@
                         $('#add_product_ids').prop('disabled', true);
                         $('#add_product_ids').select2({
                             placeholder: 'Select services first',
-                            width: '100%'
+                            width: '100%',
+                        dropdownParent: $('#add-vendor-form')
                         });
                         return;
                     }
@@ -782,7 +862,8 @@
                     $('#add_product_ids').prop('disabled', false);
                     $('#add_product_ids').select2({
                         placeholder: 'Loading products...',
-                        width: '100%'
+                        width: '100%',
+                        dropdownParent: $('#add-vendor-form')
                     });
 
                     $.get('/admin/vendors/get-service-products', {
@@ -802,13 +883,15 @@
                         $('#add_product_ids').trigger('change');
                         $('#add_product_ids').select2({
                             placeholder: 'Select products',
-                            width: '100%'
+                           width: '100%',
+                        dropdownParent: $('#add-vendor-form')
                         });
                     }).fail(function(xhr, status, error) {
                         $('#add_product_ids').empty().trigger('change');
                         $('#add_product_ids').select2({
                             placeholder: 'Error loading products',
-                            width: '100%'
+                            width: '100%',
+                        dropdownParent: $('#add-vendor-form')
                         });
                     });
                 });
@@ -841,6 +924,13 @@
                 @if (old('service_ids') && is_array(old('service_ids')))
                     setTimeout(function() {
                         $('#add_service_ids').val({!! json_encode(old('service_ids')) !!}).trigger('change.select2');
+                        // Services are restored, so the dependent product list must be
+                        // enabled again or its restored selection would not be submitted.
+                        $('#add_product_ids').prop('disabled', false).select2({
+                            placeholder: 'Select products',
+                            width: '100%',
+                            dropdownParent: $('#add-vendor-form')
+                        });
                     }, 100);
                 @endif
 
@@ -854,24 +944,6 @@
             // Initialize add form when page loads
             initializeAddForm();
 
-            // Re-initialize add form when accordion opens
-            $('.hs-accordion-toggle').on('click', function() {
-                setTimeout(function() {
-                    
-
-                    // Destroy existing Select2 instances for add form
-                    $('#add_countrySelect, #add_stateSelect, #add_citySelect, #add_service_ids, #add_extra_service_ids, #add_product_ids')
-                        .each(function() {
-                            if ($(this).hasClass('select2-hidden-accessible')) {
-                                $(this).select2('destroy');
-                            }
-                        });
-
-                    // Re-initialize add form
-                    initializeAddForm();
-                }, 300);
-            });
-
             let activeVendorOverlay = null;
             let vendorLoadRequest = null;
             let vendorLoadSequence = 0;
@@ -881,6 +953,44 @@
                 activeVendorOverlay = selector;
                 return ++vendorLoadSequence;
             }
+
+
+function openAddVendorModal() {
+    prepareVendorOverlay('#add-vendor-form');
+    ensureOffcanvasVisible('#add-vendor-form');
+
+    if (window.VendorPricing) {
+        window.VendorPricing.refresh('add');
+    }
+}
+
+$(document).on(
+    'click.vendorAdd',
+    '[data-vendor-add], [data-open-vendor-add]',
+    function(e) {
+        e.preventDefault();
+        openAddVendorModal();
+    }
+);
+
+$(document).on(
+    'click.vendorAddClose',
+    '[data-close-vendor-add]',
+    function(e) {
+        e.preventDefault();
+        window._hsJustClosed = true;
+        cleanupOverlays();
+
+        setTimeout(function() {
+            window._hsJustClosed = false;
+        }, 300);
+    }
+);
+
+@if ($errors->any())
+    openAddVendorModal();
+@endif
+
 
             // ===== VIEW VENDOR FUNCTIONALITY =====
 
@@ -893,6 +1003,14 @@
                 $('#view-profile-image').empty();
                 $('#view_name').text('Loading vendor...');
 
+                $('#view_pricing_rows').empty();
+
+                $('#view_pricing_total').text('—');
+
+                $('#view_pricing_empty')
+                    .text('Loading purchase amounts...')
+                    .show();
+
                 vendorLoadRequest = $.ajax({
                     url: `/admin/vendors/${vendorId}/view-modal`,
                     type: 'GET',
@@ -903,10 +1021,16 @@
                         if (sequence !== vendorLoadSequence || activeVendorOverlay !== '#view-vendor') return;
                         if (response.success && String(response.vendor?.id) === String(vendorId)) {
                             populateViewModal(response);
-                        } else $('#view_name').text('Unable to load this vendor. Please reopen it.');
+                        } else {
+                            $('#view_name').text('Unable to load this vendor. Please reopen it.');
+                            $('#view_pricing_empty').text('Unable to load purchase amounts.').show();
+                        }
                     },
                     error: function(xhr, status) {
-                        if (status !== 'abort' && sequence === vendorLoadSequence) $('#view_name').text('Unable to load this vendor. Please reopen it.');
+                        if (status !== 'abort' && sequence === vendorLoadSequence) {
+                            $('#view_name').text('Unable to load this vendor. Please reopen it.');
+                            $('#view_pricing_empty').text('Unable to load purchase amounts.').show();
+                        }
                     }
                 });
                 // Fallback: ensure offcanvas becomes visible even if HSOverlay didn't open it
@@ -930,13 +1054,100 @@
                 });
             }
 
-            function populateViewModal(response) {
-                const vendor = response.vendor;
-                const countryCode = response.country_code;
-                const contactNumber = response.contact_number;
-                const relatedProducts = response.relatedProducts;
-                const relatedServices = response.relatedServices;
-                const relatedExtraServices = response.relatedExtraServices;
+
+function renderViewVendorPricing(response) {
+    const vendor = response.vendor || {};
+
+    const serviceAmounts = vendor.service_amounts || {};
+    const extraServiceAmounts = vendor.extra_service_amounts || {};
+
+    const $rows = $('#view_pricing_rows');
+
+    $rows.empty();
+
+    let total = 0;
+    let rowCount = 0;
+
+    function formatAmount(amount) {
+        return '₹' + Number(amount).toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+    }
+
+    function addRow(id, name, type, amounts) {
+        const amount = amounts[String(id)];
+
+        const configured =
+            amount !== null &&
+            amount !== undefined &&
+            amount !== '' &&
+            Number.isFinite(Number(amount)) &&
+            Number(amount) >= 0;
+
+        const $row = $('<tr>');
+
+        $('<td>')
+            .attr('data-label', 'Service / Extra Service')
+            .text(name)
+            .appendTo($row);
+
+        $('<td>')
+            .attr('data-label', 'Type')
+            .text(type)
+            .appendTo($row);
+
+        $('<td>')
+            .attr('data-label', 'Vendor Purchase Amount')
+            .text(configured
+                ? formatAmount(amount)
+                : 'Not configured')
+            .appendTo($row);
+
+        $rows.append($row);
+
+        if (configured) {
+            total += Number(amount);
+        }
+
+        rowCount++;
+    }
+
+    (response.relatedServices || []).forEach(function(service) {
+        addRow(
+            service.id,
+            service.service,
+            'Service',
+            serviceAmounts
+        );
+    });
+
+    (response.relatedExtraServices || []).forEach(function(extraService) {
+        addRow(
+            extraService.id,
+            extraService.extra_service,
+            'Extra Service',
+            extraServiceAmounts
+        );
+    });
+
+    $('#view_pricing_empty')
+        .text('No services assigned.')
+        .toggle(rowCount === 0);
+
+    $('#view_pricing_total').text(formatAmount(total));
+}
+
+
+function populateViewModal(response) {
+    const vendor = response.vendor;
+    const countryCode = response.country_code;
+    const contactNumber = response.contact_number;
+    const relatedProducts = response.relatedProducts;
+    const relatedServices = response.relatedServices;
+    const relatedExtraServices = response.relatedExtraServices;
+
+    renderViewVendorPricing(response);
 
                 
 
@@ -946,10 +1157,21 @@
                 $('#view_contact_number').text(countryCode + ' ' + contactNumber);
                 $('#view_address').text(vendor.address || 'Not provided');
                 $('#view_bank_details').text(vendor.bank_details || 'Not provided');
-                $('#view_map_link').html(vendor.map_link ?
-                    `<a href="${vendor.map_link}" target="_blank" class="text-blue-600 hover:underline">${vendor.map_link}</a>` :
-                    'Not provided'
-                );
+                // Render user-entered values as text / attributes, never as HTML.
+                const mapLink = String(vendor.map_link || '');
+                if (/^https?:\/\//i.test(mapLink)) {
+                    $('#view_map_link').empty().append(
+                        $('<a>', {
+                            href: mapLink,
+                            target: '_blank',
+                            rel: 'noopener noreferrer',
+                            'class': 'text-blue-600 hover:underline',
+                            text: mapLink
+                        })
+                    );
+                } else {
+                    $('#view_map_link').text(mapLink || 'Not provided');
+                }
 
                 // Location details
                 $('#view_country').text(vendor.city?.state?.country?.name || 'Not provided');
@@ -958,8 +1180,13 @@
 
                 // Profile image
                 if (vendor.profile_image) {
-                    $('#view-profile-image').html(
-                        `<img src="/storage/${vendor.profile_image}" class="h-24 w-24 object-cover rounded">`);
+                    $('#view-profile-image').empty().append(
+                        $('<img>', {
+                            src: '/storage/' + vendor.profile_image,
+                            alt: 'Vendor profile image',
+                            'class': 'h-24 w-24 object-cover rounded'
+                        })
+                    );
                 } else {
                     $('#view-profile-image').html('<span class="text-gray-500">No image uploaded</span>');
                 }
@@ -978,35 +1205,26 @@
                 });
                 $('#view_created_at').text(createdDate);
 
-                // Services
-                if (relatedServices && relatedServices.length > 0) {
-                    const servicesHtml = relatedServices.map(service =>
-                        `<span class="badge bg-primary/10 text-primary me-1 mb-1">${service.service}</span>`
-                    ).join('');
-                    $('#view_services').html(servicesHtml);
-                } else {
-                    $('#view_services').text('No services assigned');
+                function renderBadges(selector, items, label, badgeClass, emptyText) {
+                    const $target = $(selector).empty();
+                    if (!items || items.length === 0) {
+                        $target.text(emptyText);
+                        return;
+                    }
+                    items.forEach(function(item) {
+                        $('<span>', {
+                            'class': 'badge ' + badgeClass + ' me-1 mb-1',
+                            text: item[label]
+                        }).appendTo($target);
+                    });
                 }
 
-                // Extra Services
-                if (relatedExtraServices && relatedExtraServices.length > 0) {
-                    const extraServicesHtml = relatedExtraServices.map(extraService =>
-                        `<span class="badge bg-warning/10 text-warning me-1 mb-1">${extraService.extra_service}</span>`
-                    ).join('');
-                    $('#view_extra_services').html(extraServicesHtml);
-                } else {
-                    $('#view_extra_services').text('No extra services assigned');
-                }
-
-                // Products
-                if (relatedProducts && relatedProducts.length > 0) {
-                    const productsHtml = relatedProducts.map(product =>
-                        `<span class="badge bg-info/10 text-info me-1 mb-1">${product.product}</span>`
-                    ).join('');
-                    $('#view_products').html(productsHtml);
-                } else {
-                    $('#view_products').text('No products assigned');
-                }
+                renderBadges('#view_services', relatedServices, 'service',
+                    'bg-primary/10 text-primary', 'No services assigned');
+                renderBadges('#view_extra_services', relatedExtraServices, 'extra_service',
+                    'bg-warning/10 text-warning', 'No extra services assigned');
+                renderBadges('#view_products', relatedProducts, 'product',
+                    'bg-info/10 text-info', 'No products assigned');
             }
 
             // Close view modal handler
@@ -1031,6 +1249,9 @@
                 e.preventDefault();
                 const vendorId = $(this).data('id');
                 const sequence = prepareVendorOverlay('#edit-vendor');
+
+                window.VendorPricing.clear('edit');
+
                 $('#edit-vendor-form')[0].reset();
                 $('#edit-vendor-form').attr('action', '#').find(':input').prop('disabled', true);
                 $('#edit-vendor .vendor-load-error').remove();
@@ -1308,12 +1529,27 @@
                 // Populate ALL services
                 const serviceSelect = $('#edit_service_ids');
                 serviceSelect.empty();
-                allServices.forEach(function(service) {
-                    const isSelected = vendor.service_ids && vendor.service_ids.includes(service.id);
-                    serviceSelect.append(
-                        `<option value="${service.id}"${isSelected ? ' selected' : ''}>${service.service} (${service.service_amount})</option>`
-                    );
-                });
+
+            allServices.forEach(function(service) {
+                const isSelected = Boolean(
+                    vendor.service_ids &&
+                    vendor.service_ids.includes(service.id)
+                );
+
+                const option = new Option(
+                    service.service + ' (' + service.service_amount + ')',
+                    service.id,
+                    isSelected,
+                    isSelected
+                );
+
+                $(option)
+                    .attr('data-name', service.service)
+                    .attr('data-amount', service.service_amount ?? '');
+
+                serviceSelect.append(option);
+            });
+
                 serviceSelect.select2({
                     width: '100%',
                     placeholder: 'Select services',
@@ -1323,13 +1559,31 @@
                 // Populate ALL extra services
                 const extraServiceSelect = $('#edit_extra_service_ids');
                 extraServiceSelect.empty();
-                allExtraServices.forEach(function(extraService) {
-                    const isSelected = vendor.extra_service_ids && vendor.extra_service_ids.includes(
-                        extraService.id);
-                    extraServiceSelect.append(
-                        `<option value="${extraService.id}"${isSelected ? ' selected' : ''}>${extraService.extra_service} (${extraService.extra_service_amount})</option>`
+
+            allExtraServices.forEach(function(extraService) {
+                const isSelected = Boolean(
+                    vendor.extra_service_ids &&
+                    vendor.extra_service_ids.includes(extraService.id)
+                );
+
+                const option = new Option(
+                    extraService.extra_service +
+                        ' (' + extraService.extra_service_amount + ')',
+                    extraService.id,
+                    isSelected,
+                    isSelected
+                );
+
+                $(option)
+                    .attr('data-name', extraService.extra_service)
+                    .attr(
+                        'data-amount',
+                        extraService.extra_service_amount ?? ''
                     );
-                });
+
+                extraServiceSelect.append(option);
+            });
+
                 extraServiceSelect.select2({
                     width: '100%',
                     placeholder: 'Select extra services',
@@ -1352,14 +1606,29 @@
                 // Set up event handlers for edit form
                 setupEditFormHandlers();
 
-                // Load products if services are selected
+                window.VendorPricing.load(
+                    'edit',
+                    vendor.service_amounts || {},
+                    vendor.extra_service_amounts || {}
+                );
+
+                // Load products if services are selected. The delayed steps are
+                // skipped if the modal was closed or another vendor was opened.
+                const populateSequence = vendorLoadSequence;
+                const isStillCurrent = function() {
+                    return populateSequence === vendorLoadSequence
+                        && activeVendorOverlay === '#edit-vendor'
+                        && String(currentVendorData?.id) === String(vendor.id);
+                };
                 if (hasServices) {
                     setTimeout(() => {
-                        
+                        if (!isStillCurrent()) return;
+
                         $('#edit_service_ids').trigger('change');
 
                         // Select vendor's products after loading
                         setTimeout(() => {
+                            if (!isStillCurrent()) return;
                             if (vendor.product_ids && vendor.product_ids.length > 0) {
                                 
                                 $('#edit_product_ids').val(vendor.product_ids).trigger('change');
@@ -1429,9 +1698,16 @@
 
         // Clear previous errors
         $('#edit-vendor .edit-error-msg').remove();
-        $('#edit-vendor .ti-form-input, #edit-vendor .ti-form-select').removeClass('border-red-500');
+        $('#edit-vendor .ti-form-input, #edit-vendor .ti-form-select, #edit-vendor .vendor-cost-input, #edit-vendor select').removeClass('border-red-500');
+
+        const $submitButton = $(this).find('button[type="submit"]');
+        if ($submitButton.prop('disabled')) {
+            return;
+        }
 
         const formData = new FormData(this);
+        const originalButtonText = $submitButton.text();
+        $submitButton.prop('disabled', true).text('Updating...');
 
         $.ajax({
             url: $(this).attr('action'),
@@ -1443,6 +1719,12 @@
                 'X-Requested-With': 'XMLHttpRequest',
                 'Accept': 'application/json'
             },
+            complete: function(xhr) {
+                // Keep the button disabled while the page reloads after success.
+                if (!(xhr.responseJSON && xhr.responseJSON.success)) {
+                    $submitButton.prop('disabled', false).text(originalButtonText);
+                }
+            },
             success: function(response) {
                 if (response.success) {
                     // Close the offcanvas
@@ -1452,7 +1734,7 @@
                     cleanupOverlays();
 
                     // Show success message and reload table
-                    $('<div class="alert alert-success mb-4">' + response.message + '</div>')
+                    $('<div class="alert alert-success mb-4"></div>').text(response.message)
                         .insertBefore('.grid.grid-cols-12:first')
                         .delay(3000).fadeOut(400, function() { $(this).remove(); });
 
@@ -1488,19 +1770,34 @@
                     };
 
                     $.each(errors, function(field, messages) {
-                        const msg = Array.isArray(messages) ? messages[0] : messages;
+                        const msg = String(Array.isArray(messages) ? messages[0] : messages);
                         const selector = fieldMap[field];
+                        const pricingMatch = /^(extra_service_amounts|service_amounts)(?:\.(.+))?$/.exec(field);
 
-                        if (selector) {
+                        if (pricingMatch) {
+                            // Nested pricing error: mark the matching amount input and
+                            // list the message under the edit pricing table.
+                            if (pricingMatch[2]) {
+                                $('#edit_pricing_rows input').filter(function() {
+                                    return this.name === pricingMatch[1] + '[' + pricingMatch[2] + ']';
+                                }).addClass('border-red-500');
+                            }
+                            $('<span class="edit-error-msg text-red-500 text-xs block mt-1"></span>')
+                                .text(msg)
+                                .appendTo('#edit_pricing_section');
+                        } else if (selector) {
                             const $field = $(selector);
                             $field.addClass('border-red-500');
-                            $('<span class="edit-error-msg text-red-500 text-xs block mt-1">' + msg + '</span>')
-                                .insertAfter($field.closest('.select2-container').length
-                                    ? $field.closest('.select2-container')
-                                    : $field);
+                            // Select2 renders its container as the next sibling of the select.
+                            const $anchor = $field.next('.select2-container').length
+                                ? $field.next('.select2-container')
+                                : $field;
+                            $('<span class="edit-error-msg text-red-500 text-xs block mt-1"></span>')
+                                .text(msg)
+                                .insertAfter($anchor);
                         } else {
                             // General error — append to banner
-                            $banner.append('<br>' + msg);
+                            $banner.append($('<br>'), document.createTextNode(msg));
                         }
                     });
 
@@ -1634,15 +1931,28 @@
                 url.searchParams.delete('page');
                 window.location.href = url.href;
             });
-            $('[data-vendor-add]').on('click', function() {
-                const panel = document.getElementById('add-vendor-form');
-                if (panel.classList.contains('hidden')) {
-                    $('#add-vendor-accordion .hs-accordion-toggle').trigger('click');
-                    panel.classList.remove('hidden');
-                    panel.style.height = 'auto';
-                }
-                panel.scrollIntoView({behavior: 'smooth', block: 'start'});
-            });
+            // $('[data-vendor-add]').on('click', function() {
+            //     const panel = document.getElementById('add-vendor-form');
+            //     if (panel.classList.contains('hidden')) {
+            //         $('#add-vendor-accordion .hs-accordion-toggle').trigger('click');
+            //         panel.classList.remove('hidden');
+            //         panel.style.height = 'auto';
+            //     }
+            //     panel.scrollIntoView({behavior: 'smooth', block: 'start'});
+            // });
         });
     </script>
+
+<script src="{{ asset('assets/admin/js/vendor-pricing.js') }}?v=2"></script>
+
+<script>
+    $(function () {
+        window.VendorPricing.load(
+            'add',
+            @json(old('service_amounts', [])),
+            @json(old('extra_service_amounts', []))
+        );
+    });
+</script>
+
 @endpush

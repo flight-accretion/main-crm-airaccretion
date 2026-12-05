@@ -180,11 +180,14 @@
                     </div>
                     <div class="box-body bg-gray-50">
                         <div id="travel-segments">
-                            @foreach ($lead->rideSegments as $index => $ride)
-                                <div class="box travel-segment " data-segment="{{ $index }}">
+                            @foreach ($lead->activeVoucherRideSegments as $index => $ride)
+                            <div class="box travel-segment" data-segment="{{ $index }}">
+                                <input type="hidden"
+                                    name="rides[{{ $index }}][id]"
+                                    value="{{ $ride->id }}">
                                     <div class="box-header">
                                         <h5 class="box-title">
-                                            @if ($lead->rideSegments->count() > 1)
+                                            @if ($lead->activeVoucherRideSegments->count() > 1)
                                                 Trip {{ $index + 1 }}
                                             @else
                                                 Travel Details
@@ -481,9 +484,9 @@
                                     <tr class="border-b border-defaultborder">
                                         <th>Sr.No</th>
                                         <th>Service Name</th>
-                                        <th>Service Amount</th>
+                                        <th>Customer Service Line Amount</th>
                                         <th>Vendor Name</th>
-                                        <th>Vendor Amount</th>
+                                        <th>Vendor Service Line Amount</th>
                                         <th>Action</th>
                                     </tr>
                                 </thead>
@@ -702,9 +705,9 @@
                                     <tr class="border-b border-defaultborder">
                                         <th>Sr.No</th>
                                         <th>Extra Service Name</th>
-                                        <th>Service Amount</th>
+                                        <th>Customer Service Line Amount</th>
                                         <th>Vendor Name</th>
-                                        <th>Vendor Amount</th>
+                                        <th>Vendor Service Line Amount</th>
                                         <th>Action</th>
                                     </tr>
                                 </thead>
@@ -754,7 +757,7 @@
                                                 <td>
                                                     <div class="voucher-original-price-wrap" hidden>
                                                     <label class="text-xs font-medium">
-                                                        Original Amount *
+                                                        Original Customer Extra Service Amount *
                                                     </label>
 
                                                     <input
@@ -764,7 +767,7 @@
                                                         class="ti-form-input rounded-sm form-control-sm voucher-original-price"
                                                         min="0"
                                                         step="0.01"
-                                                        placeholder="Original Amount"
+                                                        placeholder="Original Customer Extra Service Amount"
                                                         disabled
                                                     >
                                                 </div>
@@ -839,7 +842,7 @@
                                                 </td>
                                                 <td>
                                                     <div class="voucher-original-price-wrap" hidden>
-                                                    <label class="text-xs font-medium">Original Amount *</label>
+                                                    <label class="text-xs font-medium">Original Customer Extra Service Amount *</label>
                                                     <input
                                                         type="number"
                                                         name="extra_services[{{ $index }}][original_amount]"
@@ -847,7 +850,7 @@
                                                         class="ti-form-input rounded-sm form-control-sm voucher-original-price"
                                                         min="0"
                                                         step="0.01"
-                                                        placeholder="Original Amount"
+                                                        placeholder="Original Customer Extra Service Amount"
                                                         disabled
                                                     >
                                                 </div>
@@ -1736,9 +1739,9 @@
                         </div>
                     </div>
                     <div class="voucher-summary-list">
-                        <div><span>Service amount</span><strong>₹{{ number_format($voucherServiceTotal, 2) }}</strong></div>
-                        <div><span>Vendor payable</span><strong>₹{{ number_format($voucherVendorTotal, 2) }}</strong></div>
-                        <div><span>Customer extras</span><strong>₹{{ number_format($voucherExtraTotal, 2) }}</strong></div>
+                        <div><span>Customer Service Subtotal</span><strong>₹{{ number_format($voucherServiceTotal, 2) }}</strong></div>
+                        <div><span>Final Vendor Payable</span><strong>₹{{ number_format($voucherVendorTotal, 2) }}</strong></div>
+                        <div><span>Customer Extra Service Amount</span><strong>₹{{ number_format($voucherExtraTotal, 2) }}</strong></div>
                         <div><span>Passengers</span><strong>{{ $voucherPassengerTotal }}</strong></div>
                         <div><span>Status</span><b class="voucher-ready-badge">Ready</b></div>
                     </div>
@@ -2527,6 +2530,11 @@
 </style>
 
 @push('scripts')
+{{-- Vendor Master purchase amounts: defaults for NEW vendor selections only. --}}
+<script>
+    window.CRM_VENDOR_PRICING = @json($vendorPricingMatrix ?? ['services' => [], 'extra_services' => []]);
+</script>
+<script src="{{ asset('assets/admin/js/crm/vendor-cost-autofill.js') }}?v=1"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
 
@@ -2867,6 +2875,10 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
 
+        // Pre-fill an empty amount from the group vendor's Vendor Master price.
+        if (window.VendorCostAutofill) {
+            window.VendorCostAutofill.fillVendorExtraItem(group, item);
+        }
 
         updateVendorSummary(group);
     }
@@ -5448,7 +5460,7 @@ function syncVoucherNullPricing(selectElement) {
                 <td>
                     <div class="voucher-original-price-wrap" hidden>
                         <label class="text-xs font-medium">
-                            Original Amount *
+                            Original Customer Extra Service Amount *
                         </label>
 
                         <input
@@ -5457,7 +5469,7 @@ function syncVoucherNullPricing(selectElement) {
                             class="ti-form-input rounded-sm form-control-sm voucher-original-price"
                             min="0"
                             step="0.01"
-                            placeholder="Original Amount"
+                            placeholder="Original Customer Extra Service Amount"
                             disabled
                         >
                     </div>

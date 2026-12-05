@@ -179,10 +179,10 @@
 
                                     <th>Client</th>
                                     <th>Product</th>
-                                    <th>Original Amount</th>
-                                    <th>Refund Assessed</th>
-                                    <th>Refund Paid</th>
-                                    <th>Refund Outstanding</th>
+                                    <th>Customer Refund Reference Amount</th>
+                                    <th>Total Customer Refund Amount</th>
+                                    <th>Customer Refund Paid</th>
+                                    <th>Customer Refund Due</th>
                                     <th>Status</th>
                                     <th>Days Pending</th>
                                     <th>Action</th>
@@ -193,10 +193,10 @@
                                 <tr data-lead-url="{{ url('admin/leads/'.$refund['lead_id']) }}">
                                     <td data-label="Client"><a class="refund-client" href="{{ url('admin/leads/'.$refund['lead_id']) }}" target="_blank" rel="noopener">{{ $refund['client_name'] }}</a></td>
                                     <td data-label="Product"><div>{{ $refund['product_names'] ?: 'Not specified' }}<small>{{ !empty($refund['service_date']) ? \Carbon\Carbon::parse($refund['service_date'])->format('d M Y') : '--' }}</small></div></td>
-                                    <td class="text-center" data-label="Original Amount">₹{{ number_format($refund['original_amount'], 2) }}</td>
-                                    <td class="text-center" data-label="Refund Assessed">₹{{ number_format($refund['refund_assessed'] ?? 0, 2) }}</td>
-                                    <td class="text-center" data-label="Refund Paid">₹{{ number_format($refund['refund_paid'] ?? 0, 2) }}</td>
-                                    <td class="text-center" data-label="Refund Outstanding" data-refund-outstanding>₹{{ number_format($refund['refund_outstanding'] ?? 0, 2) }}</td>
+                                    <td class="text-center" data-label="Customer Refund Reference Amount">₹{{ number_format($refund['original_amount'], 2) }}</td>
+                                    <td class="text-center" data-label="Total Customer Refund Amount">₹{{ number_format($refund['refund_assessed'] ?? 0, 2) }}</td>
+                                    <td class="text-center" data-label="Customer Refund Paid">₹{{ number_format($refund['refund_paid'] ?? 0, 2) }}</td>
+                                    <td class="text-center" data-label="Customer Refund Due" data-refund-outstanding>₹{{ number_format($refund['refund_outstanding'] ?? 0, 2) }}</td>
                                     <td data-label="Status">
                                     @php
                                         $isComplete = (int) ($refund['refund_numeric_status'] ?? -1) === 2;
@@ -371,19 +371,15 @@
                         @endphp
                         <div class="grid grid-cols-12 gap-6">
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Original Amount</label>
+                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Refund Reference Amount</label>
                                 <div class="input-group">
                                     <span class="input-group-text">₹</span>
                                     <input type="number" class="form-control" id="original-amount"
-                                        name="original_amount" step="0.01" {{ ($isOperations || $isAdmin) ? ''
-                                        : 'readonly' }}>
+                                        name="original_amount" step="0.01" readonly style="background-color: #f3f4f6;">
                                 </div>
-                                @if(!$isOperations && !$isAdmin)
-                                <small class="text-muted">Original amount can be entered by Operations only.</small>
-                                @endif
                             </div>
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Refund Amount</label>
+                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Total Customer Refund Amount</label>
                                 <div class="input-group">
                                     <span class="input-group-text">₹</span>
                                     <input type="number" class="form-control" id="refund-amount" name="refund_amount"
@@ -550,7 +546,7 @@
                             <p class="text-gray-800 dark:text-white" id="service-name">-</p>
                         </div>
                         <div class="xl:col-span-6 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0 text-sm">Cost Price</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0 text-sm">Customer Received Amount</label>
                             <p class="text-gray-800 dark:text-white" id="service-cost">-</p>
                         </div>
                         <div class="xl:col-span-6 col-span-12">
@@ -559,7 +555,7 @@
                             <p class="text-gray-800 dark:text-white" id="extra-services">-</p>
                         </div>
                         <div class="xl:col-span-6 col-span-12">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0 text-sm">Profit/Loss</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0 text-sm">Booking Profit/Loss</label>
                             <p class="text-success" id="profit-loss">-</p>
                         </div>
                     </div>
@@ -862,11 +858,14 @@
 
             // Update service information
             $('#service-name').text(data.service_names || '-');
-            $('#service-cost').text('₹' + (data.original_amount ? data.original_amount.toLocaleString('en-IN', {
+            $('#service-cost').text('₹' + (data.received_amount ? data.received_amount.toLocaleString('en-IN', {
                 minimumFractionDigits: 2
             }) : '0.00'));
             $('#extra-services').text(data.extra_service_names || '-');
-            $('#profit-loss').text(''); // This would need to be calculated based on your business logic
+            $('#profit-loss').text('₹' + Number(data.booking_profit_loss).toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+            }));
 
             // Update refund form
            $('#followup-id').val(data.followup_id);

@@ -184,9 +184,9 @@
                         <th>Client</th>
                         <th>Product</th>
                         <th>Original Vendor Amount</th>
-                        <th>Cancellation Amount</th>
+                        <th>Vendor Cancellation Charge</th>
                         <!-- <th>Refund Received</th> -->
-                        <th>Refund Due</th>
+                        <th>Vendor Refund Due</th>
                         <th>Status</th>
                         <th>Days Pending</th>
                         <!-- <th>Refund Date</th> -->
@@ -205,13 +205,13 @@
 
                             <td data-label="Original Vendor Amount">{{ $money($row->original_amount) }}</td>
 
-                            <td data-label="Cancellation Amount">
+                            <td data-label="Vendor Cancellation Charge">
                                 {{ $row->cancellation_amount !== null ? $money($row->cancellation_amount) : '-' }}
                             </td>
 
                             <!-- <td>{{ $money($row->refund_received) }}</td> -->
 
-                            <td data-label="Refund Due">{{ $money($row->refund_due) }}</td>
+                            <td data-label="Vendor Refund Due">{{ $money($row->refund_due) }}</td>
                             <td data-label="Status"><span class="refund-pill is-pending">Pending</span>@if($row->approval_status)<small class="refund-approval is-{{ $row->approval_status }}" data-approval-label>{{ \App\Support\RefundApproval::label($row->approval_status) }}</small>@endif</td>
                             <td data-label="Days Pending">@if($row->pending_since)<span class="refund-pill is-pending">{{ max(0, (int)\Carbon\Carbon::parse($row->pending_since)->diffInDays(now())) }} days</span>@else -- @endif</td>
 
@@ -544,7 +544,7 @@
             return `
                 <label class="ti-form-label mb-1 mt-2 text-sm">${title}</label>
                 <table class="table table-bordered min-w-full">
-                    <thead><tr><th class="text-start">Service</th><th class="text-end">Vendor Amount</th></tr></thead>
+                    <thead><tr><th class="text-start">Service</th><th class="text-end">Original Vendor Service Amount</th></tr></thead>
                     <tbody>${rows}</tbody>
                 </table>`;
         };
@@ -557,7 +557,7 @@
             html = '<p class="text-gray-500">No service information available.</p>';
         }
 
-        html += `<p class="text-sm mt-2">Total Vendor Amount: <span class="font-semibold">${vrMoney(data.original_vendor_amount)}</span></p>`;
+        html += `<p class="text-sm mt-2">Original Vendor Amount: <span class="font-semibold">${vrMoney(data.original_vendor_amount)}</span></p>`;
 
         $('#vr-service-container').html(html);
     }

@@ -32,7 +32,7 @@
 
   <div class="vr-stats">
     <div class="vr-stat"><span class="vr-stat__value">{{ $money($summary['final_vendor_payable']) }}</span><span class="vr-stat__label">Final vendor payable</span><span class="vr-stat__help">{{ $summary['record_count'] }} services in {{ $summary['month_label'] }}</span></div>
-    <div class="vr-stat vr-stat--green"><span class="vr-stat__value">{{ $money($summary['net_paid_to_vendors']) }}</span><span class="vr-stat__label">Net paid to vendors</span><span class="vr-stat__help">Payments less refunds received</span></div>
+    <div class="vr-stat vr-stat--green"><span class="vr-stat__value">{{ $money($summary['net_paid_to_vendors']) }}</span><span class="vr-stat__label">Net Vendor Paid Amount</span><span class="vr-stat__help">Payments less refunds received</span></div>
     <div class="vr-stat vr-stat--amber"><span class="vr-stat__value">{{ $money($summary['vendor_payments_outstanding']) }}</span><span class="vr-stat__label">Vendor payments outstanding</span><span class="vr-stat__help">Amount still payable to vendors</span></div>
     <div class="vr-stat vr-stat--red"><span class="vr-stat__value">{{ $money($summary['refunds_to_recover']) }}</span><span class="vr-stat__label">Refunds to recover</span><span class="vr-stat__help">Amount vendors still need to return</span></div>
   </div>

@@ -26,8 +26,8 @@ class RegistrationController extends Controller
             'passengers',
             'lead.client.country',
             'lead.client.city',
-            'lead.rideSegments.serviceAddress.service',
-            'lead.rideSegments.serviceAddress.city',
+            'lead.activeVoucherRideSegments.serviceAddress.service',
+            'lead.activeVoucherRideSegments.serviceAddress.city',
             'vendorPayments.paymentDetails'
         ])->findOrFail($voucher_id);
 

@@ -38,7 +38,7 @@
                     <label>Payment</label>
                     <strong>&#8377;{{ number_format($ride['received_amount'], 2) }} /
                         &#8377;{{ number_format($ride['total_amount'], 2) }}</strong>
-                    <small>Balance &#8377;{{ number_format($ride['balance_amount'], 2) }}</small>
+                    <small>Customer Balance Amount &#8377;{{ number_format($ride['balance_amount'], 2) }}</small>
                     <span class="rs-status">{{ $ride['status_label'] ?? $ride['status_text'] }}</span>
                 </div>
                 <div class="rs-actions">

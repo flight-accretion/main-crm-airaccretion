@@ -12,6 +12,7 @@ use App\Models\Service;
 use App\Models\ExtraService;
 use App\Models\Voucher;
 use App\Models\Invoice;
+use App\Models\VendorPayment;
 use App\Models\OperationCase;
 use App\Services\Operations\OperationCaseService;
 use Illuminate\Http\Request;
@@ -668,6 +669,12 @@ if (!$existingRefund) {
 
             
 
+            $vendorPaid = VendorPayment::query()
+                ->whereIn('status', VendorPayment::PROCESSED_STATUSES)
+                ->whereHas('leadVendorPayment', fn ($query) => $query->where('lead_id', $lead->id))
+                ->sum('paid_amount');
+            $bookingProfitLoss = round($receivedAmount - (float) $vendorPaid, 2);
+
             // Prefer original_amount saved on an existing refund for display if present
             if ($existingRefund && !empty($existingRefund->original_amount)) {
                 $totalAmount = (float) $existingRefund->original_amount;
@@ -725,6 +732,7 @@ if (
                 'extra_service_names' => implode(', ', $extraServiceNames),
                 'original_amount' => $totalAmount,
                 'received_amount' => $receivedAmount,
+                'booking_profit_loss' => $bookingProfitLoss,
                 'refund' => $existingRefund ? [
                     'id' => $existingRefund->id,
                     'refund_amount' => $existingRefund->refund_amount,
