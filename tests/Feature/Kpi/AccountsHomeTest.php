@@ -3,6 +3,7 @@
 namespace Tests\Feature\Kpi;
 
 use App\Models\UserType;
+use App\Models\VendorRefund;
 use App\Services\Accounts\AccountsHomeService;
 use Illuminate\Support\Facades\{DB, Schema};
 use Illuminate\Support\Str;
@@ -53,16 +54,30 @@ class AccountsHomeTest extends KpiFeatureTestCase
         $payment = (string) Str::uuid();
         DB::table('lead_vendor_payments')->insert(['id' => $payment, 'lead_id' => $lead, 'total_vendor_service_amount' => 1000]);
         DB::table('vendor_payments')->insert(['id' => Str::uuid(), 'lead_vendor_payment_id' => $payment, 'paid_amount' => 300, 'paid_date' => now()->toDateString(), 'status' => 1]);
-        DB::table('vendor_refunds')->insert(['id' => Str::uuid(), 'lead_vendor_payment_id' => $payment, 'cancellation_amount' => 100, 'refund_amount' => 20, 'refund_date' => now(), 'status' => 1]);
+        $vendorRefundId = (string) Str::uuid();
+        DB::table('vendor_refunds')->insert([
+            'id' => $vendorRefundId, 'lead_vendor_payment_id' => $payment,
+            'cancellation_amount' => 100, 'refund_amount' => 20,
+            'refund_date' => now(), 'status' => VendorRefund::STATUS_PENDING,
+        ]);
         $data = app(AccountsHomeService::class)->forMonth(now()->startOfMonth());
         $this->assertEquals(1000, $data['money']['collected']);
         $this->assertEquals(300, $data['money']['vendor_paid']);
         $this->assertEquals(300, $data['money']['exposure']);
-        $this->assertEquals(670, $data['money']['net']);
+        $this->assertEquals(50, $data['money']['customer_refunded']);
+        $this->assertEquals(0, $data['money']['vendor_received']);
+        $this->assertEquals(650, $data['money']['net']);
         $this->assertSame(1, $data['pending']['payments']);
         $this->assertEquals(200, $data['pending']['payment_amount']);
         $this->assertSame(1, $data['pending']['vendor_refunds']);
         $this->assertEquals(1000, array_sum(array_column($data['chart'], 'amount')));
+
+        DB::table('vendor_refunds')->where('id', $vendorRefundId)->update(['status' => VendorRefund::STATUS_COMPLETED]);
+        $completed = app(AccountsHomeService::class)->forMonth(now()->startOfMonth());
+        $this->assertEquals(20, $completed['money']['vendor_received']);
+        $this->assertEquals(670, $completed['money']['net']);
+        $this->assertSame(0, $completed['pending']['vendor_refunds']);
+
         $previous = app(AccountsHomeService::class)->forMonth(now()->subMonth()->startOfMonth());
         $this->assertEquals(0, $previous['money']['collected']);
         $this->assertEquals(0, $previous['money']['net']);

@@ -24,7 +24,7 @@ class PaymentReversalPresenter
 
     /**
      * @param bool|null $available precomputed available() for the batch; null probes once for this call
-     * @return array{reversed: bool, reversal_reason: ?string, reversed_at: mixed, reversed_by_name: ?string, reversed_by_role: ?string}
+     * @return array{reversed: bool, deleted: bool, reversal_reason: ?string, reversed_at: mixed, reversed_by_name: ?string, reversed_by_role: ?string}
      */
     public static function details(PaymentAuditTrail $audit, ?bool $available = null): array
     {
@@ -32,7 +32,10 @@ class PaymentReversalPresenter
         $reversal = $available ? $audit->reversal : null;
 
         return [
+            // 'reversed' = removed from effective totals by either a reversal or a
+            // T-064 deletion; 'deleted' tells the two apart for labels.
             'reversed' => $reversal !== null,
+            'deleted' => $reversal !== null && $reversal->isDeletion(),
             'reversal_reason' => $reversal?->reason,
             'reversed_at' => $reversal?->created_at,
             'reversed_by_name' => $reversal?->actor?->name,

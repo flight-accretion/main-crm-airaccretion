@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\LeadRide;
 use App\Models\Lead;
+use App\Models\Voucher;
 use App\Models\Client;
 use App\Models\User;
 use App\Models\Product;
@@ -786,7 +787,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 ? array_map('intval', $requestedStatuses)
                 : [(int) $requestedStatuses];
         } else {
-            $statuses = [1, 3, 4, 5, 7, 8];
+            $statuses = [1, 3, 4, 7, 8];
         }
 
         $productId = $request->input('product_id');
@@ -837,6 +838,10 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             $upcomingRidesQuery->whereHas('enquiry', function ($query) use ($representativeIds) {
                 $query->whereIn('representative_user_id', $representativeIds);
             });
+        }
+
+        if ($paymentStatus === 'partial' && !in_array(LeadFollowup::STATUS_RIDE_COMPLETED, array_map('intval', (array) $requestedStatuses), true)) {
+            $upcomingRidesQuery->whereLeadNotCompleted();
         }
 
         // Apply status filter
@@ -1034,7 +1039,10 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 'number_of_passengers' => $lead ? $lead->number_of_passengers : 0,
                 'occasion' => $lead ? $lead->occasion : '',
                 'status_id' => $statusId,
-                'status_name' => $statusId == 5 ? 'Ride Completed' : (LeadFollowup::statusLabels()[(int) $statusId] ?? 'Pending'),
+                // T-064: effective payment status for leads with a reversed/deleted installment.
+                'status_name' => $statusId == 5 ? 'Ride Completed' : ($lead
+                    ? app(\App\Services\Payments\EffectivePaymentStatusResolver::class)->label((string) $lead->id, (int) $statusId, 'Pending')
+                    : (LeadFollowup::statusLabels()[(int) $statusId] ?? 'Pending')),
             ];
         });
 
@@ -1187,6 +1195,10 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
         if ($statusFilter) {
             $statusFilter = is_array($statusFilter) ? $statusFilter : [$statusFilter];
             $ridesQuery->whereLeadBusinessStatusIn($statusFilter);
+        } else {
+            // Completed bookings remain visible in calendar history.
+            $ridesQuery->where(fn ($query) => $query->where('from_date', '<', now())
+                ->orWhere(fn ($upcoming) => $upcoming->whereLeadNotCompleted()));
         }
         // Product filter — safe for text/json column
         if ($productId) {
@@ -1652,274 +1664,16 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             return response()->json(['error' => 'Unauthorized'], 401);
         }
         try {
-            // Read filter inputs (from_date, to_date, representative_user_id, status)
-            $fromDate = $request->input('from_date');
-            $toDate = $request->input('to_date');
-            $salesRepFilter = $request->input('representative_user_id');
-            $statusFilter = $request->input('status');
-
-            $searchFilter  = $request->input('search');
-            $nameFilter    = $request->input('name');
-            $phoneFilter   = $request->input('phone');
-            $productFilter = $request->input('product_id');
-            $serviceFilter = $request->input('service_id');
             $perPage = min(max((int) $request->input('per_page', 20), 1), 100);
-
-            // Build base query (only leads that have vouchers)
-            $ridesQuery = LeadRide::with([
-                'enquiry.client',
-                'enquiry.representative',
-                'enquiry.vouchers.invoice',
-                'enquiry.leadVendorPayments.vendor',
-                'enquiry.leadFollowups' => function ($query) {
-                    $query->with('paymentAuditTrail')->orderByDesc('created_at')->orderByDesc('id');
-                }
-            ])->whereHas('enquiry.vouchers');
-
-            // Apply date range filter when provided (filter by ride from_date)
-            if ($fromDate && $toDate) {
-                $ridesQuery->whereBetween(DB::raw('DATE(from_date)'), [
-                    Carbon::parse($fromDate)->toDateString(),
-                    Carbon::parse($toDate)->toDateString(),
-                ]);
-            }
-
-            // Apply status filter if provided, otherwise include common statuses
-      
-            $statusArray = $statusFilter !== null && $statusFilter !== ''
-                ? array_values(array_unique(array_map(
-                    'intval',
-                    is_array($statusFilter)
-                        ? $statusFilter
-                        : [$statusFilter]
-                )))
-                : [];
-
-            // Determine the current status, rather than matching
-            // an older historical follow-up.
-            $latestFollowup = function ($query) {
-                $query->whereNotExists(function ($newer) {
-                    $newer->selectRaw('1')
-                        ->from('lead_followups as newer_followup')
-                        ->whereColumn(
-                            'newer_followup.lead_id',
-                            'lead_followups.lead_id'
-                        )
-                        ->where(function ($newerDate) {
-                            $newerDate
-                                ->whereColumn(
-                                    'newer_followup.created_at',
-                                    '>',
-                                    'lead_followups.created_at'
-                                )
-                                ->orWhere(function ($tie) {
-                                    $tie->whereColumn(
-                                        'newer_followup.created_at',
-                                        '=',
-                                        'lead_followups.created_at'
-                                    )->whereColumn(
-                                        'newer_followup.id',
-                                        '>',
-                                        'lead_followups.id'
-                                    );
-                                });
-                        });
-                });
-            };
-
-            // Financial state is determined from all approved
-            // payments belonging to the lead.
-            $effectivePaymentSql = app(\App\Services\EffectiveCustomerPayments::class)->predicate('pat');
-            $approvedPaymentsSql = "(
-                SELECT COALESCE(SUM(pat.paid_amount), 0)
-                FROM payment_audit_trail AS pat
-                INNER JOIN lead_followups AS paid_lf
-                    ON paid_lf.id = pat.lead_followup_id
-                WHERE paid_lf.lead_id = leads.id
-                AND pat.payment_status = ? AND {$effectivePaymentSql}
-            )";
-
-            // Same latest-positive-total rule used by the
-            // existing calculatePendingAmount() method.
-           $rejectedStatus = (int) LeadFollowup::STATUS_REJECTED;
-
-            $billableAmountSql = "(
-                SELECT billable.total_amount
-                FROM lead_followups AS billable
-                WHERE billable.lead_id = leads.id
-                AND billable.total_amount IS NOT NULL
-                AND billable.total_amount >= 0
-                AND billable.status != {$rejectedStatus}
-                AND (
-                    billable.pricing_revision IS NOT NULL
-                    OR billable.total_amount > 0
-                )
-                ORDER BY billable.created_at DESC, billable.id DESC
-                LIMIT 1
-            )";
-
-            $applyPartialPayment = function ($query) use (
-                $approvedPaymentsSql,
-                $billableAmountSql
-            ) {
-                $query->whereRaw(
-                    "{$approvedPaymentsSql} > 0
-                    AND {$approvedPaymentsSql} <
-                        COALESCE({$billableAmountSql}, 0)",
-                    [
-                        PaymentAuditTrail::STATUS_APPROVED,
-                        PaymentAuditTrail::STATUS_APPROVED,
-                    ]
-                );
-            };
-
-            if (!empty($statusArray)) {
-                $otherStatuses = array_values(
-                    array_diff($statusArray, [
-                        LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                    ])
-                );
-
-                $ridesQuery->where(function ($query) use (
-                    $statusArray,
-                    $otherStatuses,
-                    $latestFollowup,
-                    $applyPartialPayment
-                ) {
-                    if (in_array(
-                        LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                        $statusArray,
-                        true
-                    )) {
-                        $query->whereHas(
-                            'enquiry',
-                            $applyPartialPayment
-                        );
-                    }
-
-                    if (!empty($otherStatuses)) {
-                        $method = in_array(
-                            LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                            $statusArray,
-                            true
-                        ) ? 'orWhereHas' : 'whereHas';
-
-                        $query->{$method}(
-                            'enquiry.leadFollowups',
-                            function ($followup) use (
-                                $otherStatuses,
-                                $latestFollowup
-                            ) {
-                                $latestFollowup($followup);
-
-                                $followup->whereIn(
-                                    'status',
-                                    $otherStatuses
-                                );
-                            }
-                        );
-                    }
-                });
-            } else {
-                // Default listing includes the existing statuses
-                // and Approved (8), without using payment criteria.
-                // It uses the booking's BUSINESS status (same rule as
-                // LeadStatusTransitionService::displayedBusinessStatus):
-                // Sales/Close Follow-up (10/11) are activity entries and
-                // must not hide a paid, cancelled or completed booking.
-                $followupOnly = LeadFollowup::FOLLOWUP_ONLY_STATUSES;
-
-                $ridesQuery->whereHas(
-                    'enquiry.leadFollowups',
-                    function ($followup) use ($followupOnly) {
-                        $followup
-                            ->whereNotIn('lead_followups.status', $followupOnly)
-                            ->whereNotExists(function ($newer) use ($followupOnly) {
-                                $newer->selectRaw('1')
-                                    ->from('lead_followups as newer_business')
-                                    ->whereColumn('newer_business.lead_id', 'lead_followups.lead_id')
-                                    ->whereNotIn('newer_business.status', $followupOnly)
-                                    ->where(function ($newerDate) {
-                                        $newerDate
-                                            ->whereColumn('newer_business.created_at', '>', 'lead_followups.created_at')
-                                            ->orWhere(function ($tie) {
-                                                $tie->whereColumn('newer_business.created_at', '=', 'lead_followups.created_at')
-                                                    ->whereColumn('newer_business.id', '>', 'lead_followups.id');
-                                            });
-                                    });
-                            })
-                            ->where(function ($status) {
-                                $status->whereIn('lead_followups.status', [1, 2, 3, 4, 5, 6, 7, 8])
-                                    // A rejected later installment (9) does not hide
-                                    // a booking that already has an approved payment.
-                                    ->orWhere(function ($rejected) {
-                                        $rejected->where('lead_followups.status', LeadFollowup::STATUS_REJECTED)
-                                            ->whereRaw(\App\Services\Operations\OperationsLeadEligibilityService::approvedPaymentExistsSql('lead_followups'));
-                                    });
-                            });
-                    }
-                );
-            }
-
-            if ($searchFilter) {
-                $ridesQuery->where(function ($q) use ($searchFilter) {
-                    $q->whereHas('enquiry.client', function ($q2) use ($searchFilter) {
-                        $q2->where('name', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('company_name', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('gst_number', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('contact_number', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('alternate_number', 'ilike', '%' . $searchFilter . '%');
-                    })
-                    ->orWhereHas('enquiry.representative', function ($q2) use ($searchFilter) {
-                        $q2->where('name', 'ilike', '%' . $searchFilter . '%');
-                    })
-                    ->orWhereHas('enquiry.vouchers.invoice', function ($q2) use ($searchFilter) {
-                        $q2->where('invoice_id', 'ilike', '%' . $searchFilter . '%');
-                    })
-                    ->orWhereHas('enquiry.leadVendorPayments.vendor', function ($q2) use ($searchFilter) {
-                        $q2->where('name', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('email', 'ilike', '%' . $searchFilter . '%')
-                           ->orWhere('contact_number', 'ilike', '%' . $searchFilter . '%');
-                    })
-                    ->orWhereHas('enquiry.leadFollowups', function ($q2) use ($searchFilter) {
-                        $q2->where('service_ids', 'like', '%' . $searchFilter . '%')
-                           ->orWhere('extra_service_ids', 'like', '%' . $searchFilter . '%')
-                           ->orWhere('followup_note', 'ilike', '%' . $searchFilter . '%');
-                    });
-                });
-            }
-
-            if ($nameFilter) {
-                $ridesQuery->whereHas('enquiry.client', function ($q) use ($nameFilter) {
-                    $q->where('name', 'ilike', '%' . $nameFilter . '%');
-                });
-            }
-
-            if ($phoneFilter) {
-                $ridesQuery->whereHas('enquiry.client', function ($q) use ($phoneFilter) {
-                    $q->where('contact_number', 'ilike', '%' . $phoneFilter . '%')
-                        ->orWhere('alternate_number', 'ilike', '%' . $phoneFilter . '%');
-                });
-            }
-
-            if ($productFilter) {
-                $ridesQuery->whereHas('enquiry', function ($q) use ($productFilter) {
-                    $q->where('product_ids', 'like', '%' . $productFilter . '%');
-                });
-            }
-
-            if ($serviceFilter) {
-                $ridesQuery->whereHas('enquiry.leadFollowups', function ($q) use ($serviceFilter) {
-                    $q->where('service_ids', 'like', '%' . $serviceFilter . '%');
-                });
-            }
-
+            $ridesQuery = app(\App\Services\Rides\RideStatusQuery::class)->build($request->all());
 
             $rideSummaryBase = (clone $ridesQuery)->setEagerLoads([]);
             $latestStatusOnly = function ($query) {
-                return $query->whereNotExists(function ($newer) {
+                return $query->whereNotIn('lead_followups.status', LeadFollowup::FOLLOWUP_ONLY_STATUSES)
+                    ->whereNotExists(function ($newer) {
                     $newer->selectRaw('1')->from('lead_followups as newer_followup')
                         ->whereColumn('newer_followup.lead_id', 'lead_followups.lead_id')
+                        ->whereNotIn('newer_followup.status', LeadFollowup::FOLLOWUP_ONLY_STATUSES)
                         ->where(function ($latest) {
                             $latest->whereColumn('newer_followup.created_at', '>', 'lead_followups.created_at')
                                 ->orWhere(function ($tie) {
@@ -1988,7 +1742,22 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             }
             // Display-only labels for this page; stored status values are unchanged.
             $rideStatusLabels = [0 => 'Initiated', 1 => 'Active', 2 => 'Cancelled', 3 => 'Full payment received', 4 => 'Partial payment received',
-                5 => 'Ride completed', 6 => 'Pending', 7 => 'Rescheduled', 8 => 'Approved', 9 => 'Rejected'];
+                5 => LeadFollowup::statusLabels()[LeadFollowup::STATUS_RIDE_COMPLETED], 6 => 'Pending', 7 => 'Rescheduled', 8 => 'Approved', 9 => 'Rejected'];
+
+            // T-064: leads with a reversed/deleted installment show their effective payment status.
+            $effectiveStatusResolver = app(\App\Services\Payments\EffectivePaymentStatusResolver::class);
+            $effectiveAffectedLeads = $effectiveStatusResolver->affectedAmong($pageLeadIds);
+            $rideStatusLabelFor = function (string $leadId, ?int $status) use ($effectiveStatusResolver, $effectiveAffectedLeads, $rideStatusLabels): string {
+                $status ??= 6;
+                if (isset($effectiveAffectedLeads[$leadId])) {
+                    $status = $effectiveStatusResolver->effectiveStatus($leadId, $status);
+                    if ($status === \App\Services\Payments\EffectivePaymentStatusResolver::PAYMENT_VOIDED) {
+                        return \App\Services\Payments\EffectivePaymentStatusResolver::PAYMENT_VOIDED_LABEL;
+                    }
+                }
+
+                return $rideStatusLabels[(int) $status] ?? 'Pending';
+            };
 
             // Transform the grouped data for display
             $ridesData = [];
@@ -2003,7 +1772,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                 $lead = $mainRide->enquiry;
                 $client = $lead->client ?? null;
                 $representative = $lead->representative ?? null;
-                $latestFollowup = $lead->leadFollowups->first();
+                $latestFollowup = $lead->leadFollowups->first(fn ($followup) => !in_array((int) $followup->status, LeadFollowup::FOLLOWUP_ONLY_STATUSES, true));
 
                 // Get service names from latest followup
                 $serviceNames = [];
@@ -2085,6 +1854,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                     'id' => $mainRide->id,
                     'lead_id' => $leadId,
                     'refund_display' => $refundDisplayByLead[(string) $leadId] ?? [],
+                    'has_refund_history' => RideRefundStatusService::hasRefundHistory($refundDisplayByLead[(string) $leadId] ?? []),
                     'invoice_id' => $invoiceId,
                     'vendor_name' => $vendorName,
                     'assigned_rep' => $assignedRep,
@@ -2134,10 +1904,10 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
                     ['label' => 'Vouchered', 'date' => $voucher?->created_at, 'note' => $voucher ? 'Voucher created' : 'No voucher'],
                     ['label' => 'Vendor assigned', 'date' => $vendorRecord?->created_at, 'note' => $vendorRecord?->vendor?->name ?: 'No vendor record'],
                     ['label' => 'Current status', 'date' => $latestFollowup?->created_at,
-                        'note' => $latestFollowup ? ($rideStatusLabels[(int) $latestFollowup->status] ?? 'Pending') : 'No follow-up recorded'],
+                        'note' => $latestFollowup ? $rideStatusLabelFor((string) $leadId, (int) $latestFollowup->status) : 'No follow-up recorded'],
                     ['label' => 'Recent activity', 'date' => $recent['date'] ?? null, 'note' => $recent['note'] ?? 'No activity recorded'],
                 ];
-                $ridesData[array_key_last($ridesData)]['status_label'] = $rideStatusLabels[(int) ($latestFollowup->status ?? 6)] ?? 'Pending';
+                $ridesData[array_key_last($ridesData)]['status_label'] = $rideStatusLabelFor((string) $leadId, $latestFollowup ? (int) $latestFollowup->status : null);
             }
 
             // Ensure we only include rides whose latest followup status matches the requested status
@@ -2168,16 +1938,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             ];
 
             // Current filters to preserve UI selections
-            $currentFilters = [
-                'from_date' => $fromDate,
-                'to_date' => $toDate,
-                'status' => $statusFilter,
-                'search' => $searchFilter,
-                'name'       => $nameFilter,
-                'phone'      => $phoneFilter,
-                'product_id' => $productFilter,
-                'service_id' => $serviceFilter,
-            ];
+            $currentFilters = $request->only(['from_date', 'to_date', 'status', 'search', 'name', 'phone', 'product_id', 'service_id']);
             $products = app(\App\Services\MasterDataCacheService::class)->activeProducts();
             $services = app(\App\Services\MasterDataCacheService::class)->activeServices();
 
@@ -2224,7 +1985,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             'enquiry.representative',
 
             'enquiry.leadFollowups' => function ($query) {
-                $query->orderByDesc('created_at');
+                $query->orderByDesc('created_at')->orderByDesc('id');
             },
 
             // NEW
@@ -2241,7 +2002,7 @@ public  function sendReminder($date, $days, $minutes = null, $leadId = null)
             $lead = $ride->enquiry;
             $client = $lead->client ?? null;
             $representative = $lead->representative ?? null;
-            $latestFollowup = $lead->leadFollowups->first();
+            $latestFollowup = $lead->leadFollowups->first(fn ($followup) => !in_array((int) $followup->status, LeadFollowup::FOLLOWUP_ONLY_STATUSES, true));
 
             // Always get all rides for this lead
             $allRides = LeadRide::where('lead_id', $ride->lead_id)
@@ -2523,6 +2284,8 @@ return [
         )->name
         ?? 'Vendor',
 
+        'has_refund_history' => $payment->vendorRefunds->isNotEmpty() || $payment->cancellation_amount !== null,
+
         'assessment_exists' => $savedAssessment !== null
     && $payment->cancellation_amount !== null,
 
@@ -2647,6 +2410,8 @@ return [
                 // Include latest followup id so front-end can reference the correct LeadFollowup record
                 'followup_id' => $latestFollowup ? $latestFollowup->id : null,
                 'refund' => $refundData,
+                'has_customer_refund_history' => $refundData !== null
+                    || \App\Models\CustomerRefundSettlement::where('lead_id', $lead->id)->exists(),
                 'vendor_refunds' => $vendorRefundData,
             ];
 
@@ -2668,55 +2433,78 @@ return [
 
         $role = auth()->user()?->userType?->user_type;
 
-$allowedRoles = array_merge(
-    UserType::ADMIN_ROLES,
-    UserType::OPERATIONS_ROLES,
-    UserType::OWNER_ROLES
-);
+        $allowedRoles = array_merge(
+            UserType::ADMIN_ROLES,
+            UserType::OPERATIONS_ROLES,
+            UserType::OWNER_ROLES
+        );
 
-if (!in_array($role, $allowedRoles, true)) {
-    return response()->json([
-        'success' => false,
-        'message' => 'You are not authorized to update ride status.',
-    ], 403);
-}
+        if (!in_array($role, $allowedRoles, true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not authorized to update ride status.',
+            ], 403);
+        }
+
+        $isCompletionFromFollowup = (int) $request->input('status') === LeadFollowup::STATUS_RIDE_COMPLETED
+            && $request->attributes->get('completion_from_followup') === true;
+        $transactionLevel = DB::transactionLevel();
 
         try {
             $request->validate([
                 'status' => 'required|integer|in:2,5,7',
-                'total_amount' => 'required|numeric|min:0'
+                'total_amount' => $isCompletionFromFollowup ? 'nullable' : 'required|numeric|min:0',
+                'completion_reason' => $isCompletionFromFollowup ? 'required|string|max:1000' : 'nullable|string|max:1000',
             ]);
 
-            $ride = LeadRide::with(['enquiry.leadFollowups' => function ($query) {
-                $query->orderBy('created_at', 'desc');
-            }, 'enquiry.client'])->find($rideId);
-
+            $ride = LeadRide::find($rideId);
             if (!$ride) {
                 return response()->json(['success' => false, 'message' => 'Ride not found'], 404);
             }
 
-            $latestFollowup = $ride->enquiry->leadFollowups->first();
+            DB::beginTransaction();
+            $leadId = $isCompletionFromFollowup
+                ? $request->attributes->get('completion_lead_id')
+                : $ride->lead_id;
+            $lockedLead = Lead::whereKey($leadId)->lockForUpdate()->firstOrFail();
 
+            if ($isCompletionFromFollowup) {
+                $ride = LeadRide::active()->whereKey($rideId)->where('lead_id', $lockedLead->id)
+                    ->lockForUpdate()->first();
+                if (!$ride) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'The selected travel segment is no longer available.'], 409);
+                }
+                if (!$request->attributes->get('completion_segment_selected')
+                    && LeadRide::active()->where('lead_id', $lockedLead->id)->whereKeyNot($rideId)->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Select the travel segment to complete.'], 422);
+                }
+            }
+            $ride->setRelation('enquiry', $lockedLead->load('client'));
+
+            $latestFollowup = $lockedLead->leadFollowups()->orderByDesc('created_at')->orderByDesc('id')->first();
             if (!$latestFollowup) {
+                DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'No followup found'], 404);
             }
 
-            // Completed rides are immutable.
-            // Historical completion also blocks a later status change.
-            $hasCompletedRide = LeadFollowup::query()
-                ->where('lead_id', $ride->lead_id)
-                ->where('status', LeadFollowup::STATUS_CONFIRMED)
-                ->exists();
-
-            if ($hasCompletedRide) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'This ride is already completed. Its status cannot be changed.',
-                ], 409);
+            if ($lockedLead->leadFollowups()->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This ride is already completed. Its status cannot be changed.'], 409);
             }
 
-            $totalAmount = max(0, (float) $request->input('total_amount', 0));
-            if ($totalAmount <= 0) {
+            $pricingSource = $isCompletionFromFollowup
+                ? LeadFollowup::latestPricingSnapshot((string) $lockedLead->id)
+                : $latestFollowup;
+            if (!$pricingSource) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Booking pricing history could not be verified.'], 422);
+            }
+            $totalAmount = $isCompletionFromFollowup
+                ? (float) $pricingSource->total_amount
+                : max(0, (float) $request->input('total_amount'));
+            if (!$isCompletionFromFollowup && $totalAmount <= 0) {
                 $totalAmount = SalesAmountCalculator::grossTotalForFollowup($latestFollowup);
             }
 
@@ -2753,11 +2541,17 @@ if (!in_array($role, $allowedRoles, true)) {
                 return [];
             };
 
-            // Get service IDs - prioritize from latest followup, then from enquiry
-            $serviceIds = $parseIds($latestFollowup->service_ids ?? $ride->enquiry->service_ids ?? []);
+            $serviceIds = $parseIds(
+                $pricingSource->service_ids
+                ?? $ride->enquiry->service_ids
+                ?? []
+            );
 
-            // Get extra service IDs - prioritize from latest followup, then from enquiry
-            $extraServiceIds = $parseIds($latestFollowup->extra_service_ids ?? $ride->enquiry->extra_service_ids ?? []);
+            $extraServiceIds = $parseIds(
+                $pricingSource->extra_service_ids
+                ?? $ride->enquiry->extra_service_ids
+                ?? []
+            );
 
             // Ensure we have proper UUID arrays
             $serviceIds = array_values(array_unique(array_filter($serviceIds, function ($id) {
@@ -2769,26 +2563,44 @@ if (!in_array($role, $allowedRoles, true)) {
             })));
 
             // Create new followup with the same services and extra services
-            $newFollowup = LeadFollowup::create([
+            $newFollowup = new LeadFollowup([
                 'id' => Str::uuid(),
                 'lead_id' => $ride->lead_id,
                 'status' => $request->status,
                 'followup_note' => [
-                    2 => 'Ride has been cancelled.',
-                    5 => 'Ride has been completed successfully.',
-                    7 => 'Ride has been rescheduled.'
-                ][$request->status],
-                'next_followup_date' => now(),
+                2 => 'Ride has been cancelled.',
+                5 => trim((string) $request->input('completion_reason')) !== ''
+                    ? 'Ride completed: ' . trim(
+                        (string) $request->input('completion_reason')
+                    )
+                    : 'Ride has been completed successfully.',
+                7 => 'Ride has been rescheduled.'
+               ][$request->status],
+                'next_followup_date' => $isCompletionFromFollowup ? null : now(),
                 'followed_by' => auth()->id(),
                 'total_amount' => $totalAmount,
-                'received_amount' => $latestFollowup->received_amount,
+                'received_amount' => $isCompletionFromFollowup ? 0 : $latestFollowup->received_amount,
                 'service_ids' => !empty($serviceIds) ? json_encode($serviceIds) : null,
                 'extra_service_ids' => !empty($extraServiceIds) ? json_encode($extraServiceIds) : null,
                 // Preserve service breakdown and discounts so status changes don't wipe them
-                'service_amount' => $latestFollowup->service_amount ?? null,
-                'discount_amount' => $latestFollowup->discount_amount ?? null,
-                'service_details' => $latestFollowup->service_details ?? null,
+               'service_amount' => $pricingSource->service_amount ?? null,
+                'discount_amount' => $pricingSource->discount_amount ?? null,
+                'service_details' => $pricingSource->service_details ?? null,
             ]);
+            if ($isCompletionFromFollowup) {
+                $newFollowup->copyBookingPricingFrom($pricingSource);
+            }
+            if ((int) $request->input('status') === LeadFollowup::STATUS_RIDE_COMPLETED) {
+                $newFollowup->created_at = LeadFollowup::nextRideCompletionTimestamp($latestFollowup);
+            }
+            $newFollowup->save();
+            $work = null;
+            if ((int) $request->status === LeadFollowup::STATUS_RIDE_COMPLETED) {
+                $recovery = app(\App\Services\Rides\RideCompletionRecovery::class);
+                $work = $recovery->record($newFollowup, $ride, (string) auth()->id(), $totalAmount);
+            }
+
+            DB::commit();
 
             Log::info('Ride status updated with services', [
                 'ride_id' => $rideId,
@@ -2798,158 +2610,49 @@ if (!in_array($role, $allowedRoles, true)) {
                 'followup_id' => $newFollowup->id
             ]);
 
-            // If ride is completed (status = 5), sync to Airpoints
-            $airpointsResponse = null;
-            if ($request->status == 5) {
+            $downstream = ['airpoints_sync' => null, 'invoice' => null, 'completion_warnings' => []];
+            if ($work) {
                 try {
-                    Log::info('Ride completed - initiating Airpoints sync', [
-                        'ride_id' => $rideId,
-                        'total_amount' => $totalAmount
-                    ]);
-
-                    $airpointsService = app(AirpointsIntegrationService::class);
-                    $airpointsResponse = $airpointsService->processCompletedRide($ride, $totalAmount);
-
-                    if ($airpointsResponse['success']) {
-                        Log::info('Ride successfully synced to Airpoints', [
-                            'ride_id' => $rideId,
-                            'points_awarded' => $airpointsResponse['points_awarded'] ?? 0,
-                            'customer_id' => $airpointsResponse['customer_sync']['customer_id'] ?? null,
-                            'product_id' => $airpointsResponse['product_sync']['product_id'] ?? null
-                        ]);
-                    } else {
-                        Log::warning('Airpoints sync failed for completed ride', [
-                            'ride_id' => $rideId,
-                            'error' => $airpointsResponse['message'] ?? 'Unknown error'
-                        ]);
-                    }
-                } catch (\Exception $e) {
-                    Log::error('Airpoints sync exception', [
-                        'ride_id' => $rideId,
-                        'error' => $e->getMessage(),
-                        'trace' => $e->getTraceAsString()
-                    ]);
-                    // Don't fail the ride status update if Airpoints sync fails
-                    $airpointsResponse = [
-                        'success' => false,
-                        'message' => 'Exception: ' . $e->getMessage()
-                    ];
+                    $downstream = $recovery->run((string) $work->id);
+                } catch (\Throwable $e) {
+                    $downstream['completion_warnings'] = ['downstream recovery'];
+                    Log::error('Unable to run saved ride completion work', ['completion_id' => $work->id, 'exception' => $e::class]);
                 }
+            } else {
+                $this->mirrorRideStatusToOperations($ride, (int) $request->status, (string) $rideId);
             }
 
-            // If status is completed (5), auto-generate invoice
-            $invoiceData = null;
-            if ($request->status == 5) {
-                try {
-                    $lead = $ride->enquiry;
-                    $voucher = $lead ? $lead->vouchers()->first() : null;
-
-                    if ($lead && $voucher) {
-                        // Check if invoice already exists
-                        $existingInvoice = \App\Models\Invoice::where('voucher_id', $voucher->id)->first();
-
-                        if ($existingInvoice) {
-                            // Completing a ride must never reopen, renumber or
-                            // otherwise mutate an invoice that already exists.
-                            Log::info('Existing invoice retained on ride completion', [
-                                'ride_id' => $rideId,
-                                'invoice_id' => $existingInvoice->invoice_id,
-                                'invoice_status' => $existingInvoice->status,
-                            ]);
-
-                            $invoiceData = [
-                                'invoice_id' => $existingInvoice->invoice_id,
-                                'redirect_url' => route('admin.account.invoices') . '?status=1'
-                            ];
-                        } else {
-                            // Generate new invoice (same logic as generateInvoice method)
-                            $year = Carbon::now()->year;
-                            $month = Carbon::now()->format('m');
-                            $prefix = "INV-{$year}-{$month}-";
-
-                            $lastInvoice = DB::table('invoices')
-                                ->where('invoice_id', 'like', "{$prefix}%")
-                                ->orderByRaw("CAST(RIGHT(invoice_id,4) AS INTEGER) DESC")
-                                ->lockForUpdate()
-                                ->first();
-
-                            $newNumber = $lastInvoice ? intval(substr($lastInvoice->invoice_id, -4)) + 1 : 1;
-                            $invoiceId = $prefix . str_pad($newNumber, 4, '0', STR_PAD_LEFT);
-
-                            $companyName = optional($lead->client)->company_name ?: null;
-                            $gstNumber = optional($lead->client)->gst_number ?: null;
-
-                            // Create invoice directly with status = 1 (active, not finalized)
-                            $invoice = \App\Models\Invoice::create([
-                                'id' => Str::uuid(),
-                                'invoice_id' => $invoiceId,
-                                'voucher_id' => $voucher->id,
-                                'company_name' => $companyName,
-                                'gst_number' => $gstNumber,
-                                'billing_address' => optional($lead->client)->address ?? null,
-                                'status' => 1
-                            ]);
-
-                            app(ActivityAuditService::class)->record(
-                                'invoice',
-                                'generated',
-                                $invoice,
-                                [],
-                                [
-                                    'invoice_number' => $invoice->invoice_id,
-                                    'amount' => null,
-                                    'status' => $invoice->status,
-                                ],
-                                [
-                                    'lead_id' => $lead->id,
-                                    'client_id' => $lead->client_id,
-                                    'voucher_id' => $voucher->id,
-                                ]
-                            );
-
-                            $invoiceData = [
-                                'invoice_id' => $invoice->invoice_id,
-                                'redirect_url' => route('admin.account.invoices') . '?status=1'
-                            ];
-
-                            Log::info('Auto-generated invoice on ride completion (active state)', [
-                                'ride_id' => $rideId,
-                                'invoice_id' => $invoice->invoice_id,
-                                'voucher_id' => $voucher->id
-                            ]);
-                        }
-                    } else {
-                        Log::warning('Could not auto-generate invoice: no lead or voucher found', [
-                            'ride_id' => $rideId
-                        ]);
-                    }
-                } catch (\Exception $e) {
-                    Log::error('Auto-invoice generation failed (ride status still updated)', [
-                        'ride_id' => $rideId,
-                        'error' => $e->getMessage()
-                    ]);
-                    // Don't fail the status update if invoice generation fails
-                }
+            $completionWarnings = $downstream['completion_warnings'];
+            $message = 'Status updated successfully';
+            if ($completionWarnings) {
+                $message .= '. Check ' . implode(', ', $completionWarnings) . ' for incomplete follow-up work.';
             }
-
-            $this->mirrorRideStatusToOperations(
-                $ride,
-                (int) $request->status,
-                (string) $rideId
-            );
 
             return response()->json([
                 'success' => true,
-                'message' => 'Status updated successfully',
+                'message' => $message,
                 'data' => [
                     'old_status' => $latestFollowup->status,
                     'new_status' => $request->status,
                     'followup_id' => $newFollowup->id,
-                    'airpoints_sync' => $airpointsResponse,
-                    'invoice' => $invoiceData
+                    'airpoints_sync' => $downstream['airpoints_sync'],
+                    'invoice' => $downstream['invoice'],
+                    'completion_warnings' => $completionWarnings,
                 ]
             ]);
-        } catch (\Exception $e) {
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            if (DB::transactionLevel() > $transactionLevel) {
+                DB::rollBack($transactionLevel);
+            }
+
+            return response()->json([
+                'success' => false, 'message' => $e->validator->errors()->first(), 'errors' => $e->errors(),
+            ], 422);
+        } catch (\Throwable $e) {
+            if (DB::transactionLevel() > $transactionLevel) {
+                DB::rollBack($transactionLevel);
+            }
+
             Log::error("Error updating ride status for ride {$rideId}", [
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString()
@@ -2964,63 +2667,6 @@ if (!in_array($role, $allowedRoles, true)) {
         int $status,
         string $rideId
     ): void {
-        // Ride Completed
-        if ($status === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED) {
-            $lead = $ride->enquiry;
-
-            if (!$lead) {
-                Log::warning('Completed ride has no associated lead', [
-                    'ride_id' => $rideId,
-                ]);
-
-                return;
-            }
-
-            // 1. Preserve the existing post-ride review workflow.
-            try {
-                app(\App\Services\Review\ReviewWorkflowService::class)
-                    ->startForCompletedRide($lead);
-            } catch (\Throwable $e) {
-                Log::error('Post-ride review start failed', [
-                    'ride_id' => $rideId,
-                    'lead_id' => $lead->id,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-
-            // 2. Automatically create Vendor Bill Collection follow-ups.
-            // A review failure must not prevent vendor bill creation.
-            try {
-                $actor = auth()->user();
-
-                if (!$actor) {
-                    Log::warning(
-                        'Vendor bill automation skipped: no authenticated actor',
-                        ['ride_id' => $rideId]
-                    );
-                } else {
-                    $created = app(
-                        \App\Services\Operations\VendorBillFollowupService::class
-                    )->createForCompletedRide($ride, $actor);
-
-                    Log::info('Vendor bill follow-up automation finished', [
-                        'ride_id' => $rideId,
-                        'lead_id' => $lead->id,
-                        'cases_created' => $created,
-                    ]);
-                }
-            } catch (\Throwable $e) {
-                // Do not reverse Ride Completed because a secondary task failed.
-                Log::error('Vendor bill follow-up creation failed', [
-                    'ride_id' => $rideId,
-                    'lead_id' => $lead->id,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-
-            return;
-        }
-
         // Ride Rescheduled
         if ($status === \App\Models\LeadFollowup::STATUS_RESCHEDULED) {
             $this->openRideOperationCase(
@@ -3238,37 +2884,20 @@ if (!in_array($role, $allowedRoles, true)) {
                 return response()->json(['success' => false, 'message' => 'No voucher found for this ride/lead'], 400);
             }
 
-            // If an invoice already exists for this voucher, return it (no duplicate creation)
-            $existingInvoice = \App\Models\Invoice::where('voucher_id', $voucher->id)->first();
-            if ($existingInvoice) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Invoice already exists',
-                    'invoice_id' => $existingInvoice->invoice_id,
-                    'redirect_url' => route('admin.account.invoices') . '?open_invoice=' . $voucher->id
-                ]);
-            }
-
-            // Create a fresh invoice (generate invoice id matching InvoiceController format INV-YYYY-MM-####)
-            $year = Carbon::now()->year;
-            $month = Carbon::now()->format('m');
             DB::beginTransaction();
             try {
-                $lastInvoice = DB::table('invoices')
-                    ->where('invoice_id', 'like', "INV-{$year}-%")
-                    ->orderByRaw("CAST(RIGHT(invoice_id,4) AS INTEGER) DESC")
-                    ->lockForUpdate()
-                    ->first();
-
-                if ($lastInvoice) {
-                    $lastNumber = intval(substr($lastInvoice->invoice_id, -4));
-                    $newNumber = $lastNumber + 1;
-                } else {
-                    $newNumber = 1;
+                Voucher::whereKey($voucher->id)->lockForUpdate()->firstOrFail();
+                $existingInvoice = \App\Models\Invoice::where('voucher_id', $voucher->id)->first();
+                if ($existingInvoice) {
+                    DB::commit();
+                    return response()->json([
+                        'success' => true,
+                        'message' => 'Invoice already exists',
+                        'invoice_id' => $existingInvoice->invoice_id,
+                        'redirect_url' => route('admin.account.invoices') . '?open_invoice=' . $voucher->id,
+                    ]);
                 }
-
-                // Use year+month prefix now (INV-YYYY-MM-####)
-                $invoiceId = "INV-{$year}-{$month}-" . str_pad($newNumber, 4, '0', STR_PAD_LEFT);
+                $invoiceId = \App\Models\Invoice::nextInvoiceNumber(true);
 
                 // Use optional() helper to avoid trying to read properties on null
                 $companyName = optional($lead->client)->company_name ?: null;

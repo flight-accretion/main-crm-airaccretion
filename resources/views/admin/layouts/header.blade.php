@@ -645,7 +645,7 @@
         <aside class="app-sidebar crm-sidebar" id="sidebar">
 
             <!-- Start::main-sidebar-header -->
-            <div class="main-sidebar-header">
+            <!-- <div class="main-sidebar-header">
                 <a href="javascript:void(0)" class="header-logo">
                     <img src="/assets/admin/images/logo.png" alt="logo" class="desktop-logo">
                     <img src="/assets/admin/images/logo.png" alt="logo" class="toggle-logo">
@@ -655,10 +655,9 @@
                         class="desktop-white">
                     <img src="/assets/admin/images/brand-logos/toggle-white.png" alt="logo" class="toggle-white">
                     <span class="crm-sidebar-brand">Accretion Aviation
-                        <!-- <small>TEAM WORKSPACE</small> -->
                     </span>
                 </a>
-            </div>
+            </div> -->
             <!-- End::main-sidebar-header -->
 
             <!-- Start::main-sidebar -->
@@ -900,6 +899,10 @@
                                 @include('admin.layouts.partials.pending-count', ['queue' => 'invoice'])
                             </a></li>
                             <li class="slide {{ Route::is('admin.account.vendor-payments*') ? 'active' : '' }}"><a href="{{ route('admin.account.vendor-payments') }}" class="side-menu__item"><i class="bx bx-credit-card side-menu__icon"></i><span class="side-menu__label">Vendor Payments</span></a></li>
+                            {{-- Same account vendor refund list and count as the shared sidebar; kept outside Refund Queue so its group badge does not count these refunds twice. --}}
+                            <li class="slide {{ Route::is('admin.account.vendor-refunds') ? 'active' : '' }}"><a href="{{ route('admin.account.vendor-refunds') }}" class="side-menu__item"><i class="ri-refund-2-line side-menu__icon"></i><span class="side-menu__label">Vendor Refunds</span>
+                                @include('admin.layouts.partials.pending-count', ['queue' => 'account_vendor_refund'])
+                            </a></li>
 
                             <li class="slide__category"><span class="category-name">Reports</span></li>
                             <li class="slide has-sub {{ Route::is('admin.report.vendor') || Route::is('admin.report.profit-loss') || Route::is('admin.report.incentives') ? 'active open' : '' }}">
@@ -1088,6 +1091,15 @@
                                 <a href="{{ route('admin.msg91.templates.index') }}" class="side-menu__item">
                                     <i class="ri-file-list-3-line side-menu__icon"></i>
                                     <span class="side-menu__label">WhatsApp Templates</span>
+                                </a>
+                            </li>
+                        @endif
+
+                        @if ($userType === UserType::SUPER_ADMIN)
+                            <li class="slide {{ Route::is('admin.automation-health.*') ? 'active' : '' }}">
+                                <a href="{{ route('admin.automation-health.index') }}" class="side-menu__item {{ Route::is('admin.automation-health.*') ? 'active' : '' }}">
+                                    <i class="ri-pulse-line side-menu__icon"></i>
+                                    <span class="side-menu__label">Automation Health</span>
                                 </a>
                             </li>
                         @endif

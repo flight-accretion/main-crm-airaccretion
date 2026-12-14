@@ -31,7 +31,8 @@ class ReportController extends Controller
 {
     private function abortLargeUnfilteredExport(Request $request)
     {
-        $filters = collect($request->except(['format', '_token', 'page']))
+        // payment_range=all only widens the P&L period, so on its own it does not count as a filter.
+        $filters = collect($request->except(['format', '_token', 'page', 'payment_range']))
             ->filter(function ($value) {
                 if (is_array($value)) {
                     return count(array_filter($value, fn($item) => filled($item))) > 0;
@@ -350,15 +351,19 @@ private function assertProfitLossRepresentativeAllowed(
 
         $allPayments = $this->reportPageRows($query);
             $statusArray = LeadFollowup::statusLabels();
+        // Booking amount = latest pricing snapshot (same source as Ride Status, Sales Report and the
+        // Payment Review export): a follow-up without pricing, e.g. a cancellation note, keeps the
+        // earlier booking price; an explicit zero-price revision still counts as zero.
+        $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($allPayments->pluck('lead_id'));
         // Group by lead_id and process
         $payments = $allPayments
             ->groupBy('lead_id')
-            ->map(function ($group) {
+            ->map(function ($group) use ($pricingSnapshots) {
                 // Get the latest followup entry
                 $latest = $group->sortByDesc('created_at')->first();
                 $client = $latest->enquiry->client ?? null;
                 $ride = $latest->enquiry->rideSegments->first() ?? null;
-                $totalAmount = (float) $latest->total_amount;
+                $totalAmount = (float) (($pricingSnapshots->get($latest->lead_id) ?? $latest)->total_amount ?? 0);
 
                 $approvedPayments = PaymentAuditTrail::whereIn('lead_followup_id', $group->pluck('id'))
                     ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
@@ -727,7 +732,7 @@ private function assertProfitLossRepresentativeAllowed(
             2 => 'Cancelled',
             3 => 'Full Payment Received',
             4 => 'Partial Payment Received',
-            5 => 'completed',
+            5 => LeadFollowup::statusLabels()[LeadFollowup::STATUS_RIDE_COMPLETED],
             7 => 'Rescheduled',
             8 => 'Approved'
         ];
@@ -756,7 +761,7 @@ private function assertProfitLossRepresentativeAllowed(
                 'enquiry.rideSegments',
                 'enquiry.representative.userType',
                 'followedBy.userType'
-            ])->whereIn('status', array_keys($statusArray));
+            ])->whereIn('status', LeadFollowup::SALES_REPORT_ROW_STATUSES);
 
             $query = $this->applyRepresentativeScope($query);
 
@@ -868,7 +873,7 @@ private function assertProfitLossRepresentativeAllowed(
             }
 
             if ($request->has('status') && $request->status != '') {
-                $query->where('status', intval($request->status));
+                $query->whereSalesReportStatus((int) $request->status);
             }
 
             if ($request->filled('name')) {
@@ -934,6 +939,11 @@ private function assertProfitLossRepresentativeAllowed(
             // Process sales data
             $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
                 $latest = $group->sortByDesc('created_at')->first();
+                $bookingDate = $latest->created_at;
+                if ($latest->isHistoricalRideRestoration()) {
+                    $bookingDate = $group->first(fn ($followup) => !$followup->isHistoricalRideRestoration())?->created_at
+                        ?? $latest->enquiry?->created_at;
+                }
 
                 $pricingFollowup = $pricingSnapshots->get($latest->lead_id)
                     ?? $latest;
@@ -1078,7 +1088,7 @@ private function assertProfitLossRepresentativeAllowed(
                     'extra_service' => implode(', ', $extraServiceNames) ?: 'N/A',
                     'paid_date' => $paidDate, // NOW WILL SHOW CORRECTLY!
                     'ride_status' => $statusArray[$latest->status] ?? 'Unknown',
-                    'booking_date' => $latest->created_at ? $latest->created_at->format('d-m-Y') : 'N/A',
+                    'booking_date' => $bookingDate?->format('d-m-Y') ?? 'N/A',
                     'service_date' => $ride && $ride->from_date ? (is_string($ride->from_date) ? $ride->from_date : $ride->from_date->format('d-m-Y')) : 'N/A',
                     'manager_name' => $managerName,
                     'status' => $latest->status,
@@ -1308,7 +1318,7 @@ private function assertProfitLossRepresentativeAllowed(
                             $rideStatus = 'Rescheduled';
                             break;
                         case 5:
-                            $rideStatus = 'Complete';
+                            $rideStatus = LeadFollowup::statusLabels()[LeadFollowup::STATUS_RIDE_COMPLETED];
                             break;
                     }
                 } else {
@@ -1534,7 +1544,7 @@ private function assertProfitLossRepresentativeAllowed(
     {
         $this->abortIfSalesRoleForSensitiveReport();
 
-        $this->validateProfitLossFilters($request);
+        $financialYearLabel = $this->validateProfitLossFilters($request);
 
         if (!auth()->check()) {
             return redirect()->route('login');
@@ -1713,7 +1723,7 @@ private function assertProfitLossRepresentativeAllowed(
             ->values();
         // Process profit/loss data
         $profitLossService = app(ProfitLossSummaryService::class);
-        $profitLossData = $allData->groupBy('lead_id')->map(function ($group) use ($statusArray, $approvedLeadIds, $productNames, $serviceNames, $profitLossService) {
+        $profitLossData = $profitLossService->withinStableReport(fn (callable $calculate) => $allData->groupBy('lead_id')->map(function ($group) use ($statusArray, $approvedLeadIds, $productNames, $serviceNames, $calculate) {
             $latest = $group->sortBy([['created_at', 'desc'], ['id', 'desc']])->first();
 
             // ONLY show leads that have at least one approved payment
@@ -1759,7 +1769,7 @@ private function assertProfitLossRepresentativeAllowed(
             // for booking profit; refunds reduce the chargeable amount.
             // Booking price from the latest valid pricing snapshot, as in
             // ProfitLossSummaryService::forPeriod.
-            $financial = $profitLossService->forFollowup(
+            $financial = $calculate(
                 LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
             );
             if (!$financial['has_approved_payment']) {
@@ -1823,7 +1833,7 @@ private function assertProfitLossRepresentativeAllowed(
                 'status' => $latest->status,
                 'created_at' => $latest->created_at,
             ];
-        })->filter()->values();
+        })->filter()->values());
 
         
         // Calculate summaries from all eligible filtered bookings.
@@ -1931,7 +1941,8 @@ private function assertProfitLossRepresentativeAllowed(
             'managers',
             'profitSummary',
             'productBreakdown',
-            'marginCounts'
+            'marginCounts',
+            'financialYearLabel'
         ));
     }
 
@@ -2215,7 +2226,7 @@ private function assertProfitLossRepresentativeAllowed(
      * Export Profit/Loss Report to Excel/CSV
      */
 
-private function validateProfitLossFilters(Request $request, array $rules = []): void
+private function validateProfitLossFilters(Request $request, array $rules = []): ?string
 {
     $this->applyOwnerReportingPeriod($request);
 
@@ -2229,6 +2240,7 @@ private function validateProfitLossFilters(Request $request, array $rules = []):
     foreach ($ranges as $from => $to) {
         $rules[$from] = $rules[$to] = $dateRules;
     }
+    $rules['payment_range'] = ['nullable', 'in:all'];
 
     $filters = $request->validate($rules);
 
@@ -2243,6 +2255,32 @@ private function validateProfitLossFilters(Request $request, array $rules = []):
     if ($rangeRules !== []) {
         $request->validate($rangeRules);
     }
+
+    $today = now(config('app.timezone'));
+    $startYear = $today->month < 4 ? $today->year - 1 : $today->year;
+    $start = $today->copy()->setDate($startYear, 4, 1)->startOfDay();
+    $lastDay = $start->copy()->addYear()->subDay();
+    $paymentDates = [
+        'from_payment_date' => $start->toDateString(),
+        'to_payment_date' => $lastDay->toDateString(),
+    ];
+
+    // Explicit payment, service, and lead creation date filters retain their existing scope.
+    if (!$request->anyFilled(array_merge(array_keys($ranges), array_values($ranges)))) {
+        // payment_range=all keeps the previous unfiltered scope (every payment date) on request.
+        if ($request->input('payment_range') === 'all') {
+            return 'All time · all payment dates';
+        }
+
+        $request->merge($paymentDates);
+    }
+
+    if ($request->input('from_payment_date') !== $paymentDates['from_payment_date']
+        || $request->input('to_payment_date') !== $paymentDates['to_payment_date']) {
+        return null;
+    }
+
+    return sprintf('FY %s–%s · %s–%s', $start->format('Y'), $lastDay->format('y'), $start->format('j M Y'), $lastDay->format('j M Y'));
 }
 
 /**
@@ -2250,7 +2288,7 @@ private function validateProfitLossFilters(Request $request, array $rules = []):
  * (period=monthly&month=Y-m or period=custom&from_month&to_month). Resolve it
  * with the shared OwnerReportingPeriod and express it as the existing
  * first-approved-payment cohort range, so the list, XLSX and CSV read exactly
- * the cohort the Owner cards report. Requests without `period` are unchanged.
+ * the cohort the Owner cards report.
  */
 private function applyOwnerReportingPeriod(Request $request): void
 {

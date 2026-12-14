@@ -1,6 +1,11 @@
 @php
     $tableProductNames = app(\App\Services\LeadTableProducts::class)->forLeads($leads);
     $displayedStatusFollowups = $displayedStatusFollowups ?? collect();
+    // T-064: one query for the page; only leads with a reversed/deleted installment get an effective label.
+    $effectiveStatusResolver = app(\App\Services\Payments\EffectivePaymentStatusResolver::class);
+    $effectivePageLeadIds = [];
+    foreach ($leads as $pageLead) { $effectivePageLeadIds[] = $pageLead->id; } // paginator-safe
+    $effectiveAffectedLeads = $effectiveStatusResolver->affectedAmong($effectivePageLeadIds);
 @endphp
 <div class="leads-table-scroll" role="region"
      aria-label="Leads table" tabindex="0">
@@ -36,7 +41,7 @@
             <td data-label="Follow-up" data-sort-value="{{ $latest && $latest->next_followup_date ? $latest->next_followup_date->format('Y-m-d H:i:s') : '9999-12-31' }}"><span class="{{ $isOverdue ? 'leads-overdue' : '' }}">{{ $latest && $latest->next_followup_date ? $latest->next_followup_date->format('d M Y, H:i') : 'No follow-up date' }}</span>@include('admin.pages.leads.partials.list-history')</td>
             <td data-label="Assigned">@if($enquiry->representative){{ $enquiry->representative->name }}@else<span class="leads-pill leads-amber">Unassigned</span>@endif</td>
             <td data-label="AI score" data-sort-value="{{ $temperature ? ($score->score ?? -1) : -1 }}">@if($temperature)<span class="leads-pill {{ $temperature === 'hot' ? 'leads-hot' : 'leads-neutral' }}">{{ $score->score ?? 'N/A' }}@if($temperature === 'hot') <i class="ri-fire-line" aria-hidden="true"></i> Hot @endif</span>@else<span class="leads-muted">N/A</span>@endif</td>
-            <td data-label="Status" class="leads-status"><span class="leads-pill {{ in_array((int) $displayedStatus, [2, 9], true) ? 'leads-red' : ($displayedStatus !== null && in_array((int) $displayedStatus, [1, 3, 5, 8], true) ? 'leads-green' : 'leads-neutral') }}">{{ $displayedStatus !== null ? (\App\Models\LeadFollowup::statusLabels()[$displayedStatus] ?? 'N/A') : 'N/A' }}</span></td>
+            <td data-label="Status" class="leads-status"><span class="leads-pill {{ in_array((int) $displayedStatus, [2, 9], true) ? 'leads-red' : ($displayedStatus !== null && in_array((int) $displayedStatus, [1, 3, 5, 8], true) ? 'leads-green' : 'leads-neutral') }}">{{ $displayedStatus !== null ? $effectiveStatusResolver->label((string) $enquiry->id, (int) $displayedStatus, 'N/A', $effectiveAffectedLeads) : 'N/A' }}</span></td>
             <td data-label="Action" class="leads-actions">@include('admin.pages.leads.partials.list-actions')</td>
         </tr>
     @empty

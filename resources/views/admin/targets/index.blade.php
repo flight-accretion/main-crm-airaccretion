@@ -90,5 +90,5 @@
     <nav class="target-mobile-nav" aria-label="Mobile navigation"><a data-target-bottom="dashboard"><i class="ri-home-4-line" aria-hidden="true"></i>Dashboard</a><a href="{{ route('admin.clients.index') }}"><i class="ri-user-3-line" aria-hidden="true"></i>Leads</a><a data-target-bottom="followup"><i class="ri-time-line" aria-hidden="true"></i>Follow-up</a><a href="{{ route('admin.kpi.index') }}"><i class="ri-bar-chart-line" aria-hidden="true"></i>KPI</a><button id="target-more-toggle" type="button" aria-expanded="false" aria-controls="target-mobile-more"><i class="ri-apps-line" aria-hidden="true"></i>More</button></nav>
     <nav id="target-mobile-more" aria-label="More navigation" hidden></nav>
 </div>
-<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=3" defer></script>
+<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=4" defer></script>
 @endsection

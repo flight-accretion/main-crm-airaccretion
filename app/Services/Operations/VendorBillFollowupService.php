@@ -84,73 +84,135 @@ class VendorBillFollowupService
         });
     }
 
-    public function complete(OperationCase $case, User $actor, ?UploadedFile $bill, bool $reimbursement): void
-    {
-        if (!$bill && !$reimbursement) {
-            throw ValidationException::withMessages([
-                'vendor_bill' => 'Upload the vendor bill or tick reimbursment from customer.',
-            ]);
-        }
+  
+public function complete(
+    OperationCase $case,
+    User $actor,
+    array|UploadedFile|null $bill,
+    bool $reimbursement
+): void {
+    abort_unless(
+        $case->type === OperationCase::TYPE_VENDOR_FOLLOWUP
+        && data_get($case->metadata, 'kind') === self::KIND,
+        404
+    );
 
-        // Place files on private disk. Clean up an uploaded file if DB transaction fails.
-        $path = null;
-        if ($bill) {
-            $path = $bill->store('vendor-bills', 'local');
-            if (!$path) {
-                throw ValidationException::withMessages(['vendor_bill' => 'Could not save vendor bill.']);
-            }
-        }
-
-        try {
-            DB::transaction(function () use ($case, $actor, $path, $bill, $reimbursement): void {
-                $locked = OperationCase::query()
-                    ->whereKey($case->id)
-                    ->where('type', OperationCase::TYPE_VENDOR_FOLLOWUP)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                abort_unless(data_get($locked->metadata, 'kind') === self::KIND, 404);
-                if ($locked->completed_at) {
-                    throw ValidationException::withMessages(['case' => 'Vendor bill follow-up is already completed.']);
-                }
-
-                // A missing bill is permitted only for reimbursement from customer.
-                if (!$path && !$reimbursement) {
-                    throw ValidationException::withMessages(['vendor_bill' => 'A vendor bill is required.']);
-                }
-
-                $meta = $locked->metadata ?? [];
-                $meta['bill_path'] = $path;
-                $meta['bill_original_name'] = $bill ? basename($bill->getClientOriginalName()) : null;
-                $meta['bill_mime'] = $bill?->getMimeType();
-                $meta['reimbursment_from_customer'] = $reimbursement;
-                $meta['resolution'] = 'bill_collected';
-                $meta['completed_at'] = now()->toDateTimeString();
-
-                $locked->update([
-                    'status' => OperationCase::STATUS_COMPLETED,
-                    'completed_by' => $actor->id,
-                    'completed_at' => now(),
-                    'next_followup_at' => null,
-                    'metadata' => $meta,
-                ]);
-
-                OperationCaseActivity::create([
-                    'operation_case_id' => $locked->id,
-                    'lead_id' => $locked->lead_id,
-                    'user_id' => $actor->id,
-                    'action' => 'vendor_bill_followup_completed',
-                    'from_status' => OperationCase::STATUS_PENDING,
-                    'to_status' => OperationCase::STATUS_COMPLETED,
-                    'note' => $path ? 'Vendor bill uploaded.' : 'Reimbursment from customer; upload exempt.',
-                    'metadata' => ['has_bill' => (bool) $path, 'reimbursment_from_customer' => $reimbursement],
-                ]);
-            });
-        } catch (\Throwable $e) {
-            if ($path) {
-                Storage::disk('local')->delete($path);
-            }
-            throw $e;
-        }
+    if ($case->completed_at) {
+        throw ValidationException::withMessages([
+            'case' => 'Vendor bill follow-up is already completed.',
+        ]);
     }
+
+    $bills = $bill instanceof UploadedFile
+        ? [$bill]
+        : ($bill ?? []);
+
+    // Reimbursement must completely skip bill processing.
+    if ($reimbursement) {
+        $bills = [];
+    }
+
+    if (empty($bills) && !$reimbursement) {
+        throw ValidationException::withMessages([
+            'vendor_bill' =>
+                'Upload vendor bills or select Reimbursement from Customer.',
+        ]);
+    }
+
+    $path = null;
+
+    try {
+        if (!$reimbursement) {
+            $path = app(VendorBillPdfMergeService::class)
+                ->merge($bills);
+        }
+
+        DB::transaction(function () use (
+            $case,
+            $actor,
+            $path,
+            $reimbursement
+        ): void {
+            $locked = OperationCase::query()
+                ->whereKey($case->id)
+                ->where(
+                    'type',
+                    OperationCase::TYPE_VENDOR_FOLLOWUP
+                )
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            abort_unless(
+                data_get($locked->metadata, 'kind') === self::KIND,
+                404
+            );
+
+            if ($locked->completed_at) {
+                throw ValidationException::withMessages([
+                    'case' =>
+                        'Vendor bill follow-up is already completed.',
+                ]);
+            }
+
+            if (!$path && !$reimbursement) {
+                throw ValidationException::withMessages([
+                    'vendor_bill' => 'A vendor bill is required.',
+                ]);
+            }
+
+            $completedAt = now();
+
+            $meta = $locked->metadata ?? [];
+
+            $meta['bill_path'] = $path;
+
+            $meta['bill_original_name'] = $path
+                ? 'Vendor-Bill-' . $locked->id . '.pdf'
+                : null;
+
+            $meta['bill_mime'] = $path
+                ? 'application/pdf'
+                : null;
+
+            $meta['reimbursment_from_customer'] = $reimbursement;
+
+            $meta['resolution'] = 'bill_collected';
+
+            $meta['completed_at'] =
+                $completedAt->toDateTimeString();
+
+            $locked->update([
+                'status' => OperationCase::STATUS_COMPLETED,
+                'completed_by' => $actor->id,
+                'completed_at' => $completedAt,
+                'next_followup_at' => null,
+                'metadata' => $meta,
+            ]);
+
+            OperationCaseActivity::create([
+                'operation_case_id' => $locked->id,
+                'lead_id' => $locked->lead_id,
+                'user_id' => $actor->id,
+                'action' => 'vendor_bill_followup_completed',
+                'from_status' => OperationCase::STATUS_PENDING,
+                'to_status' => OperationCase::STATUS_COMPLETED,
+                'note' => $path
+                    ? 'Vendor bill PDF uploaded.'
+                    : 'Reimbursement from Customer; upload exempt.',
+                'metadata' => [
+                    'has_bill' => (bool) $path,
+                    'reimbursment_from_customer' => $reimbursement,
+                ],
+            ]);
+        });
+
+    } catch (\Throwable $e) {
+        if ($path) {
+            Storage::disk('local')->delete($path);
+        }
+
+        throw $e;
+    }
+}
+
 }

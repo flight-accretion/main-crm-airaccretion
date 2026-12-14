@@ -38,7 +38,7 @@
                     <label>Payment</label>
                     <strong>&#8377;{{ number_format($ride['received_amount'], 2) }} /
                         &#8377;{{ number_format($ride['total_amount'], 2) }}</strong>
-                    <small>Customer Balance Amount &#8377;{{ number_format($ride['balance_amount'], 2) }}</small>
+                    <small>Pending Amount &#8377;{{ number_format($ride['balance_amount'], 2) }}</small>
                     <span class="rs-status">{{ $ride['status_label'] ?? $ride['status_text'] }}</span>
                 </div>
                 <div class="rs-actions">
@@ -68,6 +68,8 @@
 
             @php
     $isCancelled = (int) ($ride['status'] ?? -1) === 2;
+    // Display only: keep refund history visible after a restored status.
+    $showRefunds = $isCancelled || !empty($ride['has_refund_history']);
 
     $timelineEvents = $ride['timeline'] ?? [];
 
@@ -87,7 +89,7 @@
 @endphp
 
 <details
-    class="rs-timeline {{ $isCancelled ? 'rs-timeline--with-refunds' : '' }}"
+    class="rs-timeline {{ $showRefunds ? 'rs-timeline--with-refunds' : '' }}"
 >
     <summary>
         Timeline
@@ -142,7 +144,7 @@
 
             {{-- Insert refund statuses immediately after Current status --}}
             @if(
-                $isCancelled
+                $showRefunds
                 &&
                 $loop->index === 3
             )

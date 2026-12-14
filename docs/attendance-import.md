@@ -10,6 +10,7 @@ Changed files in this task:
 - `tests/Feature/Attendance/AttendanceImportTemplateDownloadTest.php`
 - `tests/Feature/Attendance/AttendanceImportCompatibility.standalone.php`
 - `tests/Feature/Attendance/AttendanceImportWorkflow.standalone.php`
+- `tests/Feature/Attendance/AttendanceImportWorkflowTest.php`
 - `tests/Feature/Attendance/AttendanceImportBrowser.standalone.cjs`
 - `docs/attendance-import.md`
 
@@ -45,11 +46,11 @@ Historical completed rows with null hashes are checked lazily only for the selec
 
 ## Verification
 
-These standalone suites do not bootstrap the CRM, load `.env`, run live migrations, or dispatch jobs/messages. Workflow tests construct their schema only in SQLite `:memory:`. PHPUnit is absent in this checkout; the existing PHPUnit template test expectations were updated for the six-column format.
+None of these suites load the CRM `.env`, run live migrations or dispatch jobs/messages. The compatibility checks run in-process on SQLite `:memory:`. The workflow checks (confirmation, duplicate protection, policy snapshots, history and page rendering) need the real application container, the real attendance migrations and an importer with an attendance import role, so they run as the PHPUnit class `AttendanceImportWorkflowTest` (SQLite `:memory:`, temporary local disk). An import that changes existing attendance carries the preview's version snapshot and a correction reason, as the import page sends them. `AttendanceImportWorkflow.standalone.php` runs the compatibility checks and then the workflow class through the isolated PHPUnit bootstrap named in `ATTENDANCE_PHPUNIT_BOOTSTRAP`; without it, the workflow checks are reported as not run.
 
 ```powershell
 php tests/Feature/Attendance/AttendanceImportCompatibility.standalone.php
-php tests/Feature/Attendance/AttendanceImportWorkflow.standalone.php
+$env:ATTENDANCE_PHPUNIT_BOOTSTRAP = '<isolated PHPUnit bootstrap>'; php tests/Feature/Attendance/AttendanceImportWorkflow.standalone.php
 # Optional workbook path as first argument to the compatibility suite.
 # NODE_PATH must identify an installed Playwright package.
 node tests/Feature/Attendance/AttendanceImportBrowser.standalone.cjs

@@ -1252,3 +1252,91 @@
     .crm-lead-workspace .lead-workspace-add-followup .lw-followup-actions { display: grid; grid-template-columns: 1fr; }
     .crm-lead-workspace .lead-workspace-add-followup .lw-followup-actions .lw-btn { width: 100%; }
 }
+
+
+
+/* T-073: Follow-up History visual enhancements only */
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-payment-status {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* Existing semantic status classes control colors. */
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-next-date {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    color: var(--lw-blue);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-next-date strong {
+    display: inline;
+    color: inherit;
+    font-size: inherit;
+    font-weight: 700;
+}
+
+@media (max-width: 720px) {
+    .crm-lead-workspace .lead-workspace-history
+    .lw-history-next-date {
+        overflow-wrap: anywhere;
+    }
+}
+
+/* T-073: Follow-up History payment status colors */
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-payment-status.lw-pill--green,
+.crm-lead-workspace .lead-workspace-history
+.lw-history-review-status.lw-pill--green {
+    color: var(--lw-green);
+    background-color: var(--lw-soft-green);
+}
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-payment-status.lw-pill--amber,
+.crm-lead-workspace .lead-workspace-history
+.lw-history-review-status.lw-pill--amber {
+    color: var(--lw-amber);
+    background-color: var(--lw-soft-amber);
+}
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-review-status.lw-pill--red {
+    color: var(--lw-red);
+    background-color: var(--lw-soft-red);
+}
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-review-status.lw-pill--blue {
+    color: var(--lw-blue);
+    background-color: var(--lw-soft-blue);
+}
+
+.crm-lead-workspace .lead-workspace-history
+.lw-history-review-status {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+}

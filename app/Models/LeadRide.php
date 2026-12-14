@@ -74,6 +74,14 @@ class LeadRide extends Model
         });
     }
 
+    public function scopeWhereLeadNotCompleted($query)
+    {
+        return $query->whereHas('enquiry', function ($lead) {
+            $status = self::latestBusinessStatusSql($lead->getModel()->getTable());
+            $lead->whereRaw("coalesce({$status}, -1) <> ?", [LeadFollowup::STATUS_RIDE_COMPLETED]);
+        });
+    }
+
     public function scopeWhereLeadBusinessStatusIn($query, array $statuses)
     {
         return $query->whereHas('enquiry', function ($lead) use ($statuses) {

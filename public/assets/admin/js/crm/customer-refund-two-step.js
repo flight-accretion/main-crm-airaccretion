@@ -13,6 +13,7 @@
     let rideId = null;
     let settlement = null;
     let legacyBlocked = false;
+    let readOnly = false;
     let legacyValues = null;
     let legacyAdoptable = false;
     let canCorrectPayment = false;
@@ -149,7 +150,7 @@
     }
 
     function canEditAssessment() {
-        if (!settlement || legacyBlocked || loading) {
+        if (!settlement || readOnly || legacyBlocked || loading) {
             return false;
         }
 
@@ -185,13 +186,13 @@
             editing && editable && !assessmentSaving
         );
 
-        const locked = legacyBlocked || loading || assessmentSaving;
+        const locked = readOnly || legacyBlocked || loading || assessmentSaving;
 
         const showEdit =
             exists && editable && !assessmentEditing;
 
         const showSave =
-            !exists || assessmentEditing;
+            !readOnly && (!exists || assessmentEditing);
 
         const showCancel =
             exists && assessmentEditing;
@@ -388,6 +389,7 @@
             : 'Assessment Pending';
 
         const paymentLocked =
+            readOnly ||
             !exists ||
             remaining === 0 ||
             legacyBlocked ||
@@ -484,6 +486,7 @@
         rideId = nextRideId;
         settlement = null;
         legacyBlocked = false;
+        readOnly = false;
         legacyValues = null;
         legacyAdoptable = false;
         assessmentEditing = false;
@@ -507,6 +510,7 @@
             }
 
             legacyBlocked = !!body.legacy_blocked;
+            readOnly = !!body.read_only;
 
             legacyValues = body.legacy_values || null;
             legacyAdoptable = !!body.legacy_adoptable;

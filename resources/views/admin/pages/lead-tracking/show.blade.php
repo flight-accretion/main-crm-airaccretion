@@ -261,7 +261,7 @@
                                     2 => 'Canceled',
                                     3 => 'Full Payment',
                                     4 => 'Partial Payment',
-                                    5 => 'Complete',
+                                    5 => 'Ride Completed',
                                     6 => 'Pending',
                                     7 => 'Reschedule',
                                     8 => 'Approved',
@@ -319,7 +319,7 @@
                     </div>
                     <div class="xl:col-span-4 col-span-12">
                         <div class="border p-4 rounded">
-                            <p class="text-muted mb-1">Customer Balance Amount</p>
+                            <p class="text-muted mb-1">Pending Amount</p>
                             <h4 class="font-bold text-warning">₹{{ number_format($balanceAmount, 2) }}</h4>
                         </div>
                     </div>

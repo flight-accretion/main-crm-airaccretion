@@ -19,7 +19,8 @@
             'to_date' => $filter['to']->toDateString(),
         ];
         $summaryTiles = [
-            ['value' => $attendanceSummary['recorded'] > 0 ? number_format($attendanceSummary['present']) . ' / ' . number_format($filter['from']->isSameDay($filter['to']) ? $attendanceSummary['staff'] : $attendanceSummary['recorded']) : 'N/A', 'label' => $filter['preset'] === 'today' ? 'Present today' : 'Attendance', 'badge' => $filter['from']->isSameDay($filter['to']) ? 'Present / active staff' : 'Present / recorded employee-days'],
+            // T-057: same KPI-aligned calculation as Owner attendance and the attendance KPI (scheduled working days only).
+            ['value' => $attendanceSummary['scheduled'] > 0 ? number_format($attendanceSummary['present']) . ' / ' . number_format($attendanceSummary['scheduled']) : 'N/A', 'label' => $filter['preset'] === 'today' ? 'Present today' : 'Attendance', 'badge' => $attendanceSummary['percentage'] !== null ? rtrim(rtrim(number_format($attendanceSummary['percentage'], 1), '0'), '.') . '% · present / scheduled' : 'Present / scheduled'],
             ['value' => number_format($todayFollowups), 'label' => $filter['preset'] === 'today' ? "Today's follow-ups" : 'Follow-ups due', 'badge' => $filter['from']->isSameDay($filter['to']) ? 'View follow-ups' : $reportLabel, 'url' => $filter['from']->isSameDay($filter['to']) ? route('admin.upcoming-follow-up.index', $kpiPeriod) : null],
             ['value' => number_format($missedFollowups), 'label' => 'Missed follow-ups', 'badge' => 'Outstanding'],
             ['value' => number_format($monthLeads), 'label' => 'Leads created', 'badge' => $reportLabel],
@@ -68,8 +69,14 @@
                 </article>
             @endforeach
         </div>
-        @if($attendanceSummary['missing'] > 0)
-            <p class="hr-section-meta">{{ number_format($attendanceSummary['missing']) }} employee-days have no imported attendance record.</p>
+        @if($attendanceSummary['recorded'] > 0 || !empty($attendanceSummary['completeness']['message']))
+            <p class="hr-section-meta" data-hr-attendance-note>
+                Attendance counts each employee's scheduled working days only (same rule as KPI attendance); leave, half-days, weekly offs and holidays are not in the percentage.
+                @if($attendanceSummary['off_day_worked'] > 0)
+                    {{ number_format($attendanceSummary['off_day_worked']) }} employee-day(s) worked on an off day, shown separately.
+                @endif
+                {{ $attendanceSummary['completeness']['message'] }}
+            </p>
         @endif
 
         <div class="hr-columns">
@@ -78,7 +85,7 @@
                     <h2 id="hr-kpi-heading">KPI Report</h2>
                     <span class="hr-meta">{{ $reportLabel }}</span>
                 </div>
-                <div class="hr-tabs" role="tablist" aria-label="KPI department">
+                <div class="hr-tabs --prevent-on-load-init" role="tablist" aria-label="KPI department">
                     <button type="button" class="hr-tab" id="hr-sales-tab" role="tab" aria-selected="true" aria-controls="hr-sales-panel" data-hr-tab="sales">Sales</button>
                     <button type="button" class="hr-tab" id="hr-operations-tab" role="tab" aria-selected="false" aria-controls="hr-operations-panel" tabindex="-1" data-hr-tab="operations">Operations</button>
                 </div>

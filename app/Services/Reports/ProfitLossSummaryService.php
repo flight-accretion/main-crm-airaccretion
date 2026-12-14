@@ -22,6 +22,46 @@ class ProfitLossSummaryService
 
     public function forFollowup(LeadFollowup $latest): array
     {
+        return $this->calculateFollowup($latest, static fn (string $table) => Schema::hasTable($table));
+    }
+
+    /**
+     * Run a synchronous reporting loop that keeps the schema and search path
+     * stable. Callers that manipulate connections, DDL or transaction context
+     * must start a new operation or use forFollowup().
+     */
+    public function withinStableReport(callable $report)
+    {
+        $availability = [];
+        $context = null;
+        $hasTable = static function (string $table) use (&$availability): bool {
+            return $availability[$table] ??= Schema::hasTable($table);
+        };
+
+        return $report(function (LeadFollowup $latest) use (&$availability, &$context, $hasTable): array {
+            $connection = Schema::getConnection();
+            // PDO identity binds the cache to the actual metadata server and
+            // database, even after a reconnect under the same connection name.
+            $current = [
+                $connection,
+                $connection->getName(),
+                $connection->getDatabaseName(),
+                $connection->getConfig('schema'),
+                $connection->getConfig('search_path'),
+                $connection->getReadPdo(),
+                $connection->transactionLevel(),
+            ];
+            if ($context !== $current) {
+                $availability = [];
+                $context = $current;
+            }
+
+            return $this->calculateFollowup($latest, $hasTable);
+        });
+    }
+
+    private function calculateFollowup(LeadFollowup $latest, callable $hasTable): array
+    {
         $followupIds = LeadFollowup::query()
             ->where('lead_id', $latest->lead_id)
             ->pluck('id');
@@ -33,7 +73,7 @@ class ProfitLossSummaryService
 
         // Some lightweight installations and tests do not include the optional
         // refund module yet. In that case there is no approved refund to apply.
-        $customerRefunded = Schema::hasTable('lead_refunds')
+        $customerRefunded = $hasTable('lead_refunds')
         ? (float) LeadRefund::query()
             ->whereIn('lead_followup_id', $followupIds)
             ->whereIn('status', [1, 2])
@@ -43,8 +83,8 @@ class ProfitLossSummaryService
             // For two-step customer refunds, actual paid transactions
             // must be used instead of the total assessed refund.
             if (
-                Schema::hasTable('customer_refund_settlements')
-                && Schema::hasTable('customer_refund_transactions')
+                $hasTable('customer_refund_settlements')
+                && $hasTable('customer_refund_transactions')
             ) {
 
                 $customerSettlement =
@@ -116,7 +156,7 @@ class ProfitLossSummaryService
             // unpaid booking balance as revenue (28,000 - 7,000 refund instead
             // of the 3,000 charge). Refunds stay a separate cash metric.
             $cancellationCharge = null;
-            if (Schema::hasTable('customer_refund_settlements')) {
+            if ($hasTable('customer_refund_settlements')) {
                 $cancellationCharge = \App\Models\CustomerRefundSettlement::query()
                     ->where('lead_id', $latest->lead_id)
                     ->value('cancellation_amount');
@@ -196,17 +236,15 @@ class ProfitLossSummaryService
             ->map(fn ($rows) => $rows->first())
             ->filter();
 
-            $rows = $latestFollowups
-            ->map(function ($followup) {
+        $rows = $this->withinStableReport(static fn (callable $calculate) => $latestFollowups
+            ->map(static function ($followup) use ($calculate) {
                 $pricing = LeadFollowup::latestPricingSnapshot(
                     (string) $followup->lead_id
                 );
 
-                return $this->forFollowup(
-                    $pricing ?? $followup
-                );
+                return $calculate($pricing ?? $followup);
             })
-            ->filter(fn ($row) => $row['has_approved_payment']);
+            ->filter(fn ($row) => $row['has_approved_payment']));
 
         $revenue = (float) $rows->sum('earned_revenue');
         $bookingRevenue = (float) $rows->sum('chargeable_revenue');

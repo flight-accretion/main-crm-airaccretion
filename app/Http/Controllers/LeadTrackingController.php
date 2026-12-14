@@ -212,7 +212,9 @@ class LeadTrackingController extends Controller
 
             // Calculate payment summary: 'total_amount' tracked on followups is the expected charge,
             // received amount is sum of approved audit trail 'paid_amount'. Balance = expected - received
-            $totalAmount = LeadFollowup::where('lead_id', $id)->sum('total_amount');
+            // Total Customer Amount = latest valid booking amount (the same snapshot as Ride Status and the reports),
+            // not the sum of every follow-up's total.
+            $totalAmount = (float) (LeadFollowup::latestPricingSnapshot((string) $id)?->total_amount ?? 0);
             $receivedAmount = $approvedPayments->sum('paid_amount');
             $balanceAmount = max(0, ($totalAmount - $receivedAmount));
 

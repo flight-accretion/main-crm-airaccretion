@@ -1479,7 +1479,7 @@ $('#refund-progress-text').text(progress + '% Complete');
                 2: '<span class="badge !rounded-full bg-danger/10 text-danger mb-2">Cancelled</span>',
                 3: '<span class="badge !rounded-full bg-primary/10 text-primary mb-2">Full Payment</span>',
                 4: '<span class="badge !rounded-full bg-warning/10 text-warning mb-2">Partial Payment</span>',
-                5: '<span class="badge !rounded-full bg-success/10 text-success mb-2">Complete</span>',
+                5: '<span class="badge !rounded-full bg-success/10 text-success mb-2">Ride Completed</span>',
                 6: '<span class="badge !rounded-full bg-secondary/10 text-secondary mb-2">Pending</span>',
                 7: '<span class="badge !rounded-full bg-purple/10 text-purple mb-2">Reschedule</span>'
             };

@@ -17,7 +17,7 @@
                 <p>{{ $period }}</p>
             </div>
             <div class="ur-actions">
-                <div class="ur-view-switch" role="tablist" aria-label="Ride view">
+                <div class="ur-view-switch --prevent-on-load-init" role="tablist" aria-label="Ride view">
                     <button type="button" role="tab" id="ur-list-tab" aria-controls="ur-list" aria-selected="true"
                         data-ride-view="list"><i class="ri-list-check" aria-hidden="true"></i> List</button>
                     <button type="button" role="tab" id="ur-calendar-tab" aria-controls="ur-calendar-view"
@@ -107,7 +107,7 @@
                             <th>Time</th>
                             <th>Status</th>
                             <th>Payment</th>
-                            <th>Customer Balance Amount</th>
+                            <th>Pending Amount</th>
                             <th>Owner</th>
                             <th>Details</th>
                         </tr>
@@ -130,7 +130,7 @@
                                 <td data-label="Payment"><span
                                         class="ur-tag {{ $ride['fully_paid'] ? 'ur-ready' : ($ride['pending_amount_value'] > 0 ? 'ur-payment' : '') }}">{{ $ride['payment_label'] }}</span>
                                 </td>
-                                <td data-label="Due">@if($ride['pending_amount_value'] > 0)<span
+                                <td data-label="Pending Amount">@if($ride['pending_amount_value'] > 0)<span
                                 class="ur-tag ur-payment">&#8377;{{ number_format($ride['pending_amount_value'], 2) }}</span>@else
                                         &mdash; @endif</td>
                                 <td data-label="Owner">

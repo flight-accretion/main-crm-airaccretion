@@ -450,6 +450,28 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         $this->assertSame(5000.0, (float) DB::table('customer_refund_settlements')->value('cancellation_amount'));
     }
 
+    public function test_refund_proof_keeps_the_original_2_mb_limit_and_file_types(): void
+    {
+        Storage::fake('public');
+        $this->actingAs($this->operationsUser)
+            ->postJson(route('admin.rides.customer-refund.two-step.assessment', $this->ride->id), [
+                'cancellation_amount' => '10000.00', 'reason' => 'Cancelled by customer',
+            ])->assertOk();
+        $post = fn ($proof) => $this->actingAs($this->operationsUser)->withHeaders(['Accept' => 'application/json'])
+            ->post(route('admin.rides.customer-refund.two-step.payment', $this->ride->id), [
+                'request_id' => (string) Str::uuid(), 'amount' => '20000.00', 'refund_type' => 'UPI Payment',
+                'refund_date' => '2026-11-03', 'refund_proof' => $proof]);
+
+        $post(UploadedFile::fake()->create('too-big.pdf', 2049, 'application/pdf'))
+            ->assertStatus(422)->assertJsonValidationErrors('refund_proof');
+        $post(UploadedFile::fake()->create('proof.exe', 10, 'application/x-msdownload'))
+            ->assertStatus(422)->assertJsonValidationErrors('refund_proof');
+        $this->assertDatabaseCount('customer_refund_transactions', 0);
+
+        $post(UploadedFile::fake()->create('boundary.pdf', 2048, 'application/pdf'))->assertOk();
+        $this->assertDatabaseCount('customer_refund_transactions', 1);
+    }
+
     public function test_racing_refund_submissions_cannot_create_a_second_payment(): void
     {
         Storage::fake('public');

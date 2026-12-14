@@ -119,7 +119,7 @@
                             <th class="pr-col-service">Product</th>
                             <th>Payment Reference</th>
                             <th>Recorded Customer Receipts / Total Customer Amount</th>
-                            <th>Customer Balance Amount</th>
+                            <th>Pending Amount</th>
                             <!-- <th>Status</th> -->
                             <th>Payment status</th>
                             <th class="pr-col-action">Action</th>
@@ -173,7 +173,7 @@
                                     <strong>₹{{ number_format($received, 2) }} / ₹{{ number_format($total, 2) }}</strong>
                                     <small>Approved Customer Receipts ₹{{ number_format($receivedApproved, 2) }}</small>
                                 </td>
-                                <td data-label="Customer Balance Amount">
+                                <td data-label="Pending Amount">
                                     @if((float) $payment->balance > 0)
                                         <span class="pr-tag {{ $received > 0 ? 'amber' : 'red' }}">₹{{ number_format($payment->balance, 2) }}</span>
                                     @else
@@ -248,7 +248,7 @@
             <div class="pr-verdict">
                 <div class="pr-verdict-cell"><span>Total Customer Amount</span><strong id="total-amount">₹0</strong></div>
                 <div class="pr-verdict-cell"><span>Customer Received Amount</span><strong class="is-ok" id="paid-amount">₹0</strong></div>
-                <div class="pr-verdict-cell"><span>Balance</span><strong class="is-due" id="balance-amount">₹0</strong></div>
+                <div class="pr-verdict-cell"><span>Pending Amount</span><strong class="is-due" id="balance-amount">₹0</strong></div>
                 <div class="pr-verdict-note" id="pr-verdict-note" hidden></div>
             </div>
 
@@ -1412,7 +1412,7 @@
                     // Card layout (redesign). The inputs and buttons below keep the same classes and
                     // data-payment-id attributes the approve / reject / receipt handlers read.
                     const pillTone = isApproved ? 'green' : (isRejected ? 'red' : 'amber');
-                    const pillText = payment.reversed ? 'Reversed (original approval retained)' : ((isApproved || isRejected) ? statusText : 'Awaiting approval');
+                    const pillText = payment.deleted ? 'Deleted (original approval retained)' : payment.reversed ? 'Reversed (original approval retained)' : ((isApproved || isRejected) ? statusText : 'Awaiting approval');
                     const methodLabel = payment.payment_method ? payment.payment_method.charAt(0).toUpperCase() + payment.payment_method.slice(1) : '';
                     const createdAt = payment.created_at ? new Date(payment.created_at) : null;
                     const metaParts = [
@@ -1442,7 +1442,7 @@
                                 <span class="pr-pill ${payment.reversed ? 'red' : pillTone}">${pillText}</span>
                             </div>
                             ${metaParts.length ? `<div class="pr-pmeta">${metaParts.map(prEsc).join(' · ')}</div>` : ''}
-                            ${payment.reversed ? `<div class="pr-narr pr-reversal-detail"><b>Reversed</b>${[
+                            ${payment.reversed ? `<div class="pr-narr pr-reversal-detail"><b>${payment.deleted ? 'Deleted' : 'Reversed'}</b>${[
                                 payment.reversed_at ? new Date(payment.reversed_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '',
                                 payment.reversed_by_name ? 'by ' + $('<div>').text(payment.reversed_by_name).html() + (payment.reversed_by_role ? ' (' + $('<div>').text(payment.reversed_by_role).html() + ')' : '') : '',
                                 payment.audit_trail?.payment_reference ? 'ref ' + $('<div>').text(payment.audit_trail.payment_reference).html() : '',

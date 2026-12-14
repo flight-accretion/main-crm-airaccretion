@@ -486,9 +486,11 @@ public function claimUnassigned(Lead $lead, User $actor): array
 
     return DB::transaction(function () use ($lead, $actor) {
         $result = $this->applyDirectAssignment($lead, $actor, $actor, true);
+        $hasCompletedRide = $lead->leadFollowups()->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)->exists();
         LeadFollowup::create([
             'id' => (string) Str::uuid(), 'lead_id' => $lead->id,
-            'next_followup_date' => now(), 'followed_by' => $actor->id, 'status' => 1,
+            'next_followup_date' => now(), 'followed_by' => $actor->id,
+            'status' => $hasCompletedRide ? LeadFollowup::STATUS_SALES_FOLLOW_UP : LeadFollowup::STATUS_ACTIVE,
             'followup_note' => 'Unassigned lead assigned to self by ' . $actor->name . '.',
         ]);
         return $result;

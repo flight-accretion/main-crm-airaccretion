@@ -6,6 +6,10 @@ use App\Models\LeadRefund;
 use App\Models\VendorRefund;
 use App\Support\RefundApproval;
 use App\Models\LeadVendorPayment;
+use App\Models\CustomerRefundSettlement;
+use App\Services\Rides\CustomerRefundWorkflowService;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 class RefundSummaryService
 {
@@ -60,53 +64,44 @@ class RefundSummaryService
             ->whereIn('status', [0, 1]);
     }
 
-    public function pendingCustomerRefundCount(): int
-{
-    $refunds = $this->visibleCustomerRefunds()
-        ->whereHas('leadFollowup')
-        ->get();
+    public function actionableCustomerRefunds(?Collection $followupIds = null): Collection
+    {
+        $visible = $this->visibleCustomerRefunds()->whereHas('leadFollowup')
+            ->when($followupIds !== null, fn ($query) => $query->whereIn('lead_followup_id', $followupIds))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get();
 
-    $settlements = collect();
+        $settlements = Schema::hasTable('customer_refund_settlements')
+            ? CustomerRefundSettlement::with('transactions')
+                ->whereIn('lead_followup_id', $visible->pluck('lead_followup_id')->unique())
+                ->get()->keyBy('lead_followup_id')
+            : collect();
+        $workflow = app(CustomerRefundWorkflowService::class);
 
-    if (
-        \Illuminate\Support\Facades\Schema::hasTable(
-            'customer_refund_settlements'
-        )
-    ) {
-        $settlements = \App\Models\CustomerRefundSettlement::with(
-            'transactions'
-        )
-            ->whereIn('lead_refund_id', $refunds->pluck('id'))
-            ->get()
-            ->keyBy('lead_refund_id');
+        return $visible->groupBy('lead_followup_id')
+            ->map(function (Collection $refunds, $followupId) use ($settlements, $workflow) {
+                $settlement = $settlements->get($followupId);
+                $refund = $settlement
+                    ? $refunds->firstWhere('id', $settlement->lead_refund_id)
+                    : $refunds->first();
+
+                if (!$refund || $refund->approval_status === RefundApproval::REJECTED) {
+                    return null;
+                }
+
+                $position = $workflow->position($refund, $settlement);
+
+                return in_array($position['numeric_status'], [0, 1], true) && $position['outstanding'] > 0
+                    ? $refund
+                    : null;
+            })->filter();
     }
 
-    $workflow = app(
-        \App\Services\Rides\CustomerRefundWorkflowService::class
-    );
-
-    return $refunds
-        ->filter(function ($refund) use (
-            $settlements,
-            $workflow
-        ) {
-            $settlement = $settlements->get($refund->id);
-
-            if ($settlement) {
-                $snapshot = $workflow->snapshot($settlement);
-
-                return (float) $snapshot['remaining'] > 0;
-            }
-
-            return in_array(
-                (int) $refund->status,
-                [0, 1],
-                true
-            );
-        })
-        ->unique('lead_followup_id')
-        ->count();
-}
+    public function pendingCustomerRefundCount(): int
+    {
+        return $this->actionableCustomerRefunds()->count();
+    }
 
     /**
      * Open vendor refund payment groups.

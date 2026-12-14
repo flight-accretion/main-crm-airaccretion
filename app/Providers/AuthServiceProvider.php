@@ -25,6 +25,8 @@ class AuthServiceProvider extends ServiceProvider
     {
         $this->registerPolicies();
 
-        //
+        // T-064: Delete Payment is limited to the actual Super Admin role (Owner excluded).
+        Gate::define(\App\Support\PaymentDeletionAccess::GATE,
+            fn ($user) => \App\Support\PaymentDeletionAccess::allows($user));
     }
 }

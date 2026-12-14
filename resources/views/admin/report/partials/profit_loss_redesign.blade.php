@@ -1,7 +1,8 @@
 @php
   $money = static fn($value) => 'Rs ' . number_format(abs((float) $value), 2);
   $signedMoney = static fn($value) => ((float) $value < 0 ? '- ' : '') . 'Rs ' . number_format(abs((float) $value), 2);
-  $hasFilters = collect(['representative_user_id', 'product_id', 'service_name', 'manager_user_id', 'from_payment_date', 'to_payment_date'])->contains(fn($key) => request()->filled($key));
+  $hasFilters = request()->anyFilled(['representative_user_id', 'product_id', 'service_name', 'manager_user_id'])
+    || ($financialYearLabel === null && request()->anyFilled(['from_payment_date', 'to_payment_date']));
   $maxProductProfit = max(1, (float) $productBreakdown->map(fn($row) => abs($row->profit))->max());
 @endphp
 
@@ -559,7 +560,15 @@
   <div class="pnl-heading">
     <div>
       <h3>Profit / Loss Report</h3>
-      <p>Booking profitability, margins and vendor costs in one view.</p>
+      @if ($financialYearLabel !== null)
+        <p>{{ $financialYearLabel }} ·
+          @if (request('payment_range') === 'all')
+            <a href="{{ route('admin.report.profit-loss') }}" data-pnl-range="current-fy">Current financial year</a>
+          @else
+            <a href="{{ route('admin.report.profit-loss', ['payment_range' => 'all']) }}" data-pnl-range="all">All time</a>
+          @endif
+        </p>
+      @endif
     </div>
     <div class="pnl-actions"><button type="button" class="ti-btn ti-btn-outline-primary" id="toggle-pnl-filters"
         aria-expanded="{{ $hasFilters ? 'true' : 'false' }}"><i class="ri-filter-3-line"></i> Filters</button><button
@@ -627,6 +636,7 @@
   <div id="pnl-filter-card" class="box pnl-filter-card {{ $hasFilters ? 'is-open' : '' }}">
     <div class="box-body">
       <form method="GET" action="{{ route('admin.report.profit-loss') }}" class="pnl-filters">
+        @if (request('payment_range') === 'all')<input type="hidden" name="payment_range" value="all">@endif
         <div class="pnl-field"><label for="pnl-sales">Sales person</label><select id="pnl-sales"
             name="representative_user_id" class="ti-form-select">
             <option value="">All sales persons</option>@foreach($staff as $user)

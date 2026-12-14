@@ -166,7 +166,7 @@ class ClientController extends Controller
         return array_values(array_unique(array_map('strval', $ids)));
     }
 
-    private function buildLeadExportRow($lead, int $index, $allProducts): array
+    private function buildLeadExportRow($lead, int $index, $allProducts, ?array $effectiveAffected = null): array
     {
         // Scheduled follow-up columns use the actual latest activity. The
         // commercial status below deliberately ignores follow-up-only actions.
@@ -188,10 +188,10 @@ class ClientController extends Controller
         $firstSegment = $lead->rideSegments->first();
         $lastSegment = $lead->rideSegments->last();
         $statusResolver = app(LeadStatusTransitionService::class);
-        $businessStatus = $statusResolver->displayedBusinessStatus($lead);
-        $statusText = $businessStatus === null
-            ? 'N/A'
-            : (LeadFollowup::statusLabels()[$businessStatus] ?? 'N/A');
+        // T-064: effective payment status for leads with a reversed/deleted installment
+        // ($effectiveAffected: one lookup for the whole export instead of one per row).
+        $statusText = app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+            ->label((string) $lead->id, $statusResolver->displayedBusinessStatus($lead), 'N/A', $effectiveAffected);
 
         $formatDate = function ($date, $format = 'Y-m-d') {
             if (!$date) return '';
@@ -2878,7 +2878,10 @@ $leadFollowUp = LeadFollowUp::create([
                 'contact_number' => $strContactNumber,
                 'alternate_number' => $strAlternateNumber,
                 'date_of_birth' => $request->date_of_birth,
-                'city_id' => $request->city,
+                'city_id' => $this->resolveCityId(
+                $request->input('country_id'),
+                $request->input('city')
+                ),
                 'country_id' => $request->country_id,
                 'address' => $request->address,
                 'description' => $request->description,
@@ -3344,6 +3347,7 @@ $leadFollowUp = LeadFollowUp::create([
         $statuses = array_diff(app(LeadStatusTransitionService::class)->allowedManualStatuses($lead, $request->user()), [
             LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
             LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+            LeadFollowup::STATUS_RIDE_COMPLETED,
         ]);
         $data = $request->validate(['status' => ['required', Rule::in($statuses)],
             'notes' => 'required|string|max:1000', 'next_followup_date' => 'nullable|date']);
@@ -3357,7 +3361,17 @@ $leadFollowUp = LeadFollowUp::create([
     public function storeLeadFollowUp(Request $request, Lead $lead)
     {
             $this->abortUnlessCanAccessLead($lead);
-            
+
+            if (
+                (string) $request->input('status')
+                === (string) LeadFollowup::STATUS_RIDE_COMPLETED
+            ) {
+                return $this->handleRideCompletionFollowup(
+                    $request,
+                    $lead
+                );
+            }
+
             $pricingAction = $request->input('pricing_action');
 
             // Legacy note-only/status-only requests may not send pricing_action.
@@ -3858,7 +3872,7 @@ if (
 
             if (!$preservePricing && !empty($services)
                 && in_array($role, UserType::SALES_ROLES, true)
-                && app(LeadStatusTransitionService::class)->hasApprovedPayment($lead)) {
+                && app(LeadStatusTransitionService::class)->salesPaymentRestrictionApplies($lead)) {
                 $existingServiceIds = $this->normalizeIdList($lead->service_ids);
                 $submittedServiceIds = array_values(array_unique(array_map('strval', $services)));
                 sort($existingServiceIds);
@@ -4371,6 +4385,178 @@ if (
         }
     }
 
+    private function handleRideCompletionFollowup(
+    Request $request,
+    Lead $lead
+) {
+    try {
+        if ($request->user()->authorizationRole() !== UserType::SUPER_ADMIN) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'status' => 'Only Super Admin or Owner can complete or restore a ride through Add Follow-up.',
+            ]);
+        }
+
+        $validated = $request->validate([
+    'notes' => 'required|string|max:1000',
+    'completion_ride_id' => 'nullable|uuid',
+     ]);
+
+        $reason = trim($validated['notes']);
+
+        app(LeadStatusTransitionService::class)
+            ->assertManualTransition(
+                $lead,
+                $request->user(),
+                LeadFollowup::STATUS_RIDE_COMPLETED,
+                $reason,
+                null
+            );
+
+        $hasHistoricalCompletion = $lead
+            ->leadFollowups()
+            ->where(
+                'status',
+                LeadFollowup::STATUS_RIDE_COMPLETED
+            )
+            ->exists();
+
+       if (!$hasHistoricalCompletion) {
+
+    $rides = \App\Models\LeadRide::query()
+        ->where('lead_id', $lead->id)
+        ->whereNull('cancelled_at')
+        ->get();
+
+    if ($rides->isEmpty()) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'completion_ride_id' =>
+                'No active travel segment exists for this booking.',
+        ]);
+    }
+
+    $selectedRideId = $validated['completion_ride_id'] ?? null;
+
+    if ($selectedRideId) {
+        $ride = $rides->firstWhere('id', $selectedRideId);
+    } elseif ($rides->count() === 1) {
+        $ride = $rides->first();
+    } else {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'completion_ride_id' =>
+                'Select the travel segment to complete.',
+        ]);
+    }
+
+    if (!$ride) {
+        throw \Illuminate\Validation\ValidationException::withMessages([
+            'completion_ride_id' =>
+                'The selected travel segment is invalid.',
+        ]);
+    }
+
+    $completionRequest = clone $request;
+    if ($request->isJson()) {
+        $completionRequest->setJson(clone $request->json());
+    }
+    $completionRequest->attributes->set('completion_from_followup', true);
+    $completionRequest->attributes->set('completion_lead_id', (string) $lead->id);
+    $completionRequest->attributes->set('completion_segment_selected', $selectedRideId !== null);
+    $completionRequest->replace([
+        'status' => LeadFollowup::STATUS_RIDE_COMPLETED,
+        'completion_reason' => $reason,
+    ]);
+
+    $response = app(
+        \App\Http\Controllers\RideController::class
+    )->updateRideStatus(
+        $completionRequest,
+        $ride->id
+    );
+
+    if ($request->ajax() || $request->expectsJson()) {
+        return $response;
+    }
+
+    $result = $response->getData(true);
+
+    if ($response->getStatusCode() >= 400) {
+        return back()
+            ->withInput()
+            ->withErrors([
+                'status' => $result['message']
+                    ?? 'Unable to complete ride.',
+            ]);
+    }
+
+    return redirect()
+        ->route(
+            'admin.leads.follow-up.create',
+            $lead->id
+        )
+        ->with('success', $result['message'] ?? 'Ride completed successfully.');
+}
+
+        $followup = app(
+            \App\Services\RideCompletionService::class
+        )->restoreHistoricalCompletion(
+            $lead,
+            $request->user(),
+            $reason
+        );
+
+        $message = 'Ride Completed status restored successfully.';
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => $followup,
+            ]);
+        }
+
+        return redirect()
+            ->route(
+                'admin.leads.follow-up.create',
+                $lead->id
+            )
+            ->with('success', $message);
+
+    } catch (\Illuminate\Validation\ValidationException $e) {
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->validator->errors()->first(),
+                'errors' => $e->errors(),
+            ], 422);
+        }
+
+        return back()
+            ->withErrors($e->validator)
+            ->withInput();
+
+    } catch (\Throwable $e) {
+
+        Log::error('Ride completion follow-up failed', [
+            'lead_id' => $lead->id,
+            'error' => $e->getMessage(),
+        ]);
+
+        $message = 'Unable to update Ride Completed status.';
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json([
+                'success' => false,
+                'message' => $message,
+            ], 500);
+        }
+
+        return back()
+            ->withInput()
+            ->with('error', $message);
+    }
+}
+
     /**
      * Show the form for creating a follow-up for a specific lead
      */
@@ -4500,7 +4686,8 @@ if (
             'workspaceProductIds' => $this->normalizeIdList($lead->product_ids),
             'workspaceServiceIds' => $this->normalizeIdList($lead->service_ids),
             'allowedStatusOptions' => $allowedStatusOptions,
-            'hasApprovedPayment' => $statusTransitionService->hasApprovedPayment($lead),
+            // T-064: view key kept; value follows effective payments (voucher/ride-completed keep the lock).
+            'hasApprovedPayment' => $statusTransitionService->salesPaymentRestrictionApplies($lead),
             'isSalesUser' => $isSalesUser,
         ]);
     }
@@ -5987,10 +6174,14 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
                 $sheet->getColumnDimension($col)->setAutoSize(true);
             }
 
+            // T-064: leads with a reversed/deleted installment, one query for the export.
+            $effectiveAffected = app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+                ->affectedAmong(collect($leads)->pluck('id'));
+
             // Add data rows
             $row = 2;
             foreach ($leads as $index => $lead) {
-                $rowData = $this->buildLeadExportRow($lead, $index, $allProducts);
+                $rowData = $this->buildLeadExportRow($lead, $index, $allProducts, $effectiveAffected);
 
                 $sheet->fromArray($rowData, NULL, 'A' . $row);
 
@@ -6023,7 +6214,7 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
                 $rows = [];
                 // Rebuild rows same as spreadsheet but as simple arrays
                 foreach ($leads as $index => $lead) {
-                    $rows[] = $this->buildLeadExportRow($lead, $index, $allProducts);
+                    $rows[] = $this->buildLeadExportRow($lead, $index, $allProducts, $effectiveAffected);
                     continue;
 
                     $firstSegment = $lead->rideSegments->first();
@@ -6211,9 +6402,10 @@ $this->abortUnlessRepresentativeInScope($staff ? $staff->id : null);
         true
     );
 
+    // T-064: Product/Service and Travel locks follow effective payments.
     $hasApprovedPayment = $isSales
         && app(\App\Services\LeadStatusTransitionService::class)
-            ->hasApprovedPayment($lead);
+            ->salesPaymentRestrictionApplies($lead);
 
     if ($hasApprovedPayment) {
     // Compare ID sets, ignoring only selection order.

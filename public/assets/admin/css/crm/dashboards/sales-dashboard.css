@@ -638,3 +638,194 @@
         max-width: 100%;
     }
 }
+
+
+/* Sales Dashboard - Product Distribution */
+
+.crm-sales-dashboard .sd-product-chart {
+    padding: 4px 0 20px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--sd-line);
+    min-width: 0;
+}
+
+.crm-sales-dashboard .sd-product-chart-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.crm-sales-dashboard .sd-product-chart-heading p {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--sd-muted);
+}
+
+.crm-sales-dashboard .sd-product-chart-heading > i {
+    font-size: 20px;
+    color: var(--sd-muted);
+}
+
+.crm-sales-dashboard .sd-product-chart-tabs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 14px;
+}
+
+.crm-sales-dashboard .sd-product-chart-tabs button {
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--sd-muted);
+    padding: 8px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.crm-sales-dashboard .sd-product-chart-tabs button:hover {
+    color: var(--sd-text);
+}
+
+.crm-sales-dashboard .sd-product-chart-tabs button.is-active {
+    background: var(--sd-navy);
+    color: #fff;
+}
+
+.crm-sales-dashboard .sd-product-chart-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    align-items: center;
+    gap: 24px;
+}
+
+.crm-sales-dashboard .sd-product-donut-wrapper {
+    position: relative;
+    width: 100%;
+    max-width: 320px;
+    aspect-ratio: 1;
+    margin: 0 auto;
+    min-width: 0;
+}
+
+.crm-sales-dashboard #sd-product-donut {
+    width: 100%;
+    height: 100%;
+}
+
+.crm-sales-dashboard .sd-product-chart-centre {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    pointer-events: none;
+}
+
+.crm-sales-dashboard .sd-product-chart-centre strong {
+    display: block;
+    color: var(--sd-text);
+    font-size: 34px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.crm-sales-dashboard .sd-product-chart-centre span {
+    display: block;
+    margin-top: 5px;
+    color: var(--sd-muted);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.crm-sales-dashboard .sd-product-chart-legend {
+    max-height: 270px;
+    overflow-y: auto;
+    padding-right: 8px;
+    min-width: 0;
+}
+
+.crm-sales-dashboard .sd-product-legend-row {
+    display: grid;
+    grid-template-columns: 9px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--sd-text);
+    padding: 9px 6px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.crm-sales-dashboard .sd-product-legend-row:hover {
+    background: var(--sd-bg);
+}
+
+.crm-sales-dashboard .sd-product-legend-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+}
+
+.crm-sales-dashboard .sd-product-legend-name {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.crm-sales-dashboard .sd-product-legend-percent {
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--sd-muted);
+}
+
+.crm-sales-dashboard .sd-product-legend-count {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.crm-sales-dashboard .sd-product-list-heading {
+    margin-bottom: 12px;
+}
+
+.crm-sales-dashboard .sd-product-chart [hidden] {
+    display: none !important;
+}
+
+.crm-sales-dashboard .sd-product-chart button:focus-visible {
+    outline: 2px solid var(--sd-blue);
+    outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+    .crm-sales-dashboard .sd-product-chart-layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .crm-sales-dashboard .sd-product-donut-wrapper {
+        max-width: 260px;
+    }
+
+    .crm-sales-dashboard .sd-product-chart-legend {
+        max-height: 220px;
+    }
+
+    .crm-sales-dashboard .sd-product-chart-tabs button {
+        padding: 7px 10px;
+        font-size: 11px;
+    }
+
+    .crm-sales-dashboard .sd-product-chart-centre strong {
+        font-size: 28px;
+    }
+}

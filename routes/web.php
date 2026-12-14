@@ -224,6 +224,34 @@ Route::middleware([
     ->middleware('role:OWNER')
     ->name('admin.owner.sales-by-product.data');
 
+    // T-057: Owner Dashboard attendance popup data (read-only JSON).
+    Route::get('/owner/attendance/data', [\App\Http\Controllers\OwnerDashboardController::class, 'attendanceData'])
+        ->middleware('role:OWNER')
+        ->name('admin.owner.attendance.data');
+
+    /*
+    |--------------------------------------------------------------------------
+    | AUTOMATION & QUEUE HEALTH (provisional access: Super Admin + Owner)
+    |--------------------------------------------------------------------------
+    */
+    Route::prefix('/admin/automation-health')
+        ->middleware('role:SUPER_ADMIN')
+        ->name('admin.automation-health.')
+        ->group(function () {
+            Route::get('/', [\App\Http\Controllers\AutomationHealthController::class, 'index'])->name('index');
+            Route::get('/workers', [\App\Http\Controllers\AutomationHealthController::class, 'workers'])->name('workers');
+            Route::get('/incidents/{incident}', [\App\Http\Controllers\AutomationHealthController::class, 'incident'])
+                ->whereNumber('incident')->name('incidents.show');
+            Route::post('/incidents/{incident}/resolve', [\App\Http\Controllers\AutomationHealthController::class, 'resolve'])
+                ->whereNumber('incident')->name('incidents.resolve');
+            Route::get('/executions/{execution}', [\App\Http\Controllers\AutomationHealthController::class, 'execution'])
+                ->whereNumber('execution')->name('executions.show');
+            Route::get('/runs/{run}', [\App\Http\Controllers\AutomationHealthController::class, 'run'])
+                ->whereNumber('run')->name('runs.show');
+            Route::post('/circuits/{circuit}/probe', [\App\Http\Controllers\AutomationHealthController::class, 'probe'])
+                ->whereNumber('circuit')->name('circuits.probe');
+        });
+
     Route::get('/admin/hr', [HrDashboardController::class, 'index'])
         ->middleware('role:HR,SUPER_ADMIN,OWNER')
         ->name('admin.hr.dashboard');
@@ -1264,6 +1292,10 @@ Route::post(
 
     Route::post('admin/payments/{payment}/reverse', [\App\Http\Controllers\CustomerPaymentReversalController::class, 'store'])
         ->whereUuid('payment')->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')->name('admin.customer-payments.reverse');
+    // T-064: separate Delete Payment (View Lead -> Payment History). Actual Super Admin only;
+    // a role: middleware would admit Owner through the Super Admin alias, so a gate is used.
+    Route::post('admin/payments/{payment}/delete', [\App\Http\Controllers\CustomerPaymentDeletionController::class, 'store'])
+        ->whereUuid('payment')->middleware('can:delete-customer-payment')->name('admin.customer-payments.delete');
 
     // Separate follow-ups group
     Route::prefix('admin/followups')->group(function () {

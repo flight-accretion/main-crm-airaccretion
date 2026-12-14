@@ -234,7 +234,7 @@
                 <th data-priority="3">Email</th>
                 <th data-priority="4">Contact</th>
                 <th data-priority="5">Customer Received Amount</th>
-                <th data-priority="6">Customer Balance Amount</th>
+                <th data-priority="6">Customer Balance (Signed)</th>
                 <th data-priority="7">Total Customer Amount</th>
                 <th data-priority="8">Legacy Processed Customer Refund Amount</th>
                 <th data-priority="9">Sales Amount</th>
@@ -279,7 +279,7 @@
                   @elseif($status === 4)
                   <span class="badge bg-warning/10 text-warning">Partial Payment Received</span>
                   @elseif($status === 5)
-                  <span class="badge bg-info/10 text-info">completed</span>
+                  <span class="badge bg-info/10 text-info">Ride Completed</span>
                   @elseif($status === 6)
                   <span class="badge bg-default/10 text-default">Pending</span>
                   @elseif($status === 7)

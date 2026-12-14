@@ -22,7 +22,37 @@ class LeadStatusTransitionService
             $query->whereDoesntHave('leadFollowups');
             return;
         }
-        $query->whereRaw('(SELECT lf.status FROM lead_followups lf WHERE lf.lead_id = leads.id ORDER BY lf.created_at DESC, lf.id DESC LIMIT 1) = ?', [(int) $status]);
+        $latestSql = '(SELECT lf.status FROM lead_followups lf WHERE lf.lead_id = leads.id ORDER BY lf.created_at DESC, lf.id DESC LIMIT 1) = ?';
+        // T-064: leads with a reversed/deleted installment filter on their effective
+        // payment status; for every other lead this is the unchanged SQL filter.
+        $adjust = app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+            ->activityFilterAdjustments([(int) $status]);
+        if ($adjust['exclude'] === [] && $adjust['include'] === []) {
+            $query->whereRaw($latestSql, [(int) $status]);
+            return;
+        }
+        $query->where(function ($filter) use ($latestSql, $status, $adjust) {
+            $filter->where(function ($stored) use ($latestSql, $status, $adjust) {
+                $stored->whereRaw($latestSql, [(int) $status]);
+                if ($adjust['exclude'] !== []) {
+                    $stored->whereNotIn('leads.id', $adjust['exclude']);
+                }
+            });
+            if ($adjust['include'] !== []) {
+                $filter->orWhereIn('leads.id', $adjust['include']);
+            }
+        });
+    }
+
+    /**
+     * Label of displayedBusinessStatus(). T-064: for a lead with a reversed or
+     * deleted installment, a payment status shows the effective payment status
+     * (Full / Partial / Payment Voided). Unaffected leads are unchanged.
+     */
+    public function displayedBusinessStatusLabel(Lead $lead, string $fallback = 'N/A'): string
+    {
+        return app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+            ->label((string) $lead->id, $this->displayedBusinessStatus($lead), $fallback);
     }
 
     public function latestActivityStatus(Lead $lead): ?int
@@ -46,6 +76,11 @@ class LeadStatusTransitionService
         return $status === null ? null : (int) $status;
     }
 
+    /**
+     * HISTORICAL: an approval was ever recorded, voided installments included.
+     * Protects against automatic status changes (assignment, DNP auto-cancel,
+     * call summaries) after a void. Do not use for Sales editing permissions.
+     */
     public function hasApprovedPayment(Lead $lead): bool
     {
         return PaymentAuditTrail::withReversed()
@@ -54,6 +89,66 @@ class LeadStatusTransitionService
                 $query->where('lead_id', $lead->id);
             })
             ->exists();
+    }
+
+    /**
+     * EFFECTIVE (T-064): at least one positive approved installment survives
+     * (not voided). Uses PaymentAuditTrail's effective-payment global scope.
+     */
+    public function hasEffectiveApprovedPayment(Lead $lead): bool
+    {
+        return PaymentAuditTrail::query()
+            ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
+            ->where('paid_amount', '>', 0)
+            ->whereHas('leadFollowup', function ($query) use ($lead) {
+                $query->where('lead_id', $lead->id);
+            })
+            ->exists();
+    }
+
+    /**
+     * T-064 (approved 2026-12-10): paid-lead Sales restrictions (status options,
+     * Product/Service and Travel locks) apply while an effective approved
+     * installment survives. When every installment was voided they still apply
+     * if a voucher exists or a ride was completed; otherwise the lead returns
+     * to normal unpaid Sales permissions. Leads without any void are unchanged.
+     */
+    public function salesPaymentRestrictionApplies(Lead $lead): bool
+    {
+        if (!$this->hasApprovedPayment($lead)) {
+            return false;
+        }
+
+        if ($this->approvedPaymentStillApplies($lead)) {
+            return true;
+        }
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('vouchers') && $lead->vouchers()->exists()) {
+            return true;
+        }
+
+        return $lead->leadFollowups()
+            ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
+            ->exists();
+    }
+
+    /**
+     * An approval was recorded and the booking is not fully voided: either an
+     * effective approved installment survives, or no installment of this lead
+     * was ever voided (legacy approvals, e.g. zero-amount, behave as before).
+     */
+    public function approvedPaymentStillApplies(Lead $lead): bool
+    {
+        if (!$this->hasApprovedPayment($lead)) {
+            return false;
+        }
+
+        if ($this->hasEffectiveApprovedPayment($lead)) {
+            return true;
+        }
+
+        return !(app(EffectiveCustomerPayments::class)->available()
+            && \App\Models\CustomerPaymentReversal::where('lead_id', $lead->id)->exists());
     }
 
 
@@ -76,7 +171,8 @@ public function canManageTravelSegmentsAfterPayment(
         return false;
     }
 
-    return $this->hasApprovedPayment($lead)
+    // T-064: a fully voided booking keeps this right only with a voucher.
+    return $this->approvedPaymentStillApplies($lead)
         || $lead->vouchers()->exists();
 }
 
@@ -146,7 +242,7 @@ public function statusForIncomingActivity(Lead $lead): int
 
     public function allowedSalesStatuses(Lead $lead): array
     {
-        if ($this->hasApprovedPayment($lead)) {
+        if ($this->salesPaymentRestrictionApplies($lead)) {
             return [
                 LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
                 LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
@@ -175,10 +271,29 @@ public function statusForIncomingActivity(Lead $lead): int
             true
         );
 
-       if ($toStatus === LeadFollowup::STATUS_RIDE_COMPLETED) {
-            throw ValidationException::withMessages([
-                'status' => 'Ride Completed can only be set through the authorized Ride Status workflow.',
-            ]);
+     if ($toStatus === LeadFollowup::STATUS_RIDE_COMPLETED) {
+            if ($user->authorizationRole() !== UserType::SUPER_ADMIN) {
+                throw ValidationException::withMessages([
+                    'status' => 'Only Super Admin or Owner can complete or restore a ride through Add Follow-up.',
+                ]);
+            }
+
+            if (trim((string) $note) === '') {
+                throw ValidationException::withMessages([
+                    'notes' => 'Completion or correction reason is required.',
+                ]);
+            }
+
+            if (
+                $this->displayedBusinessStatus($lead)
+                === LeadFollowup::STATUS_RIDE_COMPLETED
+            ) {
+                throw ValidationException::withMessages([
+                    'status' => 'This ride is already completed.',
+                ]);
+            }
+
+            return;
         }
 
        $hasCompletedRide = $lead->leadFollowups()
@@ -200,7 +315,7 @@ if (
 
         if ($isSales && !in_array($toStatus, $this->allowedSalesStatuses($lead), true)) {
             throw ValidationException::withMessages([
-                'status' => $this->hasApprovedPayment($lead)
+                'status' => $this->salesPaymentRestrictionApplies($lead)
                     ? 'After an approved payment, Sales can only record a payment, Sales Follow-up, or Close Follow-up.'
                     : 'Sales Follow-up and Close Follow-up are available only on leads with an approved payment.',
             ]);
@@ -227,28 +342,28 @@ if (
         {
             $role = $user->authorizationRole();
 
-            // Super Admin retains existing manual correction access.
-            // Ride Completed is managed only through the Ride Status workflow.
-            // Completed business status must remain terminal.
+        // Super Admin and Owner can complete or restore rides.
+        // Currently completed rides remain terminal.
         if ($role === UserType::SUPER_ADMIN) {
-            $allowed = array_values(array_diff(
-                array_keys(LeadFollowup::statusLabels()),
-                [LeadFollowup::STATUS_RIDE_COMPLETED]
-            ));
 
-            $hasCompletedRide = LeadFollowup::query()
-            ->where('lead_id', $lead->id)
-            ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
-            ->exists();
+            $hasCompletedRide = $lead->leadFollowups()
+                ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
+                ->exists();
 
-        if ($hasCompletedRide) {
-            return array_values(array_intersect(
-                $allowed,
-                LeadFollowup::FOLLOWUP_ONLY_STATUSES
-            ));
-        }
+            $currentBusinessStatus = $this->displayedBusinessStatus($lead);
 
-            return $allowed;
+            if ($currentBusinessStatus === LeadFollowup::STATUS_RIDE_COMPLETED) {
+                return LeadFollowup::FOLLOWUP_ONLY_STATUSES;
+            }
+
+            if ($hasCompletedRide) {
+                return array_values(array_unique(array_merge(
+                    LeadFollowup::FOLLOWUP_ONLY_STATUSES,
+                    [LeadFollowup::STATUS_RIDE_COMPLETED]
+                )));
+            }
+
+            return array_keys(LeadFollowup::statusLabels());
         }
 
     // Existing Sales permissions unchanged.

@@ -39,7 +39,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
     {
         $statusArray = array_intersect_key(
             LeadFollowup::statusLabels(),
-            array_flip(LeadFollowup::salesAmountStatuses())
+            array_flip(LeadFollowup::SALES_REPORT_ROW_STATUSES)
         );
 
         // Build query with same filtering logic as controller
@@ -126,7 +126,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
         }
 
         if (isset($this->filters['status']) && $this->filters['status'] != '') {
-            $query->where('status', intval($this->filters['status']));
+            $query->whereSalesReportStatus((int) $this->filters['status']);
         }
 
         if (!empty($this->filters['name'])) {
@@ -201,7 +201,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
     {
         $statusArray = array_intersect_key(
             LeadFollowup::statusLabels(),
-            array_flip(LeadFollowup::salesAmountStatuses())
+            array_flip(LeadFollowup::SALES_REPORT_ROW_STATUSES)
         );
 
         $query = $this->exportQuery();
@@ -247,6 +247,11 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
         // Process sales data
         $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
             $latest = $group->sortByDesc('created_at')->first();
+            $bookingDate = $latest->created_at;
+            if ($latest->isHistoricalRideRestoration()) {
+                $bookingDate = $group->first(fn ($followup) => !$followup->isHistoricalRideRestoration())?->created_at
+                    ?? $latest->enquiry?->created_at;
+            }
 
             $pricingFollowup = $pricingSnapshots->get($latest->lead_id)
                 ?? $latest;
@@ -365,7 +370,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
                 'extra_service' => implode(', ', $extraServiceNames) ?: 'N/A',
                 'paid_date' => $paidDate,
                 'ride_status' => $statusArray[$latest->status] ?? 'Unknown',
-                'booking_date' => $latest->created_at ? $latest->created_at->format('Y-m-d') : 'N/A',
+                'booking_date' => $bookingDate?->format('Y-m-d') ?? 'N/A',
                 'service_date' => $ride && $ride->from_date ? $ride->from_date : 'N/A',
                 'manager_name' => $managerName,
             ];
@@ -385,7 +390,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             'Email',
             'Contact',
             'Customer Received Amount',
-            'Customer Balance Amount',
+            'Customer Balance (Signed)',
             'Total Customer Amount',
             'Refund Amount',
             'Sales Amount',

@@ -314,6 +314,9 @@ class PaymentReversalParityTest extends LeadListFixtureTestCase
     {
         $this->addReversedAudits(5, $this->roles[UserType::ADMIN]);
         $followup = LeadFollowup::findOrFail($this->followup);
+        // Table availability is request-scoped (D-03/D-07): start the measured block as a fresh request,
+        // exactly as the framework does between requests and queue jobs.
+        $this->app->forgetScopedInstances();
         DB::flushQueryLog(); DB::enableQueryLog();
         $history = $followup->paymentAuditHistory()->with(PaymentReversalPresenter::with($available = PaymentReversalPresenter::available()))->get();
         $details = $history->map(fn ($audit) => PaymentReversalPresenter::details($audit, $available));

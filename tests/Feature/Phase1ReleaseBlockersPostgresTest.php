@@ -255,7 +255,7 @@ class Phase1ReleaseBlockersPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertDoesNotMatchRegularExpression('/<option\s+value="11"/', $html);
     }
 
-    public function test_super_admin_override_and_completed_ride_protection_are_unchanged(): void
+    public function test_super_admin_can_select_completion_and_completed_ride_protection_remains_in_force(): void
     {
         $admin = User::where('email', 'super-admin@wave1.invalid')->firstOrFail();
         $sales = $this->user(UserType::SALES_EXECUTIVE);
@@ -266,7 +266,10 @@ class Phase1ReleaseBlockersPostgresTest extends IsolatedWave2PostgresTestCase
         $adminAllowed = $service->allowedManualStatuses($unpaid, $admin);
         $this->assertContains(LeadFollowup::STATUS_SALES_FOLLOW_UP, $adminAllowed);
         $this->assertContains(LeadFollowup::STATUS_CLOSE_FOLLOW_UP, $adminAllowed);
-        $this->assertNotContains(LeadFollowup::STATUS_RIDE_COMPLETED, $adminAllowed);
+        $this->assertContains(LeadFollowup::STATUS_RIDE_COMPLETED, $adminAllowed);
+        $this->assertNotContains(LeadFollowup::STATUS_RIDE_COMPLETED,
+            $service->allowedManualStatuses($unpaid, $this->user(UserType::ADMIN)));
+        $this->assertNotContains(LeadFollowup::STATUS_RIDE_COMPLETED, $service->allowedManualStatuses($unpaid, $sales));
 
         $completed = $this->approvedBooking([5], $sales->id, false);
         $this->assertSame([10, 11], $service->allowedManualStatuses($completed, $sales));

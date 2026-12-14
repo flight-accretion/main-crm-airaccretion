@@ -33,7 +33,6 @@ class SkyrackLeadPayloadBuilder
             'client',
             'representative',
             'rideSegments',
-            'latestFollowup',
         ]);
 
         $crmLeadCode =
@@ -124,17 +123,8 @@ class SkyrackLeadPayloadBuilder
 
     private function leadStatus(Lead $lead): string
     {
-        $followup =
-            $lead->relationLoaded('latestFollowup')
-                ? $lead->latestFollowup
-                : $lead->latestFollowup()->first();
-
-        if (!$followup) {
-            return 'Active';
-        }
-
-        return self::STATUS_LABELS[(int) $followup->status]
-            ?? (string) $followup->status;
+        $status = app(LeadStatusTransitionService::class)->displayedBusinessStatus($lead);
+        return $status === null ? 'Active' : (self::STATUS_LABELS[$status] ?? (string) $status);
     }
 
     private function normalizePhone(?string $phone): string

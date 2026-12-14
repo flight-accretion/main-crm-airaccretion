@@ -396,6 +396,13 @@
                         }
                     @endphp
 
+                    @php
+                        // T-064: Delete Payment column only for the actual Super Admin role (Owner excluded),
+                        // and only where the payment ledger exists (same availability rule as Reverse).
+                        $canDeletePayments = \App\Support\PaymentDeletionAccess::allows(auth()->user())
+                            && \Illuminate\Support\Facades\Route::has('admin.customer-payments.delete')
+                            && \App\Support\PaymentReversalPresenter::available();
+                    @endphp
                     @if($payments->count() > 0)
                         <div class="overflow-auto">
                             <table class="table display responsive nowrap table-datatable" width="100%">
@@ -408,6 +415,9 @@
                                         <th data-priority="5">Narration</th>
                                         <th data-priority="6">Status</th>
                                         <th data-priority="7">Receipt</th>
+                                        @if($canDeletePayments)
+                                            <th data-priority="8">Action</th>
+                                        @endif
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -455,10 +465,10 @@
                                             <td>{{ $narrationDisplay }}</td>
                                             <td>
                                                 @if($isReversed)
-                                                    <span class="badge bg-danger/10 text-danger">Reversed</span>
+                                                    <span class="badge bg-danger/10 text-danger">{{ !empty($payment['deleted']) ? 'Deleted' : 'Reversed' }}</span>
                                                     <div class="text-xs mt-1">
                                                         Original approval retained{{ !empty($payment['payment_reference']) ? ' · ref ' . $payment['payment_reference'] : '' }}<br>
-                                                        Reversed {{ !empty($payment['reversed_at']) ? \Carbon\Carbon::parse($payment['reversed_at'])->format('d-m-Y H:i') : '' }}
+                                                        {{ !empty($payment['deleted']) ? 'Deleted' : 'Reversed' }} {{ !empty($payment['reversed_at']) ? \Carbon\Carbon::parse($payment['reversed_at'])->format('d-m-Y H:i') : '' }}
                                                         {{ !empty($payment['reversed_by_name']) ? 'by ' . $payment['reversed_by_name'] : '' }}{{ !empty($payment['reversed_by_role']) ? ' (' . $payment['reversed_by_role'] . ')' : '' }}<br>
                                                         Reason: {{ $payment['reversal_reason'] ?? '' }}
                                                     </div>
@@ -489,6 +499,20 @@
                                                     N/A
                                                 @endif
                                             </td>
+                                            @if($canDeletePayments)
+                                                <td>
+                                                    @if(is_array($payment) && !$isReversed && !empty($payment['id'])
+                                                        && (int) ($payment['payment_status'] ?? 0) === \App\Models\PaymentAuditTrail::STATUS_APPROVED
+                                                        && (float) $rawAmount > 0)
+                                                        <button type="button" class="ti-btn ti-btn-sm ti-btn-danger delete-payment-btn"
+                                                            data-payment-id="{{ $payment['id'] }}"
+                                                            data-amount="{{ number_format((float) $rawAmount, 2, '.', '') }}"
+                                                            data-reference="{{ $payment['payment_reference'] ?? '' }}">Delete Payment</button>
+                                                    @else
+                                                        <span class="text-gray-400">—</span>
+                                                    @endif
+                                                </td>
+                                            @endif
                                         </tr>
                                     @endforeach
                                 </tbody>
@@ -741,6 +765,56 @@
             }
             window.HSOverlay.open(document.getElementById('lead-receipt-viewer-modal'));
         });
+
+        // T-064: Delete Payment (Super Admin only; the button is rendered only for that role and the
+        // server enforces it again). One reference per payment is reused for retries so a resubmit
+        // can never delete twice; the button is disabled while the request runs.
+        (function () {
+            const references = new Map();
+            let deleting = false;
+            const newReference = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+                : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                    const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });
+            const money = (value) => Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            document.addEventListener('click', async function (e) {
+                const button = e.target.closest('.delete-payment-btn');
+                if (!button) return;
+                e.preventDefault();
+                if (deleting) return;
+                const paymentId = button.dataset.paymentId;
+                const amount = money(button.dataset.amount);
+                const ref = button.dataset.reference ? ` (ref ${button.dataset.reference})` : '';
+                const reason = window.prompt(`Delete Payment of Rs.${amount}${ref}.\nEnter the deletion reason (10 to 2000 characters):`, '');
+                if (reason === null) return;
+                if (reason.trim().length < 10 || reason.length > 2000) { window.alert('Enter a reason of 10 to 2000 characters.'); return; }
+                if (!window.confirm(`Delete ONLY this Rs.${amount} payment${ref}?\n\nAll other payments stay unchanged. This does NOT send a refund to the customer. The payment is removed from received totals and the original record stays in Payment History as Deleted.`)) return;
+                if (!references.has(paymentId)) references.set(paymentId, newReference());
+                deleting = true;
+                button.disabled = true;
+                try {
+                    const response = await fetch(`/admin/payments/${encodeURIComponent(paymentId)}/delete`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest',
+                            'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '' },
+                        body: JSON.stringify({ reason: reason.trim(), reference: references.get(paymentId) }),
+                    });
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        const message = result.message || (result.errors ? Object.values(result.errors).flat().join(' ') : `Request failed (${response.status}).`);
+                        window.alert('Could not delete this payment: ' + message);
+                        if (response.status === 409) window.location.reload();
+                        return;
+                    }
+                    window.alert(`Payment deleted. Original record retained as Deleted.\nEffective approved receipts: Rs.${money(result.effective_approved)}\nPending Amount: Rs.${money(result.pending)}`);
+                    window.location.reload();
+                } catch (error) {
+                    window.alert('Could not delete this payment. Check the connection and try again.');
+                } finally {
+                    deleting = false;
+                    button.disabled = false;
+                }
+            });
+        })();
     </script>
 
  <div

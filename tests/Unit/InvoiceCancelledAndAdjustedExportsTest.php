@@ -56,6 +56,8 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
     {
         parent::setUp();
 
+        config(['excel.temporary_files.local_path' => sys_get_temp_dir()]);
+
         $this->createSchema();
         (require base_path('database/migrations/2026_10_24_130000_add_finalized_date_to_invoices_table.php'))->up();
         require_once base_path('database/migrations/2026_11_21_143358_create_invoice_versions_table.php');
@@ -498,6 +500,86 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
         }
     }
 
+    public function test_profit_loss_defaults_to_the_current_financial_year_for_screen_and_downloads(): void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-05 12:00:00'));
+        $this->actingAs($this->createAdminUser());
+        $scenario = $this->createPaidCancelledScenario();
+        $payment = PaymentAuditTrail::where('lead_followup_id', $scenario['followup']->id)->firstOrFail();
+        $payment->forceFill(['paid_date' => '2026-04-01 00:00:00'])->save();
+
+        $leadsByDate = ['2026-04-01 00:00:00' => $scenario['lead']->id];
+        foreach (['2026-03-31 23:59:59', '2027-03-31 23:59:59.500000', '2027-04-01 00:00:00'] as $date) {
+            $lead = $scenario['lead']->replicate();
+            $lead->forceFill(['id' => (string) Str::uuid()])->save();
+            $followup = $scenario['followup']->replicate();
+            $followup->forceFill(['id' => (string) Str::uuid(), 'lead_id' => $lead->id])->save();
+            $newPayment = $payment->replicate();
+            $newPayment->forceFill([
+                'id' => (string) Str::uuid(),
+                'lead_followup_id' => $followup->id,
+                'paid_date' => $date,
+            ])->save();
+            $leadsByDate[$date] = $lead->id;
+        }
+
+        $priorFollowup = LeadFollowup::where('lead_id', $leadsByDate['2026-03-31 23:59:59'])->firstOrFail();
+        $installment = $payment->replicate();
+        $installment->forceFill([
+            'id' => (string) Str::uuid(),
+            'lead_followup_id' => $priorFollowup->id,
+            'paid_amount' => 1000,
+        ])->save();
+
+        $controller = app(ReportController::class);
+        $report = $controller->profitLossReport(Request::create('/admin/report/profit-loss', 'GET'))->getData();
+        $this->assertEqualsCanonicalizing(
+            [$leadsByDate['2026-04-01 00:00:00'], $leadsByDate['2027-03-31 23:59:59.500000']],
+            $report['profitLossData']->pluck('lead_id')->all()
+        );
+        $this->assertSame(2, $report['profitSummary']['record_count']);
+        $this->assertSame(130000.0, $report['profitSummary']['gross_profit']);
+        $this->assertStringContainsString(
+            'FY 2026–27 · 1 Apr 2026–31 Mar 2027',
+            view('admin.report.partials.profit_loss_redesign', $report + [
+                'errors' => new \Illuminate\Support\ViewErrorBag(),
+            ])->render()
+        );
+
+        foreach (['csv', 'xlsx'] as $format) {
+            $response = $controller->exportProfitLossReport(
+                Request::create('/admin/report/profit-loss/export', 'GET', ['format' => $format])
+            );
+            $this->assertInstanceOf(\Symfony\Component\HttpFoundation\BinaryFileResponse::class, $response);
+            $path = $response->getFile()->getPathname();
+            try {
+                $workbook = \PhpOffice\PhpSpreadsheet\IOFactory::createReader(ucfirst($format))->load($path);
+                $rows = array_slice($workbook->getActiveSheet()->toArray(), 1);
+                $workbook->disconnectWorksheets();
+                $this->assertCount(2, $rows);
+                $this->assertSame(130000.0, array_sum(array_map(
+                    fn ($row) => (float) str_replace(',', '', $row[5]),
+                    $rows
+                )));
+            } finally {
+                unlink($path);
+            }
+        }
+
+        foreach ([
+            ['from_payment_date' => '2026-03-31', 'to_payment_date' => '2026-03-31'],
+            ['period' => 'monthly', 'month' => '2026-03'],
+            ['period' => 'custom', 'from_month' => '2026-03', 'to_month' => '2026-03'],
+        ] as $filters) {
+            $custom = $controller->profitLossReport(Request::create('/admin/report/profit-loss', 'GET', $filters))->getData();
+            $this->assertSame([$leadsByDate['2026-03-31 23:59:59']], $custom['profitLossData']->pluck('lead_id')->all());
+        }
+
+        $this->travelTo(\Carbon\Carbon::parse('2027-04-01 00:00:00'));
+        $nextYear = $controller->profitLossReport(Request::create('/admin/report/profit-loss', 'GET'))->getData();
+        $this->assertSame([$leadsByDate['2027-04-01 00:00:00']], $nextYear['profitLossData']->pluck('lead_id')->all());
+    }
+
     public function test_profit_loss_service_range_requires_one_segment_in_screen_and_export(): void
     {
         $this->actingAs($this->createAdminUser());
@@ -822,11 +904,11 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
         $vendorRefund['id'] = (string) Str::uuid();
         $vendorRefund['approval_status'] = 'pending';
         DB::table('vendor_refunds')->insert($vendorRefund);
-      DB::table('lead_refunds')->insert([
-        ['id' => 'waiting', 'lead_followup_id' => $followupId, 'status' => 1, 'approval_status' => 'pending'],
-        ['id' => 'approved', 'lead_followup_id' => $anotherFollowupId, 'status' => 1, 'approval_status' => 'approved'],
-        ['id' => 'complete', 'lead_followup_id' => $followupId, 'status' => 2, 'approval_status' => 'pending'],
-      ]);   
+        DB::table('lead_refunds')->insert([
+            ['id' => 'waiting', 'lead_followup_id' => $followupId, 'refund_amount' => 100, 'status' => 1, 'approval_status' => 'pending'],
+            ['id' => 'approved', 'lead_followup_id' => $anotherFollowupId, 'refund_amount' => 200, 'status' => 1, 'approval_status' => 'approved'],
+            ['id' => 'complete', 'lead_followup_id' => $followupId, 'refund_amount' => 100, 'status' => 2, 'approval_status' => 'pending'],
+        ]);
 
         $summary = app(\App\Services\Operations\RefundSummaryService::class)->summary();
         $this->assertSame(2, $summary['customer_pending']);
@@ -1070,6 +1152,7 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
     public function test_booking_profit_uses_chargeable_booking_value_when_customer_payment_is_partial(): void
     {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-05 12:00:00'));
         $this->actingAs($this->createAdminUser());
         $this->createPaidCancelledScenario(40000);
 
@@ -1194,6 +1277,7 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
 
     public function test_profit_loss_report_screen_includes_paid_cancelled_ride_with_adjusted_vendor_amount(): void
     {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-05 12:00:00'));
         $this->actingAs($this->createAdminUser());
         $this->createPaidCancelledScenario();
 

@@ -637,22 +637,15 @@ class WhatsAppLeadService
         ];
     }
 
-    private function withSourceMetadata(
-        array $data,
-        array $source
-    ): array {
-        if ($source['key'] === 'whatsapp') {
+   private function withSourceMetadata(
+            array $data,
+            array $source
+        ): array {
+            $data['_source'] = $source['key'];
+            $data['_source_label'] = $source['label'];
+
             return $data;
         }
-
-        $data['_source'] =
-            $source['key'];
-
-        $data['_source_label'] =
-            $source['label'];
-
-        return $data;
-    }
 
     private function recordExistingLeadIntegration(
         Lead $lead,

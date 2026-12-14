@@ -50,17 +50,24 @@ class LeadAiOpenAiClient
         $profile =
             $agent->modelProfile;
 
-        $input =
-            json_encode(
-                $payload,
-                JSON_UNESCAPED_UNICODE
-                |
-                JSON_UNESCAPED_SLASHES
-            );
-
-        if ($input === false) {
-            throw new RuntimeException(
-                'Unable to encode lead scoring input.'
+        try {
+        $input = json_encode(
+            $payload,
+            JSON_UNESCAPED_UNICODE
+            | JSON_UNESCAPED_SLASHES
+            | JSON_INVALID_UTF8_SUBSTITUTE
+            | JSON_THROW_ON_ERROR
+        );
+        } catch (\JsonException $e) {
+            // Retryable, as the original RuntimeException was (it was rethrown
+            // to the queue). The JsonException message names the error only,
+            // never the input.
+            throw new AiProviderException(
+                'Unable to encode lead scoring input: '
+                    . $e->getMessage(),
+                true,
+                null,
+                $e
             );
         }
 

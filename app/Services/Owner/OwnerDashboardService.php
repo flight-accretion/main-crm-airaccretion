@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Models\UserType;
 use App\Models\WhatsAppAiReplyBatch;
 use App\Services\Accounts\AccountsHomeService;
+use App\Services\Automation\AutomationHealthSummaryService;
 use App\Services\TargetResolverService;
 use App\Services\Reports\ProfitLossSummaryService;
 use Carbon\Carbon;
@@ -148,6 +149,8 @@ class OwnerDashboardService
             return $value ? max(0, (int) Carbon::parse($value)->startOfDay()->diffInDays(today())) : null;
         };
 
+        $actionableRefunds = app(\App\Services\Operations\RefundSummaryService::class)->actionableCustomerRefunds();
+
         return [
             'payments' => [
                 'count' => $pending['payments'],
@@ -159,9 +162,9 @@ class OwnerDashboardService
                 'amount' => $pending['vendor_overdue_amount'],
             ],
             'customer_refunds' => [
-                'count' => $pending['customer_refunds'],
+                'count' => $actionableRefunds->count(),
                 'amount' => $pending['customer_amount'],
-                'oldest_days' => $age($pending['customer_oldest'] ?? null),
+                'oldest_days' => $age($actionableRefunds->min('created_at')),
             ],
             'vendor_refunds' => [
                 'count' => $pending['vendor_refunds'],
@@ -1058,6 +1061,27 @@ $emailIds = DB::table('email_lead_logs')
             });
         }
 
+        // Include leads created through the newer
+        // WhatsApp / WhatCRM message resolver flow.
+        //
+        // These leads do not necessarily have a record
+        // in whatsapp_lead_integrations.
+
+        $whatsappMessageLeadIds = DB::table('leads')
+            ->where(
+                'description',
+                'like',
+                'Lead received automatically from WhatsApp / WhatCRM message.%'
+            )
+            ->select('id as lead_id');
+
+        // Combine legacy WhatsApp integrations and
+        // WhatsApp message-created leads.
+
+        $whatsappIds = $whatsappIds->union(
+            $whatsappMessageLeadIds
+        );
+
     $ivrIds = DB::table('ivr_call_logs')
         ->whereNotNull('lead_id')
         ->select('lead_id');
@@ -1183,6 +1207,11 @@ private function funnel(array $period): array
         ->groupBy('status')
         ->pluck('total', 'status');
 
+    // T-064: leads with a reversed/deleted installment are counted by their
+    // effective payment status (none left = out of the paid buckets).
+    $latestStatuses = app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+        ->adjustBusinessStatusCounts($latestStatuses, (clone $monthlyLeads));
+
     $active = collect([
         LeadFollowup::STATUS_ACTIVE,
         LeadFollowup::STATUS_PENDING,
@@ -1269,24 +1298,35 @@ private function funnel(array $period): array
     private function operations(): array
     {
        
-        $today = today();
+       $now = now();
+        $today = $now->copy()->startOfDay();
+        $tomorrow = $today->copy()->addDay();
 
-        $ridesToday = LeadRide::query()
-            ->whereLeadNotCancelled()
+        // Today's activity includes completed rides. The forward window does not.
+        $rides = LeadRide::query()
+            ->active()
             ->whereHas('enquiry.vouchers')
-            ->whereDate('from_date', $today->toDateString())
-            ->distinct()
-            ->count('lead_id');
+            ->whereLeadNotCancelled()
+            ->where(function ($query) {
+                $query->whereNull('is_tba')
+                    ->orWhere('is_tba', false);
+            });
 
-        $rides48h = LeadRide::query()
-            ->whereLeadNotCancelled()
-            ->whereHas('enquiry.vouchers')
+        // Count eligible individual ride segments today.
+        $ridesToday = (clone $rides)
+            ->where('from_date', '>=', $today)
+            ->where('from_date', '<', $tomorrow)
+            ->count();
+
+        // Count eligible individual ride segments
+        // within the next rolling 48 hours.
+        $rides48h = (clone $rides)
+            ->whereLeadNotCompleted()
             ->whereBetween('from_date', [
-                now(),
-                now()->copy()->addHours(48),
+                $now,
+                $now->copy()->addHours(48),
             ])
-            ->distinct()
-            ->count('lead_id');
+            ->count();
 
         $openCases = OperationCase::whereIn('status', [
             OperationCase::STATUS_PENDING,
@@ -1300,7 +1340,9 @@ private function funnel(array $period): array
             ->pluck('total', 'type')
             ->all();
 
-        $attendance = $this->attendanceToday($today);
+        // T-057: monthly attendance card. Punching-machine data arrives a day
+        // late, so the card summarises the current IST month, not today.
+        $attendance = app(OwnerAttendanceService::class)->currentMonthCard();
         $kpiAvg = $this->averageSalesKpi();
 
         $updatesSubmitted = SalesDailyUpdate::whereDate('update_date', $today)->distinct()->count('user_id');
@@ -1318,61 +1360,6 @@ private function funnel(array $period): array
             'updates_submitted' => $updatesSubmitted,
             'updates_expected' => $salesTeamSize,
         ];
-    }
-
-    private function attendanceToday(Carbon $today): array
-    {
-        $counts = [
-            'present' => 0,
-            'absent' => 0,
-            'leave' => 0,
-            'state' => 'no_data',
-        ];
-
-        try {
-            // AttendanceRecord's global scope excludes voided corrections.
-            // Use raw_status: paycode contains payroll/employee codes, not P/A/L.
-            $records = \App\Models\AttendanceRecord::query()
-                ->whereDate('attendance_date', $today->toDateString())
-                ->orderByDesc('updated_at')
-                ->orderByDesc('id')
-                ->get(['id', 'user_id', 'raw_status', 'in_time', 'updated_at']);
-
-            if ($records->isEmpty()) {
-                return $counts;
-            }
-
-            // One effective attendance row per employee, newest correction wins.
-            $records = $records->whereNotNull('user_id')->unique('user_id');
-            $counts['state'] = 'available';
-
-            $leave = ['L', 'LEAVE', 'CL', 'SL', 'PL', 'EL', 'ML', 'LOP'];
-            $off = array_merge(
-                ['WO', 'W/O', 'OFF', 'HOLIDAY', 'H', 'HLD', 'POW', 'HD', 'HALF DAY', 'HALF-DAY'],
-                (array) config('kpi.attendance.non_scheduled_statuses', [])
-            );
-
-            foreach ($records as $record) {
-                $status = strtoupper(trim((string) $record->raw_status));
-
-                if (in_array($status, ['A', 'ABSENT'], true)) {
-                    $counts['absent']++;
-                } elseif (in_array($status, $leave, true)) {
-                    $counts['leave']++;
-                } elseif (in_array($status, $off, true)) {
-                    continue;
-                } elseif (in_array($status, ['P', 'PRESENT', 'MIS'], true)
-                    || ($status === '' && !empty($record->in_time))) {
-                    $counts['present']++;
-                }
-            }
-
-            return $counts;
-        } catch (\Throwable $e) {
-            report($e);
-            $counts['state'] = 'error';
-            return $counts;
-        }
     }
 
     private function averageSalesKpi(): ?float
@@ -1440,63 +1427,12 @@ private function funnel(array $period): array
             }),
             'email_leads_fetched' => $this->probe(fn () => EmailLeadLog::whereDate('received_at', today())->count()),
             'lead_ai_scoring' => $this->probe(fn () => LeadAiScore::whereIn('status', ['pending', 'processing'])->count()),
-            'failed_jobs' => $this->probe(fn () => DB::table('failed_jobs')->count()),
-
-'failed_job_details' => $this->probe(function () {
-    return DB::table('failed_jobs')
-        ->orderByDesc('failed_at')
-        ->limit(20)
-        ->get([
-            'id',
-            'connection',
-            'queue',
-            'failed_at',
-            'exception',
-        ])
-        ->map(function ($job) {
-            return [
-                'id' => $job->id,
-                'connection' => $job->connection,
-                'queue' => $job->queue,
-                'failed_at' => $job->failed_at,
-                'error_type' => $this->failedJobExceptionType($job->exception),
-            ];
-        })
-        ->all();
-        }),
-            'heartbeat_stale' => $this->heartbeatStale(),
+            // Queue, worker, scheduler and incident health: the Automation
+            // Health read model (same data as /admin/automation-health).
+            // Always current; never bound to the financial period.
+            'health' => $this->probe(fn () => app(AutomationHealthSummaryService::class)->current())
+                ?? AutomationHealthSummaryService::unavailable('error'),
         ];
-    }
-
-    private function failedJobExceptionType(?string $exception): string
-    {
-        // Failed-job text can contain arbitrary data. Only publish known class names.
-        $knownTypes = [
-            \Exception::class,
-            \Error::class,
-            \RuntimeException::class,
-            \LogicException::class,
-            \InvalidArgumentException::class,
-            \UnexpectedValueException::class,
-            \DomainException::class,
-            \OutOfBoundsException::class,
-            \TypeError::class,
-            \ArgumentCountError::class,
-            \ValueError::class,
-            \DivisionByZeroError::class,
-            \ErrorException::class,
-            \PDOException::class,
-            \Illuminate\Database\QueryException::class,
-            \Illuminate\Database\Eloquent\ModelNotFoundException::class,
-            \Illuminate\Queue\MaxAttemptsExceededException::class,
-            \Symfony\Component\ErrorHandler\Error\FatalError::class,
-            \App\Exceptions\AiProviderException::class,
-        ];
-
-        preg_match('/\A([A-Za-z_][A-Za-z0-9_\\\\]*)(?=:[ \t]| in |\r?\n|\z)/', $exception ?? '', $match);
-        $type = $match[1] ?? '';
-
-        return in_array($type, $knownTypes, true) ? $type : 'Unknown exception';
     }
 
     private function probe(callable $callback)
@@ -1505,18 +1441,6 @@ private function funnel(array $period): array
             return $callback();
         } catch (\Throwable $e) {
             return null;
-        }
-    }
-
-    private function heartbeatStale(): bool
-    {
-        try {
-            $path = storage_path('framework/scheduler-heartbeat.txt');
-            $maxAge = (int) config('crm.scheduler_heartbeat_max_age_minutes', 10);
-            return !File::exists($path)
-                || Carbon::parse(File::get($path))->lte(now()->subMinutes($maxAge));
-        } catch (\Throwable $e) {
-            return true;
         }
     }
 }

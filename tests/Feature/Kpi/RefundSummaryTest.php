@@ -50,6 +50,7 @@ class RefundSummaryTest extends KpiFeatureTestCase
             'id' => (string) Str::uuid(),
             'lead_followup_id' => $followupId,
             'status' => $status,
+            'refund_amount' => $status === 1 ? 100 : 0,
         ]);
     }
         

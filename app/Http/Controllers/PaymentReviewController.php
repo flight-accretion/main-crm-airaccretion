@@ -797,6 +797,7 @@ if ($hasApprovalDateFilter) {
                      'amount' => $auditTrail->paid_amount,
                     'payment_audit_id' => $auditTrail->id,
                     'reversed' => $reversal !== null,
+                    'deleted' => $reversalDetails['deleted'], // T-064: Deleted vs Reversed label
                     'reversal' => $reversal?->makeHidden('actor'),
                     'can_reverse' => $actorCanReverse
                         && $reversal === null && (int) $auditTrail->payment_status === 1 && (float) $auditTrail->paid_amount > 0,

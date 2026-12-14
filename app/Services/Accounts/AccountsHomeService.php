@@ -229,7 +229,25 @@ if (
     $customerRefunded = (float) $legacyRefunds
         ->sum('refund_amount');
 }
-        $vendorReceived = (float) VendorRefund::where('refund_amount', '>', 0)->where('refund_date', '>=', $month)->where('refund_date', '<', $next)->sum('refund_amount');
+        // Restate the original receipt period when a completed refund is reversed.
+        $vendorReceipts = VendorRefund::query()
+            ->where('status', VendorRefund::STATUS_COMPLETED)
+            ->where('refund_amount', '>', 0)
+            ->where('refund_date', '>=', $month)
+            ->where('refund_date', '<', $next);
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('vendor_refunds', 'reversed_at')) {
+            $vendorReceipts->whereNull('reversed_at');
+        }
+
+        if (\App\Support\RefundApproval::available('vendor_refunds')) {
+            $vendorReceipts->where(function ($query) {
+                $query->whereNull('approval_status')
+                    ->orWhere('approval_status', '!=', \App\Support\RefundApproval::REJECTED);
+            });
+        }
+
+        $vendorReceived = (float) $vendorReceipts->sum('refund_amount');
         return ['collected' => $collected, 'vendor_paid' => $vendorPaid, 'vendor_payments' => (clone $payments)->count(),
             'customer_refunded' => $customerRefunded, 'vendor_received' => $vendorReceived,
             'net' => $collected - $vendorPaid - $customerRefunded + $vendorReceived];

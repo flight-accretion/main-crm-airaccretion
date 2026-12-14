@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Owner\OwnerAttendanceService;
 use App\Services\Owner\OwnerDashboardService;
 use App\Services\Owner\OwnerReportingPeriod;
 use App\Services\SidebarPendingCounts;
@@ -125,5 +126,36 @@ public function productData(Request $request)
         ])
         ->header('Cache-Control', 'private, no-store');
 }
+
+    /**
+     * T-057 attendance popup data (JSON). Owner-only by route middleware;
+     * read-only; periods are resolved and validated server-side in IST.
+     */
+    public function attendanceData(Request $request, OwnerAttendanceService $attendance)
+    {
+        $validated = $request->validate([
+            'period' => ['nullable', 'string', 'in:' . implode(',', OwnerAttendanceService::PERIODS)],
+            'week' => ['nullable', 'string', 'max:10'],
+            'month' => ['nullable', 'string', 'max:7'],
+            'year' => ['nullable', 'string', 'max:4'],
+            'from' => ['nullable', 'string', 'max:10'],
+            'to' => ['nullable', 'string', 'max:10'],
+            'employee' => ['nullable', 'string', 'max:64'],
+            'department' => ['nullable', 'string', 'in:' . implode(',', array_keys(OwnerAttendanceService::DEPARTMENTS))],
+            'page' => ['nullable', 'integer', 'min:1', 'max:100000'],
+        ]);
+
+        $period = $attendance->resolvePeriod($validated);
+        $report = $attendance->report(
+            $period,
+            array_intersect_key($validated, array_flip(['employee', 'department'])),
+            true,
+            (int) ($validated['page'] ?? 1)
+        );
+
+        return response()
+            ->json($report, $report['state'] === 'error' ? 503 : 200)
+            ->header('Cache-Control', 'private, no-store');
+    }
 
 }

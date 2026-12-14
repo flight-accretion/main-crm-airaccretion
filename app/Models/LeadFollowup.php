@@ -18,6 +18,7 @@ class LeadFollowup extends Model
     public const STATUS_FULL_PAYMENT_RECEIVED = 3;
     public const STATUS_PARTIAL_PAYMENT_RECEIVED = 4;
     public const STATUS_RIDE_COMPLETED = 5;
+    public const RIDE_RESTORATION_NOTE_PREFIX = 'Historical Ride Completed restoration: ';
     /** @deprecated Use STATUS_RIDE_COMPLETED. Kept for existing Ride/Invoice code. */
     public const STATUS_CONFIRMED = self::STATUS_RIDE_COMPLETED;
     public const STATUS_PENDING = 6;
@@ -55,6 +56,21 @@ class LeadFollowup extends Model
         self::STATUS_PARTIAL_PAYMENT_RECEIVED,
         self::STATUS_SALES_FOLLOW_UP,
         self::STATUS_CONFIRMED,
+        self::STATUS_RESCHEDULED,
+        self::STATUS_APPROVED,
+    ];
+
+    /**
+     * Follow-ups that can supply a Sales Report row on the screen and in Excel/CSV:
+     * SALES_AMOUNT_STATUSES without the follow-up-only statuses, so Ride Status and
+     * Booking Date come from the latest business status. Totals still use every
+     * follow-up of the lead; incentive rules keep using SALES_AMOUNT_STATUSES.
+     */
+    public const SALES_REPORT_ROW_STATUSES = [
+        self::STATUS_CANCELLED,
+        self::STATUS_FULL_PAYMENT_RECEIVED,
+        self::STATUS_PARTIAL_PAYMENT_RECEIVED,
+        self::STATUS_RIDE_COMPLETED,
         self::STATUS_RESCHEDULED,
         self::STATUS_APPROVED,
     ];
@@ -346,6 +362,45 @@ public function getExtraServiceIdsArrayAttribute()
 {
     return ArrayIdNormalizer::normalize($this->extra_service_ids);
 }
+
+    public function scopeWhereSalesReportStatus(\Illuminate\Database\Eloquent\Builder $query, int $status): void
+    {
+        $query->where('lead_followups.status', $status);
+        if (in_array($status, [self::STATUS_CANCELLED, self::STATUS_RIDE_COMPLETED], true)) {
+            $latestBusinessStatus = self::query()->from('lead_followups as business')
+                ->select('business.status')->whereColumn('business.lead_id', 'lead_followups.lead_id')
+                ->whereNotIn('business.status', self::FOLLOWUP_ONLY_STATUSES)
+                ->orderByDesc('business.created_at')->orderByDesc('business.id')->limit(1);
+            $query->where($latestBusinessStatus, '=', $status);
+        }
+    }
+
+    public function isHistoricalRideRestoration(): bool
+    {
+        return (int) $this->status === self::STATUS_RIDE_COMPLETED
+            && str_starts_with((string) $this->followup_note, self::RIDE_RESTORATION_NOTE_PREFIX);
+    }
+
+    public static function nextRideCompletionTimestamp(?self $latest): \Carbon\CarbonInterface
+    {
+        // Follow-up timestamps are saved to the second. Keep the new status later than a tied UUID row.
+        $now = now()->startOfSecond();
+        return $latest?->created_at && $latest->created_at->gte($now)
+            ? $latest->created_at->copy()->addSecond()
+            : $now;
+    }
+
+    public function copyBookingPricingFrom(self $snapshot): void
+    {
+        $fields = array_flip([
+            'service_ids', 'extra_service_ids', 'service_amount', 'discount_amount',
+            'service_details', 'total_amount', 'pricing_revision',
+        ]);
+        $this->setRawAttributes(array_replace(
+            $this->getAttributes(),
+            array_intersect_key($snapshot->getAttributes(), $fields)
+        ));
+    }
 
 public static function latestPricingSnapshot(
     string $leadId,

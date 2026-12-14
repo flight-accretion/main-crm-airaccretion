@@ -32,9 +32,11 @@
         $detailBusinessStatus = $latestLead
             ? app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($latestLead)
             : null;
+        // T-064: effective payment status for leads with a reversed/deleted installment.
         $detailStatusLabel = $detailBusinessStatus === null
             ? ($client->status == 1 ? 'Active' : 'Inactive')
-            : (\App\Models\LeadFollowup::statusLabels()[$detailBusinessStatus] ?? 'N/A');
+            : app(\App\Services\Payments\EffectivePaymentStatusResolver::class)
+                ->label((string) $latestLead->id, $detailBusinessStatus, 'N/A');
     @endphp
     <div class="ld-identity"><span class="ld-avatar">{{ strtoupper(substr($client->name ?: 'L', 0, 2)) }}</span><div><h1>{{ $client->name }}</h1><span class="ld-tag">{{ $detailStatusLabel }}</span>@if($detailSource)<span class="ld-tag">{{ $detailSource }}</span>@endif
         <p>@if($detailPhone)<a href="tel:{{ $detailPhone }}">{{ $detailPhone }}</a> &middot; @endif Created {{ optional($latestLead?->created_at)->format('d M Y') ?: '--' }} &middot; Owner: {{ $latestLead?->representative?->name ?: 'Unassigned' }}</p></div></div>

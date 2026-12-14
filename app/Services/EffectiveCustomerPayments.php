@@ -1,15 +1,43 @@
 <?php
 namespace App\Services;
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Collection;
 use App\Models\PaymentAuditTrail;
 
 class EffectiveCustomerPayments
 {
+    /**
+     * Table availability per connection (name|database|schema). The class is
+     * bound as scoped (one instance per request / queue job), and
+     * AppServiceProvider forgets this on DDL, transaction rollback and
+     * migrations, so availability is never carried across requests or jobs.
+     */
+    private array $availability = [];
+
     public function available(): bool
     {
-        return Schema::hasTable('customer_payment_reversals');
+        $key = $this->connectionKey();
+
+        if (!array_key_exists($key, $this->availability)) {
+            $this->availability[$key] = Schema::hasTable('customer_payment_reversals');
+        }
+
+        return $this->availability[$key];
+    }
+
+    public function forgetAvailability(): void
+    {
+        $this->availability = [];
+    }
+
+    private function connectionKey(): string
+    {
+        $name = DB::getDefaultConnection();
+        $config = (array) config("database.connections.{$name}", []);
+
+        return $name.'|'.($config['database'] ?? '').'|'.($config['schema'] ?? $config['search_path'] ?? '');
     }
 
     public function predicate(string $paymentAlias = 'payment_audit_trail'): string

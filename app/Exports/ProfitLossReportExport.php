@@ -384,7 +384,7 @@ if (
     $profitLossService = app(ProfitLossSummaryService::class);
     $productNames = Product::pluck('product', 'id');
     $serviceNames = Service::pluck('service', 'id');
-    $profitLossData = $allData->groupBy('lead_id')->map(function ($group) use ($approvedLeadIds, $profitLossService,$productNames,
+    $profitLossData = $profitLossService->withinStableReport(fn (callable $calculate) => $allData->groupBy('lead_id')->map(function ($group) use ($approvedLeadIds, $calculate,$productNames,
         $serviceNames) {
         $latest = $group->sortBy([['created_at', 'desc'], ['id', 'desc']])->first();
 
@@ -422,7 +422,7 @@ if (
 
         // Booking price from the latest valid pricing snapshot, as in
         // ProfitLossSummaryService::forPeriod.
-        $financial = $profitLossService->forFollowup(
+        $financial = $calculate(
             LeadFollowup::latestPricingSnapshot((string) $latest->lead_id) ?? $latest
         );
         if (!$financial['has_approved_payment']) {
@@ -504,7 +504,7 @@ if (
             'product_name' => $productName,
             'service_name' => $serviceName,
         ];
-    })->filter()->values();
+    })->filter()->values());
 
     return $profitLossData;
 }

@@ -119,28 +119,55 @@ class VendorFollowupDesignTest extends KpiFeatureTestCase
         catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) { $this->assertSame(403, $e->getStatusCode()); }
     }
 
-    public function test_detail_keeps_each_vendor_action_as_a_clear_separate_form(): void
-    {
-        $case = $this->makeCase('2026-09-18', '2026-09-20');
-        $html = app(OperationsVendorFollowupController::class)->show($this->request(), $case)->render();
+ 
+public function test_detail_keeps_each_vendor_action_as_a_clear_separate_form(): void
+{
+    $case = $this->makeCase('2026-09-18', '2026-09-20');
 
-        foreach ([
-            'vendor-followup-detail.css',
-            'Need to follow up later',
-            'Vendor confirmed the ride',
-            'Cannot continue this vendor follow-up?',
-            'name="followup_date"',
-            'name="confirmed_ride_date"',
-            'name="confirmed_ride_time"',
-            'name="vendor_response"',
-        ] as $fragment) {
-            $this->assertTrue(str_contains($html, $fragment));
-        }
+    $html = app(OperationsVendorFollowupController::class)
+        ->show($this->request(), $case)
+        ->render();
 
-        $this->assertStringContainsString(route('admin.operations.vendor-followups.reschedule', $case), $html);
-        $this->assertStringContainsString(route('admin.operations.vendor-followups.complete', $case), $html);
-        $this->assertStringContainsString(route('admin.operations.vendor-followups.cancel', $case), $html);
+    foreach ([
+        'vendor-followup-detail.css',
+        'Time slot followup',
+        'Vendor refund followup',
+        'Cannot continue this vendor follow-up?',
+        'name="followup_date"',
+        'name="followup_kind"',
+        'name="reason"',
+        'value="timeslot"',
+        'value="refund"',
+    ] as $fragment) {
+        $this->assertStringContainsString($fragment, $html);
     }
+
+    // Both follow-up actions use the existing reschedule route.
+    $rescheduleRoute = route(
+        'admin.operations.vendor-followups.reschedule',
+        $case
+    );
+
+    $this->assertSame(
+        2,
+        substr_count($html, 'action="' . $rescheduleRoute . '"')
+    );
+
+    // Existing cancellation action must remain unchanged.
+    $this->assertStringContainsString(
+        route('admin.operations.vendor-followups.cancel', $case),
+        $html
+    );
+
+    // Ride confirmation must not be triggered by the new follow-up forms.
+    $this->assertStringNotContainsString(
+        'action="' . route(
+            'admin.operations.vendor-followups.complete',
+            $case
+        ) . '"',
+        $html
+    );
+}
 
     public function test_non_refund_purposes_respect_the_tentative_date(): void
     {

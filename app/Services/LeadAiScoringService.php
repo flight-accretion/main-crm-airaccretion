@@ -7,6 +7,7 @@ use App\Jobs\ProcessLeadAiScore;
 use App\Models\LeadAiScore;
 use App\Models\LeadAiScoringSetting;
 use App\Models\LeadFollowup;
+use App\Services\Automation\AutomationOutcomeRecorder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -14,6 +15,8 @@ use Illuminate\Support\Str;
 class LeadAiScoringService
 {
     public const PROMPT_VERSION = LeadAiOpenAiClient::PROMPT_VERSION;
+
+    public const OUTCOME_OPERATION = 'lead_ai_scoring';
 
     public function __construct(
         private LeadAiScoringEligibilityService $eligibility,
@@ -211,6 +214,10 @@ class LeadAiScoringService
             return;
         }
 
+        // Business-outcome evidence: only work that starts after a failure
+        // can recover it (see AutomationOutcomeRecorder).
+        $attemptStartedAt = now();
+
         try {
             $followup =
                 LeadFollowup::query()
@@ -293,18 +300,34 @@ class LeadAiScoringService
                     $previous
                 );
 
-            $inputHash =
-                hash(
-                    'sha256',
-                    self::PROMPT_VERSION
-                    . '|'
-                    . json_encode(
-                        $payload,
-                        JSON_UNESCAPED_UNICODE
-                        |
-                        JSON_UNESCAPED_SLASHES
-                    )
+            try {
+                $encodedPayload = json_encode(
+                    $payload,
+                    JSON_UNESCAPED_UNICODE
+                    | JSON_UNESCAPED_SLASHES
+                    | JSON_INVALID_UTF8_SUBSTITUTE
+                    | JSON_THROW_ON_ERROR
                 );
+            } catch (\JsonException $e) {
+                // Retryable, preserving the original queue retry behaviour
+                // (an encode failure used to reach the provider client and be
+                // rethrown). Changing it needs separate approval. The
+                // JsonException message names the error only, never the input.
+                throw new AiProviderException(
+                    'Unable to encode lead scoring input: '
+                        . $e->getMessage(),
+                    true,
+                    null,
+                    $e
+                );
+            }
+
+            $inputHash = hash(
+                'sha256',
+                self::PROMPT_VERSION
+                . '|'
+                . $encodedPayload
+            );
 
             $result =
                 $this->client->analyse(
@@ -405,6 +428,12 @@ class LeadAiScoringService
                 'last_error' =>
                     null,
             ]);
+
+            app(AutomationOutcomeRecorder::class)->success(
+                self::OUTCOME_OPERATION,
+                $attemptStartedAt,
+                (string) $score->id
+            );
         } catch (AiProviderException $e) {
             $score->update([
                 'status' =>
@@ -417,10 +446,26 @@ class LeadAiScoringService
                     ),
             ]);
 
+            // Non-retryable failures end here with a technically successful
+            // job; record the business failure so it stays visible.
+            app(AutomationOutcomeRecorder::class)->failure(
+                self::OUTCOME_OPERATION,
+                'Lead AI scoring',
+                $e,
+                (string) $score->id
+            );
+
             if ($e->retryable) {
                 throw $e;
             }
         } catch (\Throwable $e) {
+            app(AutomationOutcomeRecorder::class)->failure(
+                self::OUTCOME_OPERATION,
+                'Lead AI scoring',
+                $e,
+                (string) $score->id
+            );
+
             $score->update([
                 'status' =>
                     'failed',

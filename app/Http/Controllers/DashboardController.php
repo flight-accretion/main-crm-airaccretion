@@ -14,6 +14,7 @@ use App\Models\LeadFollowup;
 use App\Models\PaymentAuditTrail;
 use App\Services\LeadAllocationService;
 use App\Services\SalesAmountCalculator;
+use App\Services\Payments\EffectivePaymentStatusResolver;
 use App\Models\SalesDailyUpdate;
 use App\Models\KpiOutreachAssignment;
 use Illuminate\Http\Request;
@@ -25,48 +26,67 @@ class DashboardController extends Controller
 {
     private const TARGET_WORKING_DAYS_TOTAL = 26;
 
-    private function resolveRepresentativeIds(User $currentUser, ?string $userId = null)
-    {
+    private function resolveRepresentativeIds(
+    User $currentUser,
+    ?string $userId = null
+    ) {
         $userType = $currentUser->authorizationRole();
+
+        $isManager = in_array($userType, [
+            UserType::SALES_MANAGER,
+            UserType::SENIOR_SALES_MANAGER,
+        ], true);
+
+        $isOversight = in_array($userType, [
+            UserType::SUPER_ADMIN,
+            UserType::ADMIN,
+        ], true);
 
         if ($userId) {
             $targetUser = User::with('userType')->find($userId);
+
             if (!$targetUser) {
                 return null;
             }
 
-            $targetType = $targetUser->userType->user_type ?? null;
-
-            if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                if ($targetType === UserType::SALES_EXECUTIVE) {
-                    if (!\App\Models\SalesExecutiveAssignment::isAssigned($currentUser->id, $userId)) {
-                        return false;
-                    }
-                } elseif (in_array($targetType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                    if ($userId != $currentUser->id) {
-                        return false;
-                    }
-                }
+            if ($isOversight) {
+                return [$targetUser->id];
             }
 
-            return [$userId];
+            if ((string) $userId === (string) $currentUser->id) {
+                return [$currentUser->id];
+            }
+
+            if (!$isManager) {
+                return false;
+            }
+
+            $assigned = \App\Models\SalesExecutiveAssignment::
+                getActiveSalesExecutivesForManager($currentUser->id);
+
+            $allowed = $assigned->contains(
+                fn ($member) =>
+                    (string) $member->id === (string) $userId
+            );
+
+            return $allowed ? [$targetUser->id] : false;
         }
 
-        if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-            $assigned = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($currentUser->id);
-            $ids = $assigned->pluck('id')->toArray();
-            $ids = array_unique(array_merge($ids, [$currentUser->id]));
-            return $ids ?: [$currentUser->id];
+        if ($isManager) {
+            return [$currentUser->id];
         }
 
-        if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
-            $managerTypes = UserType::whereIn('user_type', [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])->pluck('id')->toArray();
-            $execType = UserType::where('user_type', UserType::SALES_EXECUTIVE)->first();
-            $execTypeId = $execType ? $execType->id : null;
+        if ($isOversight) {
+            $typeIds = UserType::whereIn('user_type', [
+                UserType::SALES_MANAGER,
+                UserType::SENIOR_SALES_MANAGER,
+                UserType::SALES_EXECUTIVE,
+            ])->pluck('id');
 
-            $allTypes = array_merge($managerTypes, $execTypeId ? [$execTypeId] : []);
-            $ids = !empty($allTypes) ? User::whereIn('user_type_id', $allTypes)->where('status', 1)->pluck('id')->toArray() : [];
-            return $ids ?: [];
+            return User::whereIn('user_type_id', $typeIds)
+                ->where('status', 1)
+                ->pluck('id')
+                ->toArray();
         }
 
         return [$currentUser->id];
@@ -74,7 +94,7 @@ class DashboardController extends Controller
 
     private function resolveTargetPeriod(?Request $request = null): array
     {
-        $now = Carbon::now();
+        $now = Carbon::now('Asia/Kolkata');
         $year = (int) ($request && $request->filled('target_year') ? $request->input('target_year') : $now->year);
         $month = (int) ($request && $request->filled('target_month') ? $request->input('target_month') : $now->month);
 
@@ -95,6 +115,33 @@ class DashboardController extends Controller
         ];
     }
 
+    private function resolveDashboardMonthRange(
+        Request $request
+    ): array {
+        $period = $this->resolveTargetPeriod($request);
+
+        $start = Carbon::create(
+            $period['year'],
+            $period['month'],
+            1,
+            0,
+            0,
+            0,
+            'Asia/Kolkata'
+        )->startOfMonth();
+
+        return [
+            'today' => Carbon::now('Asia/Kolkata')->toDateString(),
+            'start' => $start->toDateString(),
+            'end' => $start->copy()->endOfMonth(),
+            'next' => $start->copy()
+                ->addMonthNoOverflow()->toDateString(),
+            'previous' => $start->copy()
+                ->subMonthNoOverflow()->toDateString(),
+            'label' => $start->format('F Y'),
+        ];
+    }
+
     private function resolveTodayClosed(?Request $request = null): bool
     {
         return $request && $request->has('today_closed') ? $request->boolean('today_closed') : false;
@@ -102,10 +149,20 @@ class DashboardController extends Controller
 
     private function calculateWorkingDayStats(int $year, int $month, bool $todayClosed): array
     {
-        $now = Carbon::now();
+        $now = Carbon::now('Asia/Kolkata');
         $workingDaysTotal = self::TARGET_WORKING_DAYS_TOTAL;
-        $isCurrentMonth = (int) $now->year === $year && (int) $now->month === $month;
-        $periodStart = Carbon::create($year, $month, 1)->startOfDay();
+        $isCurrentMonth =
+        (int) $now->year === $year
+        && (int) $now->month === $month;
+       $periodStart = Carbon::create(
+    $year,
+    $month,
+    1,
+    0,
+    0,
+    0,
+    'Asia/Kolkata'
+)->startOfDay();
 
         if ($periodStart->gt($now)) {
             $workingDaysCompleted = 0;
@@ -131,20 +188,57 @@ class DashboardController extends Controller
     /**
      * Public: also used by OwnerDashboardService for manager attainment.
      */
-    public function calculateAchievedAmountForRepIds(array $repIds, int $year, int $month, ?Carbon $paidDate = null): float
-    {
-        // Authoritative sales-target achievement: first-approved-payment
-        // cohort (reversals keep the original month), final amount after
-        // customer discounts, no internal fees, cancellation settlements.
-        $achievement = app(\App\Services\Sales\SalesAchievementService::class);
+    public function calculateAchievedAmountForRepIds(
+        array $repIds,
+        int $year,
+        int $month,
+        ?Carbon $paidDate = null
+    ): float {
+        $achievement = app(
+            \App\Services\Sales\SalesAchievementService::class
+        );
+
+        if (empty($repIds)) {
+            return 0.0;
+        }
+
+        $now = Carbon::now('Asia/Kolkata');
 
         if ($paidDate) {
             $day = $paidDate->copy()->startOfDay();
 
-            return $achievement->amountForPeriod($day, $day->copy()->endOfDay(), $repIds);
+            return $achievement->amountForPeriod(
+                $day,
+                $day->copy()->endOfDay(),
+                $repIds
+            );
         }
 
-        return $achievement->amountForUsers($repIds, $year, $month);
+        $from = Carbon::create(
+            $year,
+            $month,
+            1,
+            0,
+            0,
+            0,
+            'Asia/Kolkata'
+        )->startOfMonth();
+
+        if ($from->gt($now)) {
+            return 0.0;
+        }
+
+        $to = $from->copy()->endOfMonth();
+
+        if ($from->isSameMonth($now)) {
+            $to = $now->copy()->endOfDay();
+        }
+
+        return $achievement->amountForPeriod(
+            $from,
+            $to,
+            $repIds
+        );
     }
 
   /**
@@ -196,19 +290,20 @@ class DashboardController extends Controller
             $month
         );
 
-    $isCurrentMonth =
-        (int) Carbon::now()->year === $year
-        &&
-        (int) Carbon::now()->month === $month;
+   $now = Carbon::now('Asia/Kolkata');
 
-    $todaySalesAmount = $isCurrentMonth
-        ? $this->calculateAchievedAmountForRepIds(
-            $repIds,
-            $year,
-            $month,
-            Carbon::today()
-        )
-        : 0.0;
+$isCurrentMonth =
+    (int) $now->year === $year
+    && (int) $now->month === $month;
+
+$todaySalesAmount = $isCurrentMonth
+    ? $this->calculateAchievedAmountForRepIds(
+        $repIds,
+        $year,
+        $month,
+        $now->copy()->startOfDay()
+    )
+    : 0.0;
 
     $workingStats =
         $this->calculateWorkingDayStats(
@@ -558,10 +653,16 @@ class DashboardController extends Controller
 
         $data = $request->validate([
             'dashboard_view' => 'nullable|in:self,team',
-            'dashboard_member' => 'nullable|string|max:64',
+            'dashboard_member' => 'nullable|uuid',
+            'user_id' => 'nullable|uuid',
         ]);
         $view = ($data['dashboard_view'] ?? '') ?: 'self';
         $memberId = $data['dashboard_member'] ?? '';
+        $legacyId = $data['user_id'] ?? '';
+        if (empty($data['dashboard_view']) && $memberId === '' && $legacyId !== '' && $legacyId !== (string) $viewer->id) {
+            $view = 'team';
+            $memberId = $legacyId;
+        }
         $members = \App\Models\SalesExecutiveAssignment::
             getActiveSalesExecutivesForManager($viewer->id)
             ->reject(fn ($member) => (string) $member->id === (string) $viewer->id)
@@ -572,7 +673,10 @@ class DashboardController extends Controller
             $ids = [$viewer->id];
         } else {
             $ids = $members->pluck('id')->all();
-            abort_if($memberId !== '' && !in_array($memberId, $ids, true), 403);
+            if ($memberId !== '' && !in_array($memberId, $ids, true)) {
+                abort_unless(User::whereKey($memberId)->exists(), 404, 'Employee not found.');
+                abort(403, 'Employee is outside your team.');
+            }
             if ($memberId !== '') {
                 $ids = [$memberId];
             }
@@ -581,12 +685,61 @@ class DashboardController extends Controller
         return ['view' => $view, 'member_id' => $memberId, 'ids' => $ids, 'members' => $members];
     }
 
+    private function resolveDashboardRequestRepIds(Request $request, User $viewer, ?array $scope = null)
+    {
+        $userId = $request->validate(['user_id' => 'nullable|uuid'])['user_id'] ?? null;
+        $scope = $scope ?? $this->managerDashboardScope($request, $viewer);
+        if ($scope === null) {
+            return $this->resolveRepresentativeIds($viewer, $userId);
+        }
+        if ($userId === null) {
+            return $scope['ids'];
+        }
+
+        $resolved = $this->resolveRepresentativeIds($viewer, $userId);
+        if (!is_array($resolved)) {
+            return $resolved;
+        }
+
+        return in_array($userId, $scope['ids'], true) ? $resolved : false;
+    }
+
+    private function dashboardLeadRepIds(Request $request, User $viewer, array $targetRepIds): ?array
+    {
+        if (!$request->filled('user_id') && in_array($viewer->authorizationRole(), [
+            UserType::ADMIN, UserType::SUPER_ADMIN, UserType::OWNER,
+        ], true)) {
+            return getRepresentativeIds($viewer);
+        }
+
+        return $targetRepIds;
+    }
+
+    private function dashboardDnpLeads($serviceId, ?array $repIds, array $range)
+    {
+        if (!$serviceId) {
+            return collect();
+        }
+
+        return Lead::with(['client', 'representative'])
+            ->whereRaw("replace(trim(both '\"' from service_ids::text), '\\', '') LIKE ?", ['%' . $serviceId . '%'])
+            ->where('updated_at', '>=', $range['start'])
+            ->where('updated_at', '<', $range['next'])
+            ->when($repIds !== null, fn ($query) => $query->whereIn('representative_user_id', $repIds))
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->get();
+    }
+
     public function getSalesDashboard(Request $request)
     {
-
         $currentUser = auth()->user();
         $userType = $currentUser->authorizationRole();
         $managerDashboardScope = $this->managerDashboardScope($request, $currentUser);
+        $targetRepIds = $this->resolveDashboardRequestRepIds($request, $currentUser, $managerDashboardScope);
+        abort_if($targetRepIds === null, 404, 'Employee not found.');
+        abort_if($targetRepIds === false, 403, 'Employee is outside your scope.');
+        $representatives = $this->dashboardLeadRepIds($request, $currentUser, $targetRepIds);
         $targetPeriod = $this->resolveTargetPeriod($request);
         $todayClosed = $this->resolveTodayClosed($request);
         $currentYear = $targetPeriod['year'];
@@ -604,16 +757,9 @@ class DashboardController extends Controller
                 $currentMonthNumber
             );
 
-          if ($currentMonthTarget) {
-
-    $targetProgress =
-        $this->calculateTargetProgressForUser(
-            $currentUser,
-            $currentYear,
-            $currentMonthNumber,
-            $todayClosed
-        );
-}
+            $targetProgress = $this->calculateTargetProgressForUser(
+                $currentUser, $currentYear, $currentMonthNumber, $todayClosed
+            );
         }
 
         // If current user is a Sales Manager (or Senior), prepare assigned executives and team progress
@@ -623,8 +769,7 @@ class DashboardController extends Controller
         if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
             $assignedExecutives = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($currentUser->id);
 
-            $assignedIds = $assignedExecutives->pluck('id')->toArray();
-            $ids = $managerDashboardScope['ids'];
+            $ids = $targetRepIds;
             if (!empty($ids)) {
                 $teamTargetProgress = $this->calculateTargetProgressForRepIds($ids, $currentYear, $currentMonthNumber, $todayClosed);
                 $teamMemberProgress = $this->buildTeamMemberProgress($ids, $currentYear, $currentMonthNumber, $todayClosed);
@@ -644,7 +789,7 @@ class DashboardController extends Controller
 
             $assignedExecutives = User::whereIn('user_type_id', $allTypes)->where('status', 1)->get();
 
-            $ids = $assignedExecutives->pluck('id')->toArray();
+            $ids = $targetRepIds;
             // include managers and executives targets in overall totals
             if (!empty($ids)) {
                 $teamTargetProgress = $this->calculateTargetProgressForRepIds($ids, $currentYear, $currentMonthNumber, $todayClosed);
@@ -656,19 +801,17 @@ class DashboardController extends Controller
         // Keep an unfiltered copy for dropdowns that should show full list (product summary etc.)
         $assignedExecutivesAll = $assignedExecutives instanceof \Illuminate\Support\Collection ? $assignedExecutives->values() : collect($assignedExecutives);
 
-        $currentDate = Carbon::now()->toDateString();
-        $currentMonth = Carbon::now()->format('F Y');
-        $previousMonthStart = Carbon::now()->subMonth()->startOfMonth()->toDateString();
-        $currentMonthStart = Carbon::now()->startOfMonth()->toDateString();
-        $nextMonthStart = Carbon::now()->addMonth()->startOfMonth()->toDateString();
+      $range = $this->resolveDashboardMonthRange($request);
+
+        $currentDate = $range['today'];
+        $currentMonth = $range['label'];
+        $currentMonthStart = $range['start'];
+        $nextMonthStart = $range['next'];
+        $previousMonthStart = $range['previous'];
 
         // Get "Call Not Connected" service id
         $dnpService = Service::where('service', 'Call Not Connected')->first();
         $dnpServiceId = $dnpService ? $dnpService->id : null;
-
-        $representatives = $managerDashboardScope !== null
-            ? $managerDashboardScope['ids']
-            : getRepresentativeIds($currentUser);
 
         // Start with leads instead of clients to get all leads
         $leadQuery = Lead::with(['client', 'representative', 'rideSegments', 'leadFollowups.followedBy']);
@@ -693,15 +836,15 @@ class DashboardController extends Controller
 
         // Previous month leads
         $previousMonthCount = (clone $leadQuery)
-            ->whereDate('created_at', '>=', $previousMonthStart)
-            ->whereDate('created_at', '<=', $currentMonthStart)
-            ->count();
+    ->where('created_at', '>=', $previousMonthStart)
+    ->where('created_at', '<', $currentMonthStart)
+    ->count();
 
 
         // Current month leads
         $currentMonthCount = (clone $leadQuery)
-            ->whereDate('created_at', '>=', $currentMonthStart)
-            ->whereDate('created_at', '<=', $nextMonthStart)
+            ->where('created_at', '>=', $currentMonthStart)
+            ->where('created_at', '<', $nextMonthStart)
             ->count();
 
         // Calculate percentage change
@@ -862,64 +1005,9 @@ class DashboardController extends Controller
             $assignedExecutivesToday = $assignedExecutives instanceof \Illuminate\Support\Collection ? $assignedExecutives->values() : collect();
         }
 
-        // Get DNP leads
-        $dnpLeads = [];
-        $nextWeekDnpLeads = [];
-        if ($dnpServiceId) {
-            $dnpQuery = Lead::with(['client', 'representative'])
-                ->whereRaw("
-                replace(trim(both '\"' from service_ids::text), '\\', '') LIKE ?
-                ", ['%' . $dnpServiceId . '%'])
-                ->whereDate('updated_at', '>=', $currentMonthStart)
-                ->whereDate('updated_at', '<=', $nextMonthStart)
-                ->orderby('updated_at', 'desc');
-
-            if ($representatives !== null) {
-                $dnpQuery->whereIn('representative_user_id', $representatives);
-            }
-
-            $dnpLeads = (clone $dnpQuery)->get();
-
-            $nextWeekDnpLeads = (clone $dnpQuery)->limit(7)->get();
-        }
-
-        // Product Statuses – use LeadFollowup (same logic as KPI export)
-        $followupProductQuery = LeadFollowup::with(['enquiry.representative', 'enquiry.rideSegments'])
-            ->whereIn('status', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-
-        if ($representatives !== null) {
-            $followupProductQuery->whereHas('enquiry', function ($q) use ($representatives) {
-                $q->whereIn('representative_user_id', $representatives);
-            });
-        }
-
-        // By Service Date: followups whose lead has ride segments entirely in current month
-        // (matches KPI export logic: from_date >= monthStart AND to_date <= monthEnd)
-        $currentMonthEnd = Carbon::now()->endOfMonth()->endOfDay();
-        $byServiceDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry.rideSegments', function ($q) use ($currentMonthStart, $currentMonthEnd) {
-                $q->where('from_date', '>=', $currentMonthStart)
-                    ->where('to_date', '<=', $currentMonthEnd);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        // By Created Date: followups whose LEAD was created in current month (matches KPI report)
-        $byCreatedDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry', function ($q) use ($currentMonthStart, $nextMonthStart) {
-                $q->where('created_at', '>=', $currentMonthStart)
-                    ->where('created_at', '<', $nextMonthStart);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        $dataByServiceDate = $this->buildProductSummaryFromFollowups($byServiceDateFollowups);
-        $dataByCreatedDate = $this->buildProductSummaryFromFollowups($byCreatedDateFollowups);
-
-        $productSummary = [
-            'dataByProductDate' => $dataByServiceDate,
-            'dataByCreatedDate' => $dataByCreatedDate
-        ];
+        $dnpLeads = $this->dashboardDnpLeads($dnpServiceId, $representatives, $range);
+        $nextWeekDnpLeads = $dnpLeads->take(7);
+        $productSummary = $this->dashboardProductSummary($representatives, $range);
 
         if ($currentUser->userType && in_array($currentUser->userType->user_type, [UserType::SALES_EXECUTIVE, UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
             $currentUser->forceFill(['last_login' => now()])->save();
@@ -1019,109 +1107,36 @@ class DashboardController extends Controller
     public function getProductSummaryData(Request $request)
     {
         $currentUser = auth()->user();
-        $userType = $currentUser->authorizationRole();
 
-        $userId = $request->get('user_id');
-
-        // Authorization & resolution of representative ids to include in the query
-        $resolveRepIds = function () use ($currentUser, $userType, $userId) {
-            // If specific user requested - validate and return that single id
-            if ($userId) {
-                $targetUser = User::with('userType')->find($userId);
-                if (!$targetUser) {
-                    return null;
-                }
-
-                $targetType = $targetUser->userType->user_type ?? null;
-
-                // Sales Manager may query their assigned executives and themselves only
-                if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                    if ($targetType === UserType::SALES_EXECUTIVE) {
-                        if (!\App\Models\SalesExecutiveAssignment::isAssigned($currentUser->id, $userId)) {
-                            return false; // unauthorized
-                        }
-                    } elseif (in_array($targetType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                        if ($userId != $currentUser->id) {
-                            return false; // unauthorized
-                        }
-                    }
-                }
-
-                // Admins can query anyone. Sales executives can only query themselves if they pass user_id.
-                return [$userId];
+            if (!$currentUser) {
+                return response()->json([
+                    'error' => 'Unauthorized'
+                ], 403);
             }
 
-            // No user_id: build default set based on current user's role
-            if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                $assigned = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($currentUser->id);
-                $ids = $assigned->pluck('id')->toArray();
-                $ids = array_unique(array_merge($ids, [$currentUser->id]));
-                return $ids ?: [$currentUser->id];
+            $repIds = $this->resolveDashboardRequestRepIds(
+                $request,
+                $currentUser
+            );
+
+            if ($repIds === null) {
+                return response()->json([
+                    'error' => 'Not found'
+                ], 404);
             }
 
-            if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
-                $managerTypes = UserType::whereIn('user_type', [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])->pluck('id')->toArray();
-                $execType = UserType::where('user_type', UserType::SALES_EXECUTIVE)->first();
-                $execTypeId = $execType ? $execType->id : null;
-
-                $allTypes = array_merge($managerTypes, $execTypeId ? [$execTypeId] : []);
-                $ids = !empty($allTypes) ? User::whereIn('user_type_id', $allTypes)->where('status', 1)->pluck('id')->toArray() : [];
-                return $ids ?: [];
+            if ($repIds === false) {
+                return response()->json([
+                    'error' => 'Unauthorized'
+                ], 403);
             }
 
-            // Sales executives: only themselves
-            return [$currentUser->id];
-        };
+        $leadRepIds = $this->dashboardLeadRepIds($request, $currentUser, $repIds);
 
-        $repIds = $resolveRepIds();
-        if ($repIds === null) {
-            return response()->json(['error' => 'Not found'], 404);
-        }
-        if ($repIds === false) {
-            return response()->json(['error' => 'Unauthorized'], 403);
-        }
-
-        // Use same month range as dashboard
-        $currentMonthStart = Carbon::now()->startOfMonth()->toDateString();
-        $currentMonthEnd = Carbon::now()->endOfMonth()->endOfDay();
-        $nextMonthStart = Carbon::now()->addMonth()->startOfMonth()->toDateString();
-
-        // Use LeadFollowup (same logic as KPI export) for consistency
-        $followupProductQuery = LeadFollowup::with(['enquiry.representative', 'enquiry.rideSegments'])
-            ->whereIn('status', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-
-        if (!empty($repIds)) {
-            $followupProductQuery->whereHas('enquiry', function ($q) use ($repIds) {
-                $q->whereIn('representative_user_id', $repIds);
-            });
-        }
-
-        // By Service Date: followups whose lead has ride segments entirely in current month
-        // (matches KPI export logic: from_date >= monthStart AND to_date <= monthEnd)
-        $byServiceDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry.rideSegments', function ($q) use ($currentMonthStart, $currentMonthEnd) {
-                $q->where('from_date', '>=', $currentMonthStart)
-                    ->where('to_date', '<=', $currentMonthEnd);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        // By Created Date: followups whose LEAD was created in current month (matches KPI report)
-        $byCreatedDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry', function ($q) use ($currentMonthStart, $nextMonthStart) {
-                $q->where('created_at', '>=', $currentMonthStart)
-                    ->where('created_at', '<', $nextMonthStart);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        $dataByServiceDate = $this->buildProductSummaryFromFollowups($byServiceDateFollowups);
-        $dataByCreatedDate = $this->buildProductSummaryFromFollowups($byCreatedDateFollowups);
-
-        return response()->json(['data' => [
-            'dataByProductDate' => $dataByServiceDate,
-            'dataByCreatedDate' => $dataByCreatedDate,
-        ]]);
+        return response()->json(['data' => $this->dashboardProductSummary(
+            $leadRepIds,
+            $this->resolveDashboardMonthRange($request)
+        )]);
     }
 
     /**
@@ -1135,8 +1150,10 @@ class DashboardController extends Controller
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
-        $userId = $request->get('user_id');
-        $repIds = $this->resolveRepresentativeIds($currentUser, $userId);
+        $repIds = $this->resolveDashboardRequestRepIds(
+        $request,
+        $currentUser
+        );
         if ($repIds === null) {
             return response()->json(['error' => 'Not found'], 404);
         }
@@ -1144,30 +1161,38 @@ class DashboardController extends Controller
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
-        $currentDate = Carbon::now()->toDateString();
-        $currentMonthStart = Carbon::now()->startOfMonth()->toDateString();
-        $currentMonthEnd = Carbon::now()->endOfMonth()->endOfDay();
-        $nextMonthStart = Carbon::now()->addMonth()->startOfMonth()->toDateString();
-        $previousMonthStart = Carbon::now()->subMonth()->startOfMonth()->toDateString();
+        $range = $this->resolveDashboardMonthRange($request);
+
+        $currentDate = $range['today'];
+        $currentMonthStart = $range['start'];
+        $nextMonthStart = $range['next'];
+        $previousMonthStart = $range['previous'];
         $targetPeriod = $this->resolveTargetPeriod($request);
         $todayClosed = $this->resolveTodayClosed($request);
 
-        $leadQuery = Lead::with(['client', 'representative', 'rideSegments', 'leadFollowups.followedBy']);
-        if (!empty($repIds)) {
-            $leadQuery->whereIn('representative_user_id', $repIds);
-        }
+        $leadRepIds = $this->dashboardLeadRepIds($request, $currentUser, $repIds);
+        $leadQuery = Lead::query()->when($leadRepIds !== null, fn ($query) =>
+            $query->whereIn('representative_user_id', $leadRepIds)
+        );
 
-        $dnpService = Service::where('service', 'Call Not Connected')->first();
+       $dnpService = Service::where('service', 'Call Not Connected')->first();
         $dnpServiceId = $dnpService ? $dnpService->id : null;
 
+        if ($dnpServiceId) {
+            $leadQuery->whereRaw("
+                replace(trim(both '\"' from service_ids::text), '\\', '')
+                NOT LIKE ?
+            ", ['%' . $dnpServiceId . '%']);
+        }
+
         $previousMonthCount = (clone $leadQuery)
-            ->whereDate('created_at', '>=', $previousMonthStart)
-            ->whereDate('created_at', '<=', $currentMonthStart)
+            ->where('created_at', '>=', $previousMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
             ->count();
 
         $currentMonthCount = (clone $leadQuery)
-            ->whereDate('created_at', '>=', $currentMonthStart)
-            ->whereDate('created_at', '<=', $nextMonthStart)
+            ->where('created_at', '>=', $currentMonthStart)
+            ->where('created_at', '<', $nextMonthStart)
             ->count();
 
         $percentageChange = $previousMonthCount == 0
@@ -1175,9 +1200,9 @@ class DashboardController extends Controller
             : (($currentMonthCount - $previousMonthCount) / $previousMonthCount) * 100;
 
         $followUpQuery = LeadFollowup::with(['enquiry', 'enquiry.representative', 'enquiry.client']);
-        if (!empty($repIds)) {
-            $followUpQuery->whereHas('enquiry', function ($q) use ($repIds) {
-                $q->whereIn('representative_user_id', $repIds);
+        if ($leadRepIds !== null) {
+            $followUpQuery->whereHas('enquiry', function ($q) use ($leadRepIds) {
+                $q->whereIn('representative_user_id', $leadRepIds);
             });
         }
 
@@ -1239,25 +1264,8 @@ class DashboardController extends Controller
         $todayFollowUpsCount = $allSorted->count();
         $todayFollowUps = $allSorted->take(5)->values();
 
-        $dnpLeads = [];
-        $nextWeekDnpLeads = [];
-        if ($dnpServiceId) {
-            $dnpQuery = Lead::with(['client', 'representative'])
-                ->where(function ($query) use ($dnpServiceId) {
-                    $query->where('service_ids', 'like', '%' . $dnpServiceId . '%')
-                        ->orWhere('service_ids', 'like', '%"' . $dnpServiceId . '"%');
-                })
-                ->whereDate('updated_at', '>=', $currentMonthStart)
-                ->whereDate('updated_at', '<=', $nextMonthStart)
-                ->orderby('updated_at', 'desc');
-
-            if (!empty($repIds)) {
-                $dnpQuery->whereIn('representative_user_id', $repIds);
-            }
-
-            $dnpLeads = (clone $dnpQuery)->get();
-            $nextWeekDnpLeads = (clone $dnpQuery)->limit(7)->get();
-        }
+        $dnpLeads = $this->dashboardDnpLeads($dnpServiceId, $leadRepIds, $range);
+        $nextWeekDnpLeads = $dnpLeads->take(7);
 
         $targetProgress = $this->calculateTargetProgressForRepIds(
             $repIds,
@@ -1274,33 +1282,7 @@ class DashboardController extends Controller
             $todayClosed
         );
 
-        $followupProductQuery = LeadFollowup::with(['enquiry.representative', 'enquiry.rideSegments'])
-            ->whereIn('status', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-
-        if (!empty($repIds)) {
-            $followupProductQuery->whereHas('enquiry', function ($q) use ($repIds) {
-                $q->whereIn('representative_user_id', $repIds);
-            });
-        }
-
-        $byServiceDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry.rideSegments', function ($q) use ($currentMonthStart, $currentMonthEnd) {
-                $q->where('from_date', '>=', $currentMonthStart)
-                    ->where('to_date', '<=', $currentMonthEnd);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        $byCreatedDateFollowups = (clone $followupProductQuery)
-            ->whereHas('enquiry', function ($q) use ($currentMonthStart, $nextMonthStart) {
-                $q->where('created_at', '>=', $currentMonthStart)
-                    ->where('created_at', '<', $nextMonthStart);
-            })
-            ->orderBy('created_at', 'desc')
-            ->get();
-
-        $dataByServiceDate = $this->buildProductSummaryFromFollowups($byServiceDateFollowups);
-        $dataByCreatedDate = $this->buildProductSummaryFromFollowups($byCreatedDateFollowups);
+        $productSummary = $this->dashboardProductSummary($leadRepIds, $range);
 
         $tableProductNames = app(\App\Services\LeadTableProducts::class)->forLeads(
             $todayFollowUps->pluck('enquiry')->merge($nextWeekDnpLeads)
@@ -1318,6 +1300,8 @@ class DashboardController extends Controller
                 'service_text' => $serviceText,
                 'product_text' => ($tableProductNames[$enq->id] ?? '') ?: 'N/A',
                 'next_followup' => $row->next_followup_date ? $row->next_followup_date->format('d M, H:i') : '--',
+                'compact_time' => $row->next_followup_date?->format('h:i A') ?? 'Unscheduled',
+                'is_missed' => (bool) $row->is_missed,
                 'followup_route' => route('admin.leads.follow-up.create', $enq->id ?? 0),
             ];
         }
@@ -1334,14 +1318,15 @@ class DashboardController extends Controller
                 'product_text' => ($tableProductNames[$lead->id] ?? '') ?: 'N/A',
                 'last_followup' => $lead->updated_at ? $lead->updated_at->format('d M, H:i') : '--',
                 'representative_name' => $lead->representative->name ?? 'N/A',
-                'view_route' => route('admin.clients.view', $lead->client->id),
-                'edit_route' => route('admin.clients.edit', $lead->client->id),
+                'view_route' => $lead->client ? route('admin.clients.view', $lead->client->id) : null,
+                'edit_route' => $lead->client ? route('admin.clients.edit', $lead->client->id) : null,
             ];
         }
 
         return response()->json([
             'data' => [
                 'leads_count' => $currentMonthCount,
+                'fresh_leads_count' => (clone $leadQuery)->whereDate('created_at', $currentDate)->count(),
                 'percentage_change' => round($percentageChange, 1),
                 'today_followups_count' => $todayFollowUpsCount,
                 'dnp_count' => count($dnpLeads),
@@ -1349,10 +1334,7 @@ class DashboardController extends Controller
                 'target_month_name' => $targetMonthName,
                 'target_month_year' => $targetMonthYear,
                 'team_member_progress' => $teamMemberProgress,
-                'product_summary' => [
-                    'dataByProductDate' => $dataByServiceDate,
-                    'dataByCreatedDate' => $dataByCreatedDate,
-                ],
+                'product_summary' => $productSummary,
                 'today_followups' => $todayRows,
                 'dnp_leads' => $dnpRows,
             ]
@@ -1361,57 +1343,41 @@ class DashboardController extends Controller
 
     public function getTodayFollowUpsData(Request $request)
     {
-        $currentUser = auth()->user();
-        $userType = $currentUser->authorizationRole();
-        $userId = $request->get('user_id');
+       $currentUser = auth()->user();
 
-        // Resolve representative ids to include based on role and optional user_id
-        $resolveRepIds = function () use ($currentUser, $userType, $userId) {
-            if ($userId) {
-                $targetUser = User::with('userType')->find($userId);
-                if (!$targetUser) return null;
-                $targetType = $targetUser->userType->user_type ?? null;
-
-                if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                    if ($targetType === UserType::SALES_EXECUTIVE) {
-                        if (!\App\Models\SalesExecutiveAssignment::isAssigned($currentUser->id, $userId)) return false;
-                    } elseif (in_array($targetType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                        if ($userId != $currentUser->id) return false;
-                    }
-                }
-                return [$userId];
+            if (!$currentUser) {
+                return response()->json([
+                    'error' => 'Unauthorized'
+                ], 403);
             }
 
-            if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                $assigned = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($currentUser->id);
-                $ids = $assigned->pluck('id')->toArray();
-                $ids = array_unique(array_merge($ids, [$currentUser->id]));
-                return $ids ?: [$currentUser->id];
+            $repIds = $this->resolveDashboardRequestRepIds(
+                $request,
+                $currentUser
+            );
+
+            if ($repIds === null) {
+                return response()->json([
+                    'error' => 'Not found'
+                ], 404);
             }
 
-            if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
-                $managerTypes = UserType::whereIn('user_type', [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])->pluck('id')->toArray();
-                $execType = UserType::where('user_type', UserType::SALES_EXECUTIVE)->first();
-                $execTypeId = $execType ? $execType->id : null;
-                $allTypes = array_merge($managerTypes, $execTypeId ? [$execTypeId] : []);
-                $ids = !empty($allTypes) ? User::whereIn('user_type_id', $allTypes)->where('status', 1)->pluck('id')->toArray() : [];
-                return $ids ?: [];
+            if ($repIds === false) {
+                return response()->json([
+                    'error' => 'Unauthorized'
+                ], 403);
             }
-
-            return [$currentUser->id];
-        };
-
-        $repIds = $resolveRepIds();
-        if ($repIds === null) return response()->json(['error' => 'Not found'], 404);
-        if ($repIds === false) return response()->json(['error' => 'Unauthorized'], 403);
 
         $currentDate = Carbon::now()->toDateString();
 
         // Base follow-up query
-        $followUpQuery = LeadFollowup::with(['enquiry', 'enquiry.client', 'enquiry.representative'])
-            ->whereHas('enquiry', function ($q) use ($repIds) {
-                $q->whereIn('representative_user_id', $repIds);
+        $leadRepIds = $this->dashboardLeadRepIds($request, $currentUser, $repIds);
+        $followUpQuery = LeadFollowup::with(['enquiry', 'enquiry.client', 'enquiry.representative']);
+        if ($leadRepIds !== null) {
+            $followUpQuery->whereHas('enquiry', function ($q) use ($leadRepIds) {
+                $q->whereIn('representative_user_id', $leadRepIds);
             });
+        }
 
         // ── Bulk fetch: get candidate lead IDs ───────────────────────────────
        $todayLeadIds = (clone $followUpQuery)
@@ -1625,81 +1591,80 @@ class DashboardController extends Controller
         ];
     }
 
-    /**
-     * Build product x status summary from a collection of followups.
-     * Uses the same logic as the KPI export and client status text mapping:
-     *   Active = latest followup status [0,1,6]
-     *   Cancelled = latest followup status [2,9]
-     *   Confirmed/Complete = latest followup status [3,4,5,7,8]
-     * Groups by product (from enquiry.product_ids) and counts per unique lead.
-     */
-    private function buildProductSummaryFromFollowups($followups): array
+    private function dashboardProductSummary(?array $repIds, array $range): array
     {
-        $groupedByProduct = collect();
+        $followups = LeadFollowup::with('enquiry:id,product_ids')
+            ->whereBetween('status', [LeadFollowup::STATUS_INITIATED, LeadFollowup::STATUS_REJECTED])
+            ->when($repIds !== null, fn ($query) => $query->whereHas('enquiry', function ($lead) use ($repIds) {
+                $lead->whereIn('representative_user_id', $repIds);
+            }))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
 
-        foreach ($followups as $followup) {
-            if (!$followup->enquiry) continue;
+        // Keep the legacy service-date qualification and response key.
+        $byServiceDate = (clone $followups)->whereHas('enquiry.rideSegments', function ($ride) use ($range) {
+            $ride->where('from_date', '>=', $range['start'])
+                ->where('to_date', '<=', $range['end']);
+        })->get()->unique('lead_id');
 
-            $productIds = $followup->enquiry->product_ids;
+        $byCreatedDate = $followups->whereHas('enquiry', function ($lead) use ($range) {
+            $lead->where('created_at', '>=', $range['start'])
+                ->where('created_at', '<', $range['next']);
+        })->get()->unique('lead_id');
 
-            if (empty($productIds)) {
-                $productName = 'NO REQUIREMENT';
-            } else {
-                $productIdsArray = is_string($productIds) ? json_decode($productIds, true) : $productIds;
-                if (!is_array($productIdsArray)) {
-                    $productIdsArray = [$productIds];
-                }
-                $products = Product::whereIn('id', $productIdsArray)->pluck('product')->toArray();
-                $productName = !empty($products) ? implode(', ', $products) : 'NO REQUIREMENT';
-            }
+        $resolver = app(EffectivePaymentStatusResolver::class);
+        $paymentLeadIds = $byCreatedDate->filter(fn ($row) =>
+            in_array((int) $row->status, EffectivePaymentStatusResolver::PAYMENT_STATUSES, true)
+        )->pluck('lead_id');
 
-            if (!$groupedByProduct->has($productName)) {
-                $groupedByProduct->put($productName, collect());
-            }
-            $groupedByProduct->get($productName)->push($followup);
+        $effective = [];
+        foreach (array_keys($resolver->affectedAmong($paymentLeadIds)) as $leadId) {
+            $effective[$leadId] = $resolver->effectivePaymentCode($leadId);
         }
 
+        $productNames = [];
+        return [
+            'dataByProductDate' => $this->buildProductSummaryFromFollowups($byServiceDate, $productNames),
+            'dataByCreatedDate' => $this->buildProductSummaryFromFollowups($byCreatedDate, $productNames, $effective),
+        ];
+    }
+
+    private function buildProductSummaryFromFollowups($followups, array &$productNames, ?array $effective = null): array
+    {
         $data = [];
-        foreach ($groupedByProduct as $productName => $group) {
-            $byLead = $group->groupBy('lead_id');
+        foreach ($followups as $followup) {
+            if (!$followup->enquiry) {
+                continue;
+            }
 
-            $activeCount = $byLead->map(function ($leadGroup) {
-                $latest = $leadGroup->sortByDesc('created_at')->first();
-                return in_array($latest->status, [0, 1, 6]) ? 1 : 0;
-            })->sum();
-
-            $cancelledCount = $byLead->map(function ($leadGroup) {
-                $latest = $leadGroup->sortByDesc('created_at')->first();
-                return in_array($latest->status, [2, 9]) ? 1 : 0;
-            })->sum();
-
-            $completedCount = $byLead->map(function ($leadGroup) {
-                $latest = $leadGroup->sortByDesc('created_at')->first();
-                return in_array($latest->status, [3, 4, 5, 7, 8]) ? 1 : 0;
-            })->sum();
-
-            $otherCount = $byLead->map(function ($leadGroup) {
-                $latest = $leadGroup->sortByDesc('created_at')->first();
-                $status = $latest->status;
-                if (in_array($status, [0, 1, 6])) {
-                    return 0;
+            $leadId = (string) $followup->lead_id;
+            if (!array_key_exists($leadId, $productNames)) {
+                $productIds = $followup->enquiry->product_ids;
+                $products = [];
+                if (!empty($productIds)) {
+                    $ids = is_string($productIds) ? json_decode($productIds, true) : $productIds;
+                    $products = Product::whereIn('id', is_array($ids) ? $ids : [$productIds])
+                        ->pluck('product')->toArray();
                 }
-                if (in_array($status, [2, 9])) {
-                    return 0;
-                }
-                if (in_array($status, [3, 4, 5, 7, 8])) {
-                    return 0;
-                }
-                return 1;
-            })->sum();
+                $productNames[$leadId] = $products ? implode(', ', $products) : 'NO REQUIREMENT';
+            }
 
-            $data[$productName] = [
-                'Active' => $activeCount,
-                'Cancelled' => $cancelledCount,
-                'Confirmed/Complete' => $completedCount,
-                'Other' => $otherCount,
-                'Total' => $byLead->count(),
-            ];
+            $name = $productNames[$leadId];
+            if ($effective !== null && in_array(strtolower(trim($name)), ['', 'empty', 'no requirement'], true)) {
+                continue;
+            }
+
+            $status = $effective[$leadId] ?? (int) $followup->status;
+            $bucket = match ($status) {
+                LeadFollowup::STATUS_INITIATED, LeadFollowup::STATUS_ACTIVE, LeadFollowup::STATUS_PENDING => 'Active',
+                LeadFollowup::STATUS_CANCELLED, LeadFollowup::STATUS_REJECTED => 'Cancelled',
+                LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
+                LeadFollowup::STATUS_RIDE_COMPLETED, LeadFollowup::STATUS_RESCHEDULED, LeadFollowup::STATUS_APPROVED => 'Confirmed/Complete',
+                default => 'Other',
+            };
+            $data[$name] ??= ['Active' => 0, 'Cancelled' => 0, 'Confirmed/Complete' => 0, 'Other' => 0, 'Total' => 0];
+            $data[$name][$bucket]++;
+            $data[$name]['Total']++;
         }
 
         return $data;
@@ -1708,83 +1673,56 @@ class DashboardController extends Controller
     /**
      * AJAX: Return target progress for a team or a single sales executive.
      * - if `user_id` is provided: return that executive's progress (admins can query anyone; managers only for assigned execs)
-     * - if no `user_id`: for managers return team progress (assigned executives), for admins return overall (all execs)
+     * - without a user_id: use the selected manager scope or the existing oversight targets
      */
-    public function getTargetProgressData(Request $request)
-    {
-        $currentUser = auth()->user();
-        $userType = $currentUser->authorizationRole();
+  public function getTargetProgressData(Request $request)
+{
+    $currentUser = auth()->user();
 
-        $userId = $request->get('user_id');
-        $targetPeriod = $this->resolveTargetPeriod($request);
-        $todayClosed = $this->resolveTodayClosed($request);
-
-        // If user_id provided -> single user (manager or executive). Do NOT expand manager to include their team.
-        if ($userId) {
-            $targetUser = User::with('userType')->find($userId);
-            if (!$targetUser) {
-                return response()->json(['error' => 'Not found'], 404);
-            }
-
-            $targetType = $targetUser->userType->user_type ?? null;
-
-            // Authorization rules:
-            // - Sales Manager can query: their assigned executives and themselves only
-            // - Admin/Super Admin can query anyone
-            // - Sales Executive can only query themselves (handled elsewhere)
-            if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                if ($targetType === UserType::SALES_EXECUTIVE) {
-                    if (!\App\Models\SalesExecutiveAssignment::isAssigned($currentUser->id, $userId)) {
-                        return response()->json(['error' => 'Unauthorized'], 403);
-                    }
-                } elseif (in_array($targetType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-                    // manager can only query themselves
-                    if ($userId != $currentUser->id) {
-                        return response()->json(['error' => 'Unauthorized'], 403);
-                    }
-                }
-            }
-
-            // Compute only for the selected user (manager or executive)
-            $repIds = [$userId];
-            $result = $this->calculateTargetProgressForRepIds($repIds, $targetPeriod['year'], $targetPeriod['month'], $todayClosed);
-            return response()->json([
-                'data' => $result,
-                'team_member_progress' => $this->buildTeamMemberProgress($repIds, $targetPeriod['year'], $targetPeriod['month'], $todayClosed),
-            ]);
-        }
-
-        // No user_id: return team progress for managers, or overall for admins
-        if (in_array($userType, [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])) {
-            $assignedExecutives = \App\Models\SalesExecutiveAssignment::getSalesExecutivesForManager($currentUser->id);
-            $ids = $assignedExecutives->pluck('id')->toArray();
-            // include manager's own id
-            $ids = array_unique(array_merge($ids, [$currentUser->id]));
-            $ids = $ids ?: [$currentUser->id];
-            $result = $this->calculateTargetProgressForRepIds($ids, $targetPeriod['year'], $targetPeriod['month'], $todayClosed);
-            return response()->json([
-                'data' => $result,
-                'team_member_progress' => $this->buildTeamMemberProgress($ids, $targetPeriod['year'], $targetPeriod['month'], $todayClosed),
-            ]);
-        }
-
-        // Admins: compute for all sales executives
-        if (in_array($userType, [UserType::SUPER_ADMIN, UserType::ADMIN])) {
-            // include managers + executives in overall totals
-            $managerTypes = UserType::whereIn('user_type', [UserType::SALES_MANAGER, UserType::SENIOR_SALES_MANAGER])->pluck('id')->toArray();
-            $execType = UserType::where('user_type', UserType::SALES_EXECUTIVE)->first();
-            $execTypeId = $execType ? $execType->id : null;
-
-            $allTypes = array_merge($managerTypes, $execTypeId ? [$execTypeId] : []);
-            $ids = !empty($allTypes) ? User::whereIn('user_type_id', $allTypes)->where('status', 1)->pluck('id')->toArray() : [];
-            $result = $this->calculateTargetProgressForRepIds($ids, $targetPeriod['year'], $targetPeriod['month'], $todayClosed);
-            return response()->json([
-                'data' => $result,
-                'team_member_progress' => $this->buildTeamMemberProgress($ids, $targetPeriod['year'], $targetPeriod['month'], $todayClosed),
-            ]);
-        }
-
-        return response()->json(['error' => 'Unauthorized'], 403);
+    if (!$currentUser) {
+        return response()->json([
+            'error' => 'Unauthorized'
+        ], 403);
     }
+
+    $repIds = $this->resolveDashboardRequestRepIds(
+        $request,
+        $currentUser
+    );
+
+    if ($repIds === null) {
+        return response()->json([
+            'error' => 'Not found'
+        ], 404);
+    }
+
+    if ($repIds === false) {
+        return response()->json([
+            'error' => 'Unauthorized'
+        ], 403);
+    }
+
+    $targetPeriod = $this->resolveTargetPeriod($request);
+    $todayClosed = $this->resolveTodayClosed($request);
+
+    $result = $this->calculateTargetProgressForRepIds(
+        $repIds,
+        $targetPeriod['year'],
+        $targetPeriod['month'],
+        $todayClosed
+    );
+
+    return response()->json([
+        'data' => $result,
+        'team_member_progress' =>
+            $this->buildTeamMemberProgress(
+                $repIds,
+                $targetPeriod['year'],
+                $targetPeriod['month'],
+                $todayClosed
+            ),
+    ]);
+}
+
 }
 

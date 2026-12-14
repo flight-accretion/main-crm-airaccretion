@@ -2,7 +2,6 @@
 
 namespace App\Exports;
 
-use App\Models\LeadRide;
 use App\Models\Service;
 use App\Models\ExtraService;
 use App\Models\PaymentAuditTrail;
@@ -18,7 +17,6 @@ use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
-use Carbon\Carbon;
 use App\Models\LeadFollowup;
 
 class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents
@@ -38,107 +36,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
      */
     private function exportQuery()
     {
-        // Build base query (same as rideStatus controller)
-        $ridesQuery = LeadRide::with([
-            'enquiry.client',
-            'enquiry.representative',
-            'enquiry.vouchers.invoice',
-            'enquiry.leadVendorPayments.vendor',
-            'enquiry.leadFollowups' => function ($query) {
-                $query->with('paymentAuditTrail')->orderByDesc('created_at');
-            }
-        ])->whereHas('enquiry.vouchers');
-
-        // Extract filters
-        $fromDate = !empty($this->filters['from_date']) ? $this->filters['from_date'] : null;
-        $toDate = !empty($this->filters['to_date']) ? $this->filters['to_date'] : null;
-        $statusFilter = !empty($this->filters['status']) ? $this->filters['status'] : null;
-        $searchFilter = !empty($this->filters['search']) ? $this->filters['search'] : null;
-        $nameFilter = !empty($this->filters['name']) ? $this->filters['name'] : null;
-        $phoneFilter = !empty($this->filters['phone']) ? $this->filters['phone'] : null;
-        $productFilter = !empty($this->filters['product_id']) ? $this->filters['product_id'] : null;
-        $serviceFilter = !empty($this->filters['service_id']) ? $this->filters['service_id'] : null;
-
-        // Apply date range filter (filter by ride from_date)
-        if ($fromDate && $toDate) {
-            $ridesQuery->whereBetween(DB::raw('DATE(from_date)'), [
-                Carbon::parse($fromDate)->toDateString(),
-                Carbon::parse($toDate)->toDateString(),
-            ]);
-        }
-
-        // Apply status filter to query
-        if ($statusFilter !== null && $statusFilter !== '') {
-            $statusArray = is_array($statusFilter) ? $statusFilter : [$statusFilter];
-            $ridesQuery->whereHas('enquiry.leadFollowups', function ($q) use ($statusArray) {
-                $q->whereIn('status', array_map('intval', $statusArray));
-            });
-        } else {
-            // Default: include common statuses
-            $ridesQuery->whereHas('enquiry.leadFollowups', function ($q) {
-                $q->whereIn('status', [1, 2, 3, 4, 5, 6, 7]);
-            });
-        }
-
-        // Apply global table search
-        if ($searchFilter) {
-            $ridesQuery->where(function ($q) use ($searchFilter) {
-                $q->whereHas('enquiry.client', function ($q2) use ($searchFilter) {
-                    $q2->where('name', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('company_name', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('gst_number', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('contact_number', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('alternate_number', 'ilike', '%' . $searchFilter . '%');
-                })
-                ->orWhereHas('enquiry.representative', function ($q2) use ($searchFilter) {
-                    $q2->where('name', 'ilike', '%' . $searchFilter . '%');
-                })
-                ->orWhereHas('enquiry.vouchers.invoice', function ($q2) use ($searchFilter) {
-                    $q2->where('invoice_id', 'ilike', '%' . $searchFilter . '%');
-                })
-                ->orWhereHas('enquiry.leadVendorPayments.vendor', function ($q2) use ($searchFilter) {
-                    $q2->where('name', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('email', 'ilike', '%' . $searchFilter . '%')
-                        ->orWhere('contact_number', 'ilike', '%' . $searchFilter . '%');
-                })
-                ->orWhereHas('enquiry.leadFollowups', function ($q2) use ($searchFilter) {
-                    $q2->where('service_ids', 'like', '%' . $searchFilter . '%')
-                        ->orWhere('extra_service_ids', 'like', '%' . $searchFilter . '%')
-                        ->orWhere('followup_note', 'ilike', '%' . $searchFilter . '%');
-                });
-            });
-        }
-
-        // Apply name filter
-        if ($nameFilter) {
-            $ridesQuery->whereHas('enquiry.client', function ($q) use ($nameFilter) {
-                $q->where('name', 'ilike', '%' . $nameFilter . '%');
-            });
-        }
-
-        // Apply phone filter
-        if ($phoneFilter) {
-            $ridesQuery->whereHas('enquiry.client', function ($q) use ($phoneFilter) {
-                $q->where('contact_number', 'ilike', '%' . $phoneFilter . '%')
-                    ->orWhere('alternate_number', 'ilike', '%' . $phoneFilter . '%');
-            });
-        }
-
-        // Apply product filter
-        if ($productFilter) {
-            $ridesQuery->whereHas('enquiry', function ($q) use ($productFilter) {
-                $q->where('product_ids', 'like', '%' . $productFilter . '%');
-            });
-        }
-
-        // Apply service filter
-        if ($serviceFilter) {
-            $ridesQuery->whereHas('enquiry.leadFollowups', function ($q) use ($serviceFilter) {
-                $q->where('service_ids', 'like', '%' . $serviceFilter . '%');
-            });
-        }
-
-        return $ridesQuery;
+        return app(\App\Services\Rides\RideStatusQuery::class)->build($this->filters);
     }
 
     private function prepareData()
@@ -147,8 +45,6 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
         if ($this->leadBatchIds !== null) {
             $ridesQuery->whereIn('lead_id', $this->leadBatchIds);
         }
-        $statusFilter = !empty($this->filters['status']) ? $this->filters['status'] : null;
-
         // Get and group by lead_id (CRITICAL: group after query, not in DB)
         $rides = $ridesQuery->orderBy('created_at', 'desc')->get()->groupBy('lead_id');
 
@@ -157,13 +53,17 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
                 $rides->keys()
             );
 
+        // T-064: one query for the batch; leads with a reversed/deleted installment export their effective payment status.
+        $effectiveStatusResolver = app(\App\Services\Payments\EffectivePaymentStatusResolver::class);
+        $effectiveAffectedLeads = $effectiveStatusResolver->affectedAmong($rides->keys());
+
         // Transform the grouped data (same as controller)
         $processedData = [];
         foreach ($rides as $leadId => $rideGroup) {
             $mainRide = $rideGroup->first();
             $lead = $mainRide->enquiry;
             $client = $lead->client ?? null;
-            $latestFollowup = $lead->leadFollowups->first();
+            $latestFollowup = $lead->leadFollowups->first(fn ($followup) => !in_array((int) $followup->status, LeadFollowup::FOLLOWUP_ONLY_STATUSES, true));
 
             // Get service names from latest followup
             $serviceNames = [];
@@ -204,7 +104,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
                     ->sum('paid_amount');
             }
 
-            $balanceAmount = $totalAmount - $totalReceivedAmount;
+            $balanceAmount = max(0, $totalAmount - $totalReceivedAmount);
 
             // Get payment method from audit trail
             $paymentMethod = 'Cash';
@@ -217,6 +117,9 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             $allRides = $rideGroup->sortBy('from_date')->values();
 
             $currentStatus = $latestFollowup ? $latestFollowup->status : 6;
+            $effectiveStatus = isset($effectiveAffectedLeads[(string) $leadId])
+                ? $effectiveStatusResolver->effectiveStatus((string) $leadId, (int) $currentStatus)
+                : $currentStatus;
 
             // Get invoice ID from first voucher
             $invoiceId = 'N/A';
@@ -264,18 +167,10 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
                 'balance_amount' => $balanceAmount,
                 'payment_method' => $paymentMethod,
                 'status' => $currentStatus,
-                'status_text' => $this->getStatusText($currentStatus),
+                'status_text' => $effectiveStatus === \App\Services\Payments\EffectivePaymentStatusResolver::PAYMENT_VOIDED
+                    ? \App\Services\Payments\EffectivePaymentStatusResolver::PAYMENT_VOIDED_LABEL
+                    : $this->getStatusText($effectiveStatus),
             ];
-        }
-
-        // Apply status filter POST-grouping (same as controller)
-        // This ensures we only export leads whose LATEST followup matches the filter
-        if ($statusFilter !== null && $statusFilter !== '') {
-            $statusArray = is_array($statusFilter) ? array_map('intval', $statusFilter) : [intval($statusFilter)];
-            $processedData = array_values(array_filter($processedData, function ($r) use ($statusArray) {
-                $s = isset($r->status) ? intval($r->status) : null;
-                return $s !== null && in_array($s, $statusArray, true);
-            }));
         }
 
         $this->exportData = $processedData;
@@ -288,7 +183,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             2 => 'Cancelled',
             3 => 'Full Payment Received',
             4 => 'Partial Payment Received',
-            5 => 'Completed',
+            5 => LeadFollowup::statusLabels()[LeadFollowup::STATUS_RIDE_COMPLETED],
             7 => 'Reschedule',
             8 => 'Approved',
         ];
@@ -317,6 +212,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             'Created Date',
             'Customer Received Amount / Total Customer Amount',
             'Status',
+            'Pending Amount',
         ];
     }
 
@@ -339,6 +235,7 @@ class RideStatusExport implements FromGenerator, WithHeadings, WithMapping, With
             $row->created_date,
             '₹' . number_format($row->received_amount, 2) . '/₹' . number_format($row->total_amount, 2),
             $row->status_text,
+            $row->balance_amount,
         ];
     }
 

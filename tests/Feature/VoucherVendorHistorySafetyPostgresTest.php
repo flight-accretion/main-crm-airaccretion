@@ -127,6 +127,8 @@ class VoucherVendorHistorySafetyPostgresTest extends IsolatedWave2PostgresTestCa
     public function test_voucher_queue_uses_active_travel_for_dates_and_urgency(): void
     {
         [$lead, , $payload] = $this->fixture(createVoucher: false);
+        // A pending booking with travel needs a selected service to qualify for this queue.
+        $lead->forceFill(['service_ids' => [$payload['services'][0]['service_id']]])->saveQuietly();
         $active = $this->travelRide($lead, 'Future Active Airport', now()->addDays(5));
         $urgent = $this->travelRide($lead, 'Cancelled Urgent Airport', now()->addHours(12), true, false);
         $this->travelRide($lead, 'Cancelled TBA Airport', now()->addDays(10), true, true);

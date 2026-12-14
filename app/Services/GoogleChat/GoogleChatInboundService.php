@@ -374,9 +374,11 @@ class GoogleChatInboundService
          */
         return DB::transaction(function () use ($conversation, $google, $name, $identity, $sender, $created, $version) {
             /*
-             * Serialize updates for this lead conversation.
+             * Serialize updates for this lead conversation. Continue with the
+             * locked row: the copy read before the lock may hold an older
+             * last_message_at written by a concurrent ingest.
              */
-            LeadChatConversation::query()->whereKey($conversation->id)->lockForUpdate()->firstOrFail();
+            $conversation = LeadChatConversation::query()->whereKey($conversation->id)->lockForUpdate()->firstOrFail();
 
             /*
              * Check tombstone again inside transaction to avoid a race

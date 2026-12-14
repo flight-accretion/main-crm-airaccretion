@@ -597,7 +597,7 @@ if ($existingInvoice && Schema::hasTable('invoice_versions')) {
             }
 
             // Generate invoice ID
-            $invoiceId = $this->generateInvoiceId();
+            $invoiceId = Invoice::nextInvoiceNumber();
 
             // Get invoice data. company_name may be omitted when quick-generating from the list.
             $invoiceData = $request->validate([
@@ -1052,7 +1052,7 @@ public function updateGstInfo(Request $request, $voucherId)
 
                 $invoice = Invoice::create([
                     'id' => (string) Str::uuid(),
-                    'invoice_id' => $this->generateInvoiceId(),
+                    'invoice_id' => Invoice::nextInvoiceNumber(),
                     'voucher_id' => $voucher->id,
                     'company_name' =>
                         $validatedData['company_name'] ?? null,
@@ -1896,40 +1896,6 @@ private function getComprehensiveInvoiceData($voucher)
      * Generate unique invoice ID.
      */
    
-private function generateInvoiceId(): string
-{
-    if (DB::transactionLevel() < 1) {
-        throw new \LogicException(
-            'Invoice number must be generated inside a transaction.'
-        );
-    }
-
-    $prefix = 'INV-' . now()->format('Y-m') . '-';
-
-    // PostgreSQL transaction-level lock.
-    // All invoice creation paths must use this method.
-    DB::select(
-        'SELECT pg_advisory_xact_lock(hashtext(?))',
-        ['invoice-number:' . $prefix]
-    );
-
-    $lastNumber = DB::table('invoices')
-        ->where('invoice_id', 'like', $prefix . '%')
-        ->selectRaw(
-            'MAX(CAST(SUBSTRING(invoice_id FROM ?) AS INTEGER)) AS last_number',
-            [strlen($prefix) + 1]
-        )
-        ->value('last_number');
-
-    $nextNumber = ((int) $lastNumber) + 1;
-
-    return $prefix . str_pad(
-        (string) $nextNumber,
-        4,
-        '0',
-        STR_PAD_LEFT
-    );
-}
 
     /**
      * Generate PDF for invoice.

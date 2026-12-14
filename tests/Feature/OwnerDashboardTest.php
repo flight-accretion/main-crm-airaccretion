@@ -154,21 +154,19 @@ class OwnerDashboardTest extends TestCase
             ->assertSee('ow-sales-chart');
     }
 
-    public function test_failed_jobs_dialog_only_renders_known_exception_types(): void
+    public function test_automation_card_without_monitoring_tables_is_unavailable_and_never_renders_failed_job_text(): void
     {
+        // Failed jobs exist, but the monitoring tables are not installed: the
+        // card must say "unavailable", never "0 failed" or "Healthy", and the
+        // old failed_jobs dialog (raw exception parsing) is gone.
         $failures = [
-            [(string) new \RuntimeException('qa_message_marker'), 'RuntimeException'],
-            ["Illuminate\Queue\MaxAttemptsExceededException: qa_queue_message\nStack trace:\nqa_stack_marker", 'Illuminate\Queue\MaxAttemptsExceededException'],
-            [(string) new \LogicException(), 'LogicException'],
-            ["qa_fake_identifier_token_00af814f\nqa_stack_marker", 'Unknown exception'],
-            ['sk-qa-prefix-28f4c0', 'Unknown exception'],
-            ['<script>qa_html_marker</script>', 'Unknown exception'],
-            ['Stack trace: qa_stack_marker', 'Unknown exception'],
-            [null, 'Unknown exception'],
-            ['', 'Unknown exception'],
+            (string) new \RuntimeException('qa_message_marker'),
+            "Illuminate\Queue\MaxAttemptsExceededException: qa_queue_message\nStack trace:\nqa_stack_marker",
+            "qa_fake_identifier_token_00af814f\nqa_stack_marker",
+            'sk-qa-prefix-28f4c0',
+            '<script>qa_html_marker</script>',
         ];
-
-        foreach ($failures as $index => [$exception]) {
+        foreach ($failures as $index => $exception) {
             DB::table('failed_jobs')->insert([
                 'connection' => 'database',
                 'queue' => 'default',
@@ -177,29 +175,57 @@ class OwnerDashboardTest extends TestCase
                 'failed_at' => now()->addSeconds($index),
             ]);
         }
+        $this->assertFalse(Schema::hasTable('queue_health_snapshots'));
 
         $response = $this->actingAs($this->makeUser('Owner', UserType::OWNER))
             ->get(route('admin.owner.dashboard'))
             ->assertOk()
-            ->assertViewHas('automation', fn ($automation) =>
-                $automation['failed_jobs'] === count($failures)
-                && array_column($automation['failed_job_details'], 'error_type') === array_reverse(array_column($failures, 1))
-            )
-            ->assertSee('id="owner-failed-jobs-open"', false)
-            ->assertSee('id="owner-failed-jobs-close"', false);
+            ->assertViewHas('automation', fn ($automation) => $automation['health']['state'] === 'not_migrated'
+                && $automation['health']['queues'] === ['pending' => null, 'running' => null, 'retrying' => null, 'failed' => null]
+                && $automation['health']['incidents']['open'] === null
+                && !array_key_exists('failed_jobs', $automation)
+                && !array_key_exists('failed_job_details', $automation)
+                && !array_key_exists('heartbeat_stale', $automation))
+            ->assertSee('Automation &amp; Queue Health', false)
+            ->assertSee('Monitoring unavailable')
+            ->assertSee('Scheduler heartbeat unavailable')
+            ->assertSee(route('admin.automation-health.index'))
+            ->assertDontSee('owner-failed-jobs-dialog', false)
+            ->assertDontSee('all systems operational');
 
         $html = $response->getContent();
-        preg_match('~<dialog\s+id="owner-failed-jobs-dialog".*?</dialog>~s', $html, $dialog);
-        $this->assertNotEmpty($dialog);
-        foreach (array_unique(array_column($failures, 1)) as $label) {
-            $this->assertStringContainsString('<td>'.e($label).'</td>', $dialog[0]);
+        preg_match('~<div class="ow-card s7 ow-ah".*?<h3 class="ow-ah-sub">~s', $html, $card);
+        $this->assertNotEmpty($card);
+        $this->assertStringContainsString('data-state="not_migrated"', $card[0]);
+        foreach (['pending', 'running', 'retrying', 'failed', 'open_incidents', 'business_failures', 'recovered_today'] as $metric) {
+            $this->assertMatchesRegularExpression('~data-ah-metric="'.$metric.'">\s*<span>[^<]+</span>\s*<b data-tnum>Unavailable</b>~', $card[0], $metric);
         }
+        foreach (['default', 'google_chat'] as $worker) {
+            $this->assertStringContainsString('data-ah-worker="'.$worker.'" data-status="unavailable"', $card[0]);
+        }
+        $this->assertDoesNotMatchRegularExpression('~<b data-tnum>0</b>~', $card[0], 'no false zero');
         foreach ([
             'qa_message_marker', 'qa_queue_message', 'qa_stack_marker', 'qa_payload_marker',
             'qa_fake_identifier_token_00af814f', 'sk-qa-prefix-28f4c0', 'qa_html_marker',
         ] as $marker) {
             $this->assertStringNotContainsString($marker, $html);
         }
+    }
+
+    public function test_automation_monitoring_failure_never_breaks_the_owner_dashboard(): void
+    {
+        $this->stubHeavyCollaborators();
+        $this->app->bind(\App\Services\Automation\AutomationReportingService::class, function () {
+            throw new \RuntimeException('qa_monitoring_boom');
+        });
+
+        $this->actingAs($this->makeUser('Owner', UserType::OWNER))
+            ->get(route('admin.owner.dashboard'))
+            ->assertOk()
+            ->assertViewHas('automation', fn ($automation) => $automation['health']['state'] === 'error')
+            ->assertSee('Health data unavailable')
+            ->assertSee('Exceptional Dashboard')
+            ->assertDontSee('qa_monitoring_boom');
     }
 
     public function test_profit_loss_endpoints_validate_dates_before_running_reports(): void
@@ -404,7 +430,7 @@ class OwnerDashboardTest extends TestCase
         foreach ([
             [now()->copy()->addHours(2), LeadFollowup::STATUS_CONFIRMED],
             [now()->copy()->addHours(3), LeadFollowup::STATUS_CANCELLED],
-            [now()->copy()->addHours(24), LeadFollowup::STATUS_CONFIRMED],
+            [now()->copy()->addHours(24), LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED],
         ] as [$rideDate, $status]) {
             $leadId = (string) Str::uuid();
             DB::table('leads')->insert([
@@ -439,19 +465,22 @@ class OwnerDashboardTest extends TestCase
         $operations = $response->viewData('operations');
 
         $this->assertSame(1, $operations['rides_today']);
-        $this->assertSame(2, $operations['rides_48h']);
+        $this->assertSame(1, $operations['rides_48h']);
 
         $this->travelBack();
     }
 
-    /** T-057: reflect the Owner attendance calculation without altering application data. */
+    /**
+     * T-057: the Owner attendance counts for one day, read through the
+     * redesigned OwnerAttendanceService ("Yesterday" viewed the next day).
+     */
     private function ownerAttendanceAt(string $day): array
     {
-        $service = (new \ReflectionClass(\App\Services\Owner\OwnerDashboardService::class))
-            ->newInstanceWithoutConstructor();
-        $method = new \ReflectionMethod($service, 'attendanceToday');
+        $service = app(\App\Services\Owner\OwnerAttendanceService::class);
+        $now = Carbon::parse($day . ' 10:00:00', 'Asia/Kolkata')->addDay();
+        $report = $service->report($service->resolvePeriod(['period' => 'yesterday'], $now), [], false, 1, $now);
 
-        return $method->invoke($service, Carbon::parse($day));
+        return ($report['summary'] ?? []) + ['state' => $report['state']];
     }
 
     private function insertOwnerAttendance(
@@ -477,7 +506,7 @@ class OwnerDashboardTest extends TestCase
     public function test_t057_actual_november_16_attendance_is_four_present_one_absent(): void
     {
         foreach ([['P','10:30:00'], ['P','10:45:00'], ['P','10:35:00'], ['A', null], ['P','10:33:00']] as $row) {
-            $this->insertOwnerAttendance((string) Str::uuid(), $row[0], $row[1]);
+            $this->insertOwnerAttendance($this->makeUser("Attendance Person " . Str::random(6), UserType::SALES_EXECUTIVE)->id, $row[0], $row[1]);
         }
 
         $counts = $this->ownerAttendanceAt('2026-11-16');
@@ -493,7 +522,7 @@ class OwnerDashboardTest extends TestCase
             ['P', null], ['MIS', null], ['A', '10:30:00'],
             ['CL', null], ['SL', null], ['WO', null], ['HLD', null],
         ] as $row) {
-            $this->insertOwnerAttendance((string) Str::uuid(), $row[0], $row[1]);
+            $this->insertOwnerAttendance($this->makeUser("Attendance Person " . Str::random(6), UserType::SALES_EXECUTIVE)->id, $row[0], $row[1]);
         }
 
         $counts = $this->ownerAttendanceAt('2026-11-16');
@@ -504,9 +533,9 @@ class OwnerDashboardTest extends TestCase
 
     public function test_t057_voided_correction_does_not_override_effective_attendance(): void
     {
-        $userId = (string) Str::uuid();
-        $this->insertOwnerAttendance($userId, 'A', null, null, '2026-11-17 10:00:00');
-        $this->insertOwnerAttendance($userId, 'P', '10:30:00', '2026-11-17 11:00:00', '2026-11-17 11:00:00');
+        // One row per employee and date (unique index): a voided correction-created row is simply not counted.
+        $this->insertOwnerAttendance($this->makeUser("Attendance Person " . Str::random(6), UserType::SALES_EXECUTIVE)->id, 'A', null, null, '2026-11-17 10:00:00');
+        $this->insertOwnerAttendance($this->makeUser("Attendance Person " . Str::random(6), UserType::SALES_EXECUTIVE)->id, 'P', '10:30:00', '2026-11-17 11:00:00', '2026-11-17 11:00:00');
 
         $counts = $this->ownerAttendanceAt('2026-11-16');
         $this->assertSame(0, $counts['present']);
@@ -532,6 +561,288 @@ class OwnerDashboardTest extends TestCase
                 ->get(route('admin.owner.dashboard'))
                 ->assertOk()
                 ->assertSee('No attendance data', false);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* T-057 redesign: monthly card, periods, states, filters, access       */
+    /* ------------------------------------------------------------------ */
+
+    private function attendanceOn(string $userId, string $date, ?string $status, ?string $inTime = null, ?string $voidedAt = null, string $updated = '2026-11-17 10:00:00'): void
+    {
+        DB::table('attendance_records')->insert([
+            'id' => (string) Str::uuid(),
+            'user_id' => $userId,
+            'attendance_date' => $date,
+            'raw_status' => $status,
+            'paycode' => null,
+            'in_time' => $inTime,
+            'correction_voided_at' => $voidedAt,
+            'created_at' => $updated,
+            'updated_at' => $updated,
+        ]);
+    }
+
+    private function attendanceReport(array $input, string $now = '2026-11-18 10:00:00', array $filters = [], int $page = 1): array
+    {
+        $service = app(\App\Services\Owner\OwnerAttendanceService::class);
+        $at = Carbon::parse($now, 'Asia/Kolkata');
+
+        return $service->report($service->resolvePeriod($input, $at), $filters, true, $page, $at);
+    }
+
+    private function assertAttendanceRejected(array $input, string $now = '2026-11-18 10:00:00'): void
+    {
+        try {
+            app(\App\Services\Owner\OwnerAttendanceService::class)->resolvePeriod($input, Carbon::parse($now, 'Asia/Kolkata'));
+            $this->fail('Expected a validation error for ' . json_encode($input));
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertNotEmpty($e->errors());
+        }
+    }
+
+    public function test_t057_month_card_counts_employee_days_with_approved_rules(): void
+    {
+        $sales = $this->makeUser('Sam Sales', UserType::SALES_EXECUTIVE);
+        $hr = $this->makeUser('Hana Hr', UserType::HR);
+        foreach ([['2026-11-02', 'P'], ['2026-11-03', 'A'], ['2026-11-04', 'CL'], ['2026-11-05', 'WO'],
+            ['2026-11-06', 'HLD'], ['2026-11-07', 'HD'], ['2026-11-08', 'POW'], ['2026-11-09', 'XYZ']] as [$date, $status]) {
+            $this->attendanceOn($sales->id, $date, $status);
+        }
+        $this->attendanceOn($hr->id, '2026-10-31', 'P'); // previous month: excluded
+        $this->attendanceOn($hr->id, '2026-11-02', 'P');
+        $this->attendanceOn($hr->id, '2026-11-03', 'MIS');
+        $this->attendanceOn($hr->id, '2026-11-17', '', '10:31:00'); // blank status: ignored by the KPI rule => unclassified
+        $this->attendanceOn($hr->id, '2026-11-19', 'P'); // future date: never counted
+
+        $card = app(\App\Services\Owner\OwnerAttendanceService::class)
+            ->currentMonthCard(Carbon::parse('2026-11-18 10:00:00', 'Asia/Kolkata'));
+
+        $this->assertSame('available', $card['state']);
+        $this->assertSame('2026-11-01', $card['period']['from']);
+        $this->assertSame('2026-11-18', $card['period']['to']);
+        $this->assertSame(3, $card['summary']['present']); // 2 Nov (Sam), 2 + 3 Nov (Hana)
+        $this->assertSame(1, $card['summary']['absent']);
+        $this->assertSame(1, $card['summary']['leave']);
+        $this->assertSame(1, $card['summary']['half_day']);
+        $this->assertSame(2, $card['summary']['weekly_off']); // WO + POW
+        $this->assertSame(1, $card['summary']['holiday']);
+        $this->assertSame(2, $card['summary']['other']); // XYZ + blank status
+        $this->assertSame(0, $card['summary']['off_day_worked']);
+        $this->assertSame(11, $card['summary']['recorded']);
+        $this->assertSame(75.0, $card['summary']['percentage']); // 3 / (3 + 1), leave excluded
+        $this->assertSame('2026-11-19', $card['latest_available_date']);
+    }
+
+    public function test_t057_duplicate_rows_are_rejected_and_voided_excluded(): void
+    {
+        $user = $this->makeUser('Dup Person', UserType::SALES_EXECUTIVE);
+        $this->attendanceOn($user->id, '2026-11-10', 'P', '10:30:00', null, '2026-11-12 09:00:00');
+        $this->attendanceOn($user->id, '2026-11-11', 'P', '10:30:00', '2026-11-13 09:00:00', '2026-11-13 09:00:00');
+        $this->attendanceOn($user->id, '2026-11-12', 'A', null, null, '2026-11-12 08:00:00');
+
+        $report = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11']);
+
+        $this->assertSame(2, $report['summary']['recorded']);
+        $this->assertSame(1, $report['summary']['present']);
+        $this->assertSame(1, $report['summary']['absent']);  // 11 Nov: voided P ignored
+
+        // One row per employee and date (attendance_user_date_unique).
+        $this->expectException(\Illuminate\Database\QueryException::class);
+        $this->attendanceOn($user->id, '2026-11-10', 'A');
+    }
+
+    public function test_t057_yesterday_without_data_awaits_import_and_never_substitutes(): void
+    {
+        $user = $this->makeUser('Late Import', UserType::SALES_EXECUTIVE);
+        $this->attendanceOn($user->id, '2026-11-15', 'P', '10:30:00');
+
+        $report = $this->attendanceReport(['period' => 'yesterday']);
+
+        $this->assertSame('2026-11-17', $report['period']['from']);
+        $this->assertSame('2026-11-17', $report['period']['to']);
+        $this->assertSame('awaiting_import', $report['state']);
+        $this->assertNull($report['summary']); // never 0/0/0
+        $this->assertSame('2026-11-15', $report['latest_available_date']);
+        $this->assertStringContainsString('15 Nov 2026', $report['message']);
+
+        $this->attendanceOn($user->id, '2026-11-17', 'A');
+        $available = $this->attendanceReport(['period' => 'yesterday']);
+        $this->assertSame('available', $available['state']);
+        $this->assertSame(1, $available['summary']['absent']);
+    }
+
+    public function test_t057_partial_and_no_data_states(): void
+    {
+        $user = $this->makeUser('Partial Person', UserType::SALES_EXECUTIVE);
+        $this->attendanceOn($user->id, '2026-11-10', 'P', '10:30:00');
+
+        $partial = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11']);
+        $this->assertSame('partial', $partial['state']);
+        $this->assertStringContainsString('10 Nov 2026', $partial['message']);
+
+        $older = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-09']);
+        $this->assertSame('no_data', $older['state']);
+        $this->assertNull($older['summary']);
+
+        $complete = $this->attendanceReport(['period' => 'custom', 'from' => '2026-11-10', 'to' => '2026-11-10']);
+        $this->assertSame('available', $complete['state']);
+    }
+
+    public function test_t057_weekly_monthly_and_yearly_boundaries(): void
+    {
+        $user = $this->makeUser('Boundary Person', UserType::SALES_EXECUTIVE);
+        foreach (['2023-12-31', '2024-01-01', '2024-02-29', '2024-12-31', '2025-01-01',
+            '2026-09-30', '2026-10-01', '2026-10-31', '2026-11-01', '2026-11-15', '2026-11-16', '2026-11-18'] as $date) {
+            $this->attendanceOn($user->id, $date, 'P', '10:30:00');
+        }
+
+        $week = $this->attendanceReport(['period' => 'weekly', 'week' => '2026-11-18']);
+        $this->assertSame(['2026-11-16', '2026-11-18', '2026-11-22'], [$week['period']['from'], $week['period']['to'], $week['period']['calendar_to']]);
+        $this->assertSame(2, $week['summary']['recorded']); // Sun 15 Nov excluded; Mon 16 + Wed 18
+        $this->assertSame('2026-11-09', $week['period']['prev']);
+        $this->assertNull($week['period']['next']);
+
+        $previousWeek = $this->attendanceReport(['period' => 'weekly', 'week' => '2026-11-15']);
+        $this->assertSame(['2026-11-09', '2026-11-15'], [$previousWeek['period']['from'], $previousWeek['period']['to']]);
+        $this->assertSame(1, $previousWeek['summary']['recorded']);
+
+        $october = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-10']);
+        $this->assertSame(['2026-10-01', '2026-10-31'], [$october['period']['from'], $october['period']['to']]);
+        $this->assertSame(2, $october['summary']['recorded']);
+        $this->assertSame('2026-11', $october['period']['next']);
+
+        $leap = $this->attendanceReport(['period' => 'yearly', 'year' => '2024']);
+        $this->assertSame(['2024-01-01', '2024-12-31'], [$leap['period']['from'], $leap['period']['to']]);
+        $this->assertSame(3, $leap['summary']['recorded']); // 1 Jan, 29 Feb, 31 Dec
+
+        $current = $this->attendanceReport(['period' => 'yearly']);
+        $this->assertSame(['2026-01-01', '2026-11-18'], [$current['period']['from'], $current['period']['to']]);
+        $this->assertNull($current['period']['next']);
+    }
+
+    public function test_t057_period_validation_rejects_bad_and_future_input(): void
+    {
+        $this->assertAttendanceRejected(['period' => 'daily']);
+        $this->assertAttendanceRejected(['period' => 'custom', 'from' => '2026-11-10']);
+        $this->assertAttendanceRejected(['period' => 'custom', 'from' => '2026-11-12', 'to' => '2026-11-10']);
+        $this->assertAttendanceRejected(['period' => 'custom', 'from' => '2026-11-10', 'to' => '2026-11-19']);
+        $this->assertAttendanceRejected(['period' => 'custom', 'from' => '2026-02-30', 'to' => '2026-03-01']);
+        $this->assertAttendanceRejected(['period' => 'custom', 'from' => '2024-01-01', 'to' => '2026-11-01']);
+        $this->assertAttendanceRejected(['period' => 'monthly', 'month' => '2026-12']);
+        $this->assertAttendanceRejected(['period' => 'monthly', 'month' => '2026-13']);
+        $this->assertAttendanceRejected(['period' => 'yearly', 'year' => '2027']);
+        $this->assertAttendanceRejected(['period' => 'weekly', 'week' => '2026-11-23']);
+
+        $leapDay = app(\App\Services\Owner\OwnerAttendanceService::class)
+            ->resolvePeriod(['period' => 'custom', 'from' => '2024-02-29', 'to' => '2024-02-29'], Carbon::parse('2026-11-18 10:00:00', 'Asia/Kolkata'));
+        $this->assertSame('2024-02-29', $leapDay['from']);
+    }
+
+    public function test_t057_employee_department_filters_and_pagination(): void
+    {
+        $sales = $this->makeUser('Alpha Sales', UserType::SALES_EXECUTIVE);
+        $hr = $this->makeUser('Beta Hr', UserType::HR);
+        $this->attendanceOn($sales->id, '2026-11-02', 'P', '10:30:00');
+        $this->attendanceOn($sales->id, '2026-11-03', 'A');
+        $this->attendanceOn($hr->id, '2026-11-02', 'P', '10:30:00');
+        for ($i = 0; $i < 26; $i++) {
+            $this->attendanceOn($this->makeUser('Zed Person ' . str_pad((string) $i, 2, '0', STR_PAD_LEFT), UserType::SALES_EXECUTIVE)->id, '2026-11-04', 'P', '10:30:00');
+        }
+
+        $all = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11']);
+        $this->assertSame(28, $all['employees']['total']);
+        $this->assertSame(2, $all['employees']['last_page']);
+        $this->assertCount(25, $all['employees']['rows']);
+        $this->assertSame('Alpha Sales', $all['employees']['rows'][0]['name']);
+        $this->assertSame('Sales', $all['employees']['rows'][0]['department']);
+        $this->assertSame(50.0, $all['employees']['rows'][0]['percentage']);
+        $this->assertSame(29, $all['employees']['totals']['recorded']);
+
+        $page2 = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11'], '2026-11-18 10:00:00', [], 2);
+        $this->assertCount(3, $page2['employees']['rows']);
+        $this->assertSame(29, $page2['employees']['totals']['recorded']); // totals cover every page
+
+        $hrOnly = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11'], '2026-11-18 10:00:00', ['department' => 'hr']);
+        $this->assertSame(1, $hrOnly['employees']['total']);
+        $this->assertSame('Beta Hr', $hrOnly['employees']['rows'][0]['name']);
+        $this->assertSame(1, $hrOnly['summary']['recorded']);
+
+        $one = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11'], '2026-11-18 10:00:00', ['employee' => $sales->id]);
+        $this->assertSame(['present' => 1, 'absent' => 1], array_intersect_key($one['summary'], ['present' => 0, 'absent' => 0]));
+
+        $none = $this->attendanceReport(['period' => 'monthly', 'month' => '2026-11'], '2026-11-18 10:00:00', ['employee' => $sales->id, 'department' => 'hr']);
+        $this->assertSame('no_data', $none['state']);
+        $this->assertSame(0, $none['employees']['total']);
+
+        $this->assertContains(['key' => 'hr', 'label' => 'HR'], $all['filters']['departments']);
+    }
+
+    public function test_t057_attendance_data_endpoint_is_owner_only_and_validated(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-18 10:00:00'));
+        try {
+            $this->getJson(route('admin.owner.attendance.data'))->assertStatus(401);
+            $this->actingAs($this->makeUser('Sales Person', UserType::SALES_EXECUTIVE))
+                ->getJson(route('admin.owner.attendance.data'))->assertForbidden();
+            $this->actingAs($this->makeUser('Hr Person', UserType::HR))
+                ->getJson(route('admin.owner.attendance.data'))->assertForbidden();
+
+            $owner = $this->makeUser('Owner Person', UserType::OWNER);
+            $worker = $this->makeUser('Worker Bee', UserType::SALES_EXECUTIVE);
+            $this->attendanceOn($worker->id, '2026-11-17', 'P', '10:30:00');
+
+            $this->actingAs($owner)
+                ->getJson(route('admin.owner.attendance.data', ['period' => 'monthly', 'month' => '2026-11']))
+                ->assertOk()
+                ->assertHeader('Cache-Control', 'no-store, private')
+                ->assertJsonPath('state', 'available')
+                ->assertJsonPath('summary.present', 1)
+                ->assertJsonPath('summary.percentage', 100)
+                ->assertJsonPath('employees.rows.0.name', 'Worker Bee');
+
+            $this->actingAs($owner)
+                ->getJson(route('admin.owner.attendance.data', ['period' => 'custom', 'from' => '2026-11-10', 'to' => '2026-11-30']))
+                ->assertStatus(422)->assertJsonValidationErrors('to');
+            $this->actingAs($owner)
+                ->getJson(route('admin.owner.attendance.data', ['period' => 'monthly', 'department' => 'finance']))
+                ->assertStatus(422)->assertJsonValidationErrors('department');
+
+            Schema::drop('attendance_records');
+            $this->actingAs($owner)
+                ->getJson(route('admin.owner.attendance.data'))
+                ->assertStatus(503)
+                ->assertJsonPath('state', 'error')
+                ->assertJsonPath('summary', null);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    public function test_t057_owner_view_renders_monthly_donut_card_and_lazy_dialog(): void
+    {
+        $this->stubHeavyCollaborators();
+        $worker = $this->makeUser('Card Worker', UserType::HR);
+        $this->attendanceOn($worker->id, '2026-11-16', 'P', '10:30:00');
+        $this->attendanceOn($worker->id, '2026-11-17', 'A');
+        $this->travelTo(Carbon::parse('2026-11-18 10:00:00'));
+        try {
+            $this->actingAs($this->makeUser('Owner', UserType::OWNER))
+                ->get(route('admin.owner.dashboard'))
+                ->assertOk()
+                ->assertSee('Attendance &mdash; This Month', false)
+                ->assertSee('November 2026')
+                ->assertSee('50%')
+                ->assertSee('View details')
+                ->assertSee('Latest available attendance: <b>17 Nov 2026</b>', false)
+                ->assertSee("Today's attendance is normally received tomorrow.")
+                ->assertSee('id="owner-attendance-dialog"', false)
+                ->assertSee(route('admin.owner.attendance.data'), false)
+                ->assertSee('owner-attendance.js', false)
+                ->assertDontSee('Card Worker') // employee rows load only when the dialog opens
+                ->assertDontSee('Attendance today');
         } finally {
             $this->travelBack();
         }
@@ -799,6 +1110,8 @@ class OwnerDashboardTest extends TestCase
             $t->string('id')->primary();
             $t->string('lead_id')->nullable();
             $t->timestamp('from_date')->nullable();
+            $t->timestamp('cancelled_at')->nullable();
+            $t->boolean('is_tba')->nullable()->default(false);
             $t->timestamps();
         });
 
@@ -825,6 +1138,29 @@ class OwnerDashboardTest extends TestCase
             $t->timestamp('in_time')->nullable();
             $t->string('paycode')->nullable();
             $t->string('raw_status')->nullable();
+            $t->timestamps();
+            $t->unique(['user_id', 'attendance_date']); // attendance_user_date_unique in production
+        });
+
+        // Read by the KPI attendance resolver (shift policy evidence), which the Owner attendance now reuses.
+        Schema::create('attendance_shift_policies', function (Blueprint $t) {
+            $t->string('id')->primary();
+            $t->string('name', 150);
+            $t->time('start_time');
+            $t->time('end_time')->nullable();
+            $t->unsignedSmallInteger('grace_minutes')->default(0);
+            $t->boolean('is_default')->default(false);
+            $t->boolean('is_active')->default(true);
+            $t->timestamps();
+        });
+
+        Schema::create('attendance_user_shift_assignments', function (Blueprint $t) {
+            $t->string('id')->primary();
+            $t->string('user_id');
+            $t->string('shift_policy_id');
+            $t->date('effective_from');
+            $t->date('effective_to')->nullable();
+            $t->boolean('is_active')->default(true);
             $t->timestamps();
         });
 

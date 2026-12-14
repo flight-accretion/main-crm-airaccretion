@@ -36,22 +36,20 @@
         $attFill = fn($pct) => $pct === null ? '#98a2b3' : ($pct >= 80 ? '#178a4c' : ($pct >= 50 ? '#2f6fed' : '#e5484d'));
         $attBar = fn($pct) => $pct === null ? '#98a2b3' : ($pct >= 80 ? '#178a4c' : ($pct >= 50 ? '#2f6fed' : '#e5484d'));
         $casePalette = ['#2f6fed', '#d97706', '#178a4c', '#7c3aed', '#e5484d', '#0ea5e9'];
-        $heartStale = $automation['heartbeat_stale'] ?? true;
-        $failedJobsAvailable = is_numeric($automation['failed_jobs'] ?? null);
-        $failedJobs = $failedJobsAvailable
-            ? (int) $automation['failed_jobs']
-            : 0;
-        $failedWarn = (int) config('crm.failed_jobs_warning', 50);
-        
-$automationHealth = !$failedJobsAvailable
-    ? ['label' => 'health data unavailable', 'tone' => 'warn']
-    : ($heartStale
-        ? ['label' => 'scheduler stale', 'tone' => 'warn']
-        : ($failedJobs === 0
-            ? ['label' => 'all systems operational', 'tone' => 'ok']
-            : ($failedJobs > $failedWarn
-                ? ['label' => 'action required', 'tone' => 'warn']
-                : ['label' => 'operational with warnings', 'tone' => 'warn'])));
+        // Automation & Queue Health: AutomationHealthSummaryService (same read model as /admin/automation-health).
+        $ah = $automation['health'] ?? \App\Services\Automation\AutomationHealthSummaryService::unavailable('error');
+        $ahOverall = match ($ah['state']) {
+            'not_migrated' => ['Monitoring unavailable', 'na'],
+            'error' => ['Health data unavailable', 'na'],
+            'not_initialized' => ['Monitoring not started', 'na'],
+            default => match ($ah['overall']) {
+                'healthy' => ['Healthy', 'ok'],
+                'degraded' => ['Degraded', 'warn'],
+                'critical' => ['Critical', 'bad'],
+                default => ['Unknown', 'na'],
+            },
+        };
+        $ahCanOpen = auth()->user()?->authorizationRole() === \App\Models\UserType::SUPER_ADMIN;
         $ownerDashboardName = config('crm.owner_dashboard_name', 'Rahul');
         $attentionCount = array_sum(array_map(fn($item) => (int) ($item['count'] ?? 0), $attention));
     @endphp
@@ -69,8 +67,8 @@ $automationHealth = !$failedJobsAvailable
                         {{ number_format($attentionCount) }} items need attention</p>
                 </div>
                 <div class="ow-head-controls">
-                    <span
-                        class="ow-live {{ $heartStale ? 'stale' : '' }}">{{ $heartStale ? 'Scheduler heartbeat stale' : 'Scheduler heartbeat current' }}</span>
+                    <span class="ow-live {{ $ah['scheduler']['status'] === 'running' ? '' : 'stale' }}" data-ah-head-scheduler>
+                        {{ ['running' => 'Scheduler heartbeat current', 'stale' => 'Scheduler heartbeat stale'][$ah['scheduler']['status']] ?? 'Scheduler heartbeat unavailable' }}</span>
 
                     @php
                         $isCustomPeriod = $period['period'] === 'custom';
@@ -104,6 +102,12 @@ $automationHealth = !$failedJobsAvailable
                         <button type="submit" class="ow-period-apply" title="Apply period">
                             <i class="ri-check-line" aria-hidden="true"></i><span>Apply</span>
                         </button>
+                        <a href="{{ route('admin.owner.dashboard') }}"
+                        class="ow-period-apply"
+                        title="Reset to current month">
+                            <i class="ri-refresh-line" aria-hidden="true"></i>
+                            <span>Reset</span>
+                        </a>
                         <p class="ow-period-error" id="owner-period-error" role="alert" @if(!$periodError) hidden @endif>{{ $periodError }}</p>
                     </form>
                     <span class="ow-period-current" id="owner-period-label" title="Selected reporting period">
@@ -201,7 +205,7 @@ document.addEventListener('DOMContentLoaded', function () {
             <a
                 class="ow-card ow-kpi s3"
                 href="{{ route('admin.report.profit-loss', $period['query']) }}"
-                aria-label="Open Earned Revenue Profit/Loss Report"
+                aria-label="Open booking profitability in the Profit and Loss Report"
                 style="display:block;text-decoration:none;color:inherit"
             >
                 <div class="ow-kpi-top">
@@ -225,13 +229,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 <div>
                     {!! $deltaPill($health['profit_loss_delta']) !!}
                     <span class="ow-kpi-foot">
-                        Approved collections less vendor cost and applied refunds
+                        Effective approved receipts capped at chargeable revenue, less adjusted vendor cost
                         &middot; vs {{ $period['previous_label'] }}
                     </span>
                 </div>
 
                 <div class="ow-kpi-foot">
-                    Click to view Profit / Loss report
+                    View Booking Profit in the Profit and Loss Report
                 </div>
             </a>
 
@@ -337,11 +341,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         <div>
                             <div class="ow-att-num" data-tnum>{{ number_format($attention['customer_refunds']['count']) }}
                             </div>
-                            <div class="ow-att-amt">&#8377;{{ $compact($attention['customer_refunds']['amount']) }} pending
+                            <div class="ow-att-amt">&#8377;{{ $compact($attention['customer_refunds']['amount']) }} outstanding payable
                             </div>
                         </div>
                     </div>
-                    <h3>Customer Refund Due</h3>
+                    <h3>Actionable Customer Refunds</h3>
                     <div class="ow-att-sub">
                         @if($attention['customer_refunds']['oldest_days'] !== null)<span class="ow-tag hot">oldest
                         {{ $attention['customer_refunds']['oldest_days'] }} days</span>@else<span class="ow-tag">none
@@ -1593,27 +1597,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             </div>
                         </div>
                     @endif
-                    <h4
-                        style="font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.5px;color:var(--ow-faint);margin-top:16px">
-                        Attendance today</h4>
-                    @if(($operations['attendance']['state'] ?? 'available') === 'no_data')
-                        <p role="status" style="font-size:12px;color:var(--ow-muted);margin-top:8px">
-                            No attendance data for today.
-                        </p>
-                    @elseif(($operations['attendance']['state'] ?? 'available') === 'error')
-                        <p role="alert" style="font-size:12px;color:var(--ow-muted);margin-top:8px">
-                            Attendance data unavailable. Please check the import or logs.
-                        </p>
-                    @else
-                        <div class="ow-pills">
-                            <div class="ow-pill-stat ok"><b
-                                    data-tnum>{{ $operations['attendance']['present'] }}</b><span>Present</span></div>
-                            <div class="ow-pill-stat bad"><b
-                                    data-tnum>{{ $operations['attendance']['absent'] }}</b><span>Absent</span></div>
-                            <div class="ow-pill-stat lv"><b
-                                    data-tnum>{{ $operations['attendance']['leave'] }}</b><span>Leave</span></div>
-                        </div>
-                    @endif
+                    @include('admin.pages.dashboards.partials.owner-attendance', ['attendance' => $operations['attendance'] ?? []])
                     <div class="ow-kpirow">
                         @php
                         $kpiScore = $operations['kpi_avg'];
@@ -1650,17 +1634,121 @@ document.addEventListener('DOMContentLoaded', function () {
             </section>
 
             {{-- ================= AUTOMATION + QUICK LINKS ================= --}}
-            <section class="ow-grid ow-row" aria-label="Automation health and quick links">
-                <div class="ow-card s7">
+            <section class="ow-grid ow-row" aria-label="Automation and queue health and quick links">
+                @php
+                    $ahFmt = fn ($v) => $v === null ? 'Unavailable' : number_format((int) $v);
+                    $ahTime = fn ($v) => $v ? \Carbon\Carbon::parse($v)->format('d M Y, H:i') : null;
+                    $ahLabel = fn ($v) => $v === null ? '—' : ucfirst(str_replace('_', ' ', $v));
+                    $ahComponentTypes = [
+                        'scheduler' => 'Scheduled task', 'queue' => 'Queue job', 'worker' => 'Queue worker',
+                        'provider' => 'AI provider', 'application' => 'Business automation', 'monitoring' => 'Monitoring',
+                    ];
+                    $ahWorker = fn (array $w) => match ($w['status']) {
+                        'running' => ['Running · ' . $w['workers'] . ' worker' . ($w['workers'] === 1 ? '' : 's'), 'ok'],
+                        'no_worker' => ['No live worker', 'bad'],
+                        default => ['Unavailable', 'na'],
+                    };
+                    $ahScheduler = match ($ah['scheduler']['status']) {
+                        'running' => ['Running', 'ok'],
+                        'stale' => ['Stale / not running', 'bad'],
+                        default => ['Unavailable', 'na'],
+                    };
+                @endphp
+                <div class="ow-card s7 ow-ah" data-owner-automation-health data-state="{{ $ah['state'] }}"
+                    data-overall="{{ $ah['overall'] }}" @if($ahCanOpen) data-href="{{ route('admin.automation-health.index') }}" @endif>
                     <div class="ow-card-head">
                         <div>
-                            <h2>Automation health</h2>
-                            <p>The machines working in the background</p>
+                            <h2>Automation &amp; Queue Health</h2>
+                            <p>Current state &middot; not affected by the period filter</p>
                         </div>
-                        <span class="ow-pill"><span
-                                style="color:{{ $automationHealth['tone'] === 'ok' ? 'var(--ow-green)' : 'var(--ow-amber)' }}">&#9679;</span>
-                            {{ $automationHealth['label'] }}</span>
+                        <span class="ow-pill ow-ah-overall {{ $ahOverall[1] }}" data-ah-overall>{{ $ahOverall[0] }}</span>
                     </div>
+
+                    @if($ah['state'] === 'not_migrated')
+                        <p class="ow-ah-note" role="status" data-ah-note>Monitoring tables are not installed in this environment. Values are shown as unavailable, not as zero.</p>
+                    @elseif($ah['state'] === 'error')
+                        <p class="ow-ah-note" role="status" data-ah-note>Monitoring data could not be read right now. Values are shown as unavailable, not as zero.</p>
+                    @elseif($ah['state'] === 'not_initialized')
+                        <p class="ow-ah-note" role="status" data-ah-note>Monitoring has not recorded any queue snapshot yet. Values appear after the first snapshot; nothing is shown as zero.</p>
+                    @elseif($ah['queues_stale'])
+                        <p class="ow-ah-note" role="status" data-ah-note>Queue snapshot is stale (latest {{ $ahTime($ah['latest_update_at']) ?? 'unknown' }}). Queue counts may not reflect the current state.</p>
+                    @endif
+
+                    <div class="ow-ah-kpis" aria-label="Queue jobs">
+                        @foreach(['pending' => 'Pending', 'running' => 'Running', 'retrying' => 'Retrying', 'failed' => 'Failed'] as $ahKey => $ahText)
+                            <div class="ow-ah-kpi {{ $ah['queues'][$ahKey] === null ? 'na' : '' }}" data-ah-metric="{{ $ahKey }}">
+                                <span>{{ $ahText }}</span>
+                                <b data-tnum>{{ $ahFmt($ah['queues'][$ahKey]) }}</b>
+                            </div>
+                        @endforeach
+                    </div>
+
+                    <div class="ow-ah-rows">
+                        @foreach(['default' => 'Default queue worker', 'google_chat' => 'Google Chat worker'] as $ahKey => $ahText)
+                            @php [$ahWorkerText, $ahWorkerTone] = $ahWorker($ah['workers'][$ahKey]); @endphp
+                            <div class="ow-ah-row" data-ah-worker="{{ $ahKey }}" data-status="{{ $ah['workers'][$ahKey]['status'] }}">
+                                <span>{{ $ahText }}</span>
+                                <span class="ow-ah-tag {{ $ahWorkerTone }}">{{ $ahWorkerText }}</span>
+                            </div>
+                        @endforeach
+                        <div class="ow-ah-row" data-ah-scheduler data-status="{{ $ah['scheduler']['status'] }}">
+                            <span>Scheduler
+                                <small>Last heartbeat: {{ $ahTime($ah['scheduler']['heartbeat_at']) ?? 'Unavailable' }}</small></span>
+                            <span class="ow-ah-tag {{ $ahScheduler[1] }}">{{ $ahScheduler[0] }}</span>
+                        </div>
+                    </div>
+
+                    <div class="ow-ah-kpis ow-ah-kpis--incidents" aria-label="Incidents">
+                        <div class="ow-ah-kpi {{ $ah['incidents']['open'] === null ? 'na' : ($ah['incidents']['open'] > 0 ? 'bad' : '') }}" data-ah-metric="open_incidents">
+                            <span>Open incidents</span>
+                            <b data-tnum>{{ $ahFmt($ah['incidents']['open']) }}</b>
+                            @if($ah['incidents']['open'] !== null)
+                                <small>{{ $ah['incidents']['critical'] }} critical &middot; {{ $ah['incidents']['warning'] }} warning</small>
+                            @endif
+                        </div>
+                        <div class="ow-ah-kpi {{ $ah['incidents']['business_open'] === null ? 'na' : ($ah['incidents']['business_open'] > 0 ? 'bad' : '') }}" data-ah-metric="business_failures">
+                            <span>Business automation failures</span>
+                            <b data-tnum>{{ $ahFmt($ah['incidents']['business_open']) }}</b>
+                            <small>open &middot; {{ $ah['incidents']['business_failures_today'] === null ? 'today\'s job outcomes unavailable' : number_format($ah['incidents']['business_failures_today']) . ' failed job outcomes today' }}</small>
+                        </div>
+                        <div class="ow-ah-kpi {{ $ah['incidents']['recovered_today'] === null ? 'na' : '' }}" data-ah-metric="recovered_today">
+                            <span>Recovered today</span>
+                            <b data-tnum>{{ $ahFmt($ah['incidents']['recovered_today']) }}</b>
+                            <small>incidents with verified recovery</small>
+                        </div>
+                    </div>
+
+                    @if(!empty($ah['issues']))
+                        <ul class="ow-ah-issues" aria-label="Active issues" data-ah-issues>
+                            @foreach($ah['issues'] as $ahIssue)
+                                <li data-ah-issue data-component-type="{{ $ahIssue['component_type'] }}" data-error-type="{{ $ahIssue['error_type'] }}">
+                                    <span class="ow-ah-tag {{ $ahIssue['severity'] === 'critical' ? 'bad' : 'warn' }}">{{ ucfirst($ahIssue['severity']) }}</span>
+                                    <div>
+                                        <strong>{{ \Illuminate\Support\Str::limit($ahIssue['component'], 70) }}</strong>
+                                        <p>{{ $ahComponentTypes[$ahIssue['component_type']] ?? $ahLabel($ahIssue['component_type']) }}
+                                            &middot; {{ $ahLabel($ahIssue['error_type']) }}
+                                            &middot; {{ number_format((int) $ahIssue['failure_count']) }} failure{{ (int) $ahIssue['failure_count'] === 1 ? '' : 's' }}
+                                            &middot; last {{ $ahTime($ahIssue['last_failed_at']) ?? '—' }}</p>
+                                        @if($ahIssue['suggested_check'])
+                                            <p class="ow-ah-check">Suggested check: {{ $ahIssue['suggested_check'] }}</p>
+                                        @endif
+                                    </div>
+                                </li>
+                            @endforeach
+                        </ul>
+                        @if(($ah['incidents']['open'] ?? 0) > count($ah['issues']))
+                            <p class="ow-ah-more">{{ $ah['incidents']['open'] - count($ah['issues']) }} more open incident(s) in Automation Health.</p>
+                        @endif
+                    @endif
+
+                    <div class="ow-ah-foot">
+                        <span data-ah-updated>Latest monitoring update: {{ $ahTime($ah['latest_update_at']) ?? 'Unavailable' }}</span>
+                        @if($ahCanOpen)
+                            <a class="ow-ah-link" href="{{ route('admin.automation-health.index') }}" data-ah-open>View Automation Health <i class="ri-arrow-right-line" aria-hidden="true"></i></a>
+                        @endif
+                    </div>
+
+                    <h3 class="ow-ah-sub">Automation activity today</h3>
                     <div class="ow-auto">
                         @if($automation['whatsapp_ai'] !== null)
                             <div class="ow-auto-row">
@@ -1756,96 +1844,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         @endif
                             </div>
                         @endif
-                        <div class="ow-auto-row">
-                            <span class="ow-auto-ico"><i class="ri-database-2-line" aria-hidden="true"></i></span>
-                            <div><strong>Failed jobs / scheduler</strong>
-                                <p>vs warning threshold {{ $failedWarn }}</p>
-                            </div>
-                            <div class="ow-auto-state">
-                            <b data-tnum>
-                                {{ $failedJobsAvailable
-                                    ? number_format($failedJobs) . ' failed'
-                                    : 'Unavailable' }}
-                            </b>
-                           
-                        <span class="ow-status {{ !$failedJobsAvailable || $failedJobs > 0 ? 'warn' : 'ok' }}">
-                            {{ !$failedJobsAvailable
-                                ? 'Unavailable'
-                                : ($failedJobs > $failedWarn
-                                    ? 'Needs attention'
-                                    : ($failedJobs > 0 ? 'Warning' : 'Healthy')) }}
-                        </span>
-                            </div>
-                            @if($heartStale || !$failedJobsAvailable || $failedJobs > 0)
-                            <button
-                                type="button"
-                                class="ti-btn ti-btn-sm ti-btn-outline-primary"
-                                id="owner-failed-jobs-open"
-                                aria-controls="owner-failed-jobs-dialog"
-                            >
-                                View
-                            </button>
-                        @endif
-                        </div>
                     </div>
-
-                <dialog
-                    id="owner-failed-jobs-dialog"
-                    aria-labelledby="owner-failed-jobs-title"
-                    style="max-width:760px;width:95%;padding:22px;border-radius:12px"
-                >
-                    <div style="display:flex;justify-content:space-between;gap:12px">
-                        <h3 id="owner-failed-jobs-title">
-                            Failed Jobs — Latest 20
-                        </h3>
-                        @if($heartStale)
-                            <p>Scheduler heartbeat is stale or unavailable.</p>
-                        @endif
-
-                        @unless($failedJobsAvailable)
-                            <p>Failed-job count is unavailable.</p>
-                        @endunless
-
-                        <button
-                            type="button"
-                            id="owner-failed-jobs-close"
-                            aria-label="Close failed jobs"
-                        >
-                            Close
-                        </button>
-                    </div>
-
-                    <div style="overflow-x:auto;max-height:60vh">
-                        <table style="width:100%">
-                            <thead>
-                                <tr>
-                                    <th>Failed at</th>
-                                    <th>Queue</th>
-                                    <th>Connection</th>
-                                    <th>Error type</th>
-                                </tr>
-                            </thead>
-
-                            <tbody>
-                                @forelse(($automation['failed_job_details'] ?? []) as $job)
-                                    <tr>
-                                        <td>{{ $job['failed_at'] }}</td>
-                                        <td>{{ $job['queue'] }}</td>
-                                        <td>{{ $job['connection'] }}</td>
-                                        <td>{{ $job['error_type'] }}</td>
-                                    </tr>
-                                @empty
-                                    <tr>
-                                        <td colspan="4">
-                                            No failure details available.
-                                        </td>
-                                    </tr>
-                                @endforelse
-                            </tbody>
-                        </table>
-                    </div>
-                </dialog>
-
                 </div>
 
                 <div class="ow-card s5">
@@ -1928,26 +1927,14 @@ document.addEventListener('DOMContentLoaded', function () {
             var el = document.getElementById('ow-greeting');
             if (el) el.textContent = g;
 
-            const failedJobsDialog =
-                document.getElementById('owner-failed-jobs-dialog');
-
-            const failedJobsOpen =
-                document.getElementById('owner-failed-jobs-open');
-
-            const failedJobsClose =
-                document.getElementById('owner-failed-jobs-close');
-
-            if (failedJobsDialog && failedJobsOpen) {
-                failedJobsOpen.addEventListener('click', function () {
-                    failedJobsDialog.showModal();
+            // Automation & Queue Health card: the whole card opens the detailed
+            // dashboard; inner links, buttons and dialogs keep their own action.
+            document.querySelectorAll('[data-owner-automation-health][data-href]').forEach(function (card) {
+                card.addEventListener('click', function (event) {
+                    if (event.target.closest('a, button, dialog, summary, input, select, textarea')) return;
+                    window.location.href = card.dataset.href;
                 });
-            }
-
-            if (failedJobsDialog && failedJobsClose) {
-                failedJobsClose.addEventListener('click', function () {
-                    failedJobsDialog.close();
-                });
-            }
+            });
 
             // Open Automation Health warning details
             document.querySelectorAll('[data-owner-warning]').forEach(function (button) {
@@ -2017,7 +2004,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 var series, colors, legend, fillOpacity, sub;
                 if (scope === 'company') {
                     series = companySeries; colors = ['#102e49']; legend = false; fillOpacity = 0.3;
-                    sub = 'approved sales \u00B7 ' + @json($period['short_label']) + ' \u00B7 all teams';
+                    sub = 'Net Customer Collections \u00B7 ' + @json($period['short_label']) + ' \u00B7 all teams';
                 } else if (scope === 'managers') {
                     series = managerSeries; colors = managerColors; legend = true; fillOpacity = 0.12;
                     sub = 'combined \u00B7 ' + managerSeries.length + ' sales managers';
@@ -2063,4 +2050,5 @@ document.addEventListener('DOMContentLoaded', function () {
 
         });
     </script>
+    <script src="{{ asset('assets/admin/js/crm/owner-attendance.js') }}?v={{ filemtime(public_path('assets/admin/js/crm/owner-attendance.js')) }}" defer></script>
 @endsection

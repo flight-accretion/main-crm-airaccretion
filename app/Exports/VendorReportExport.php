@@ -152,7 +152,7 @@ class VendorReportExport implements FromQuery, WithHeadings, WithMapping, WithSt
                     case 1: $rideStatus = 'Active'; break;
                     case 2: $rideStatus = 'Cancelled'; break;
                     case 7: $rideStatus = 'Rescheduled'; break;
-                    case 5: $rideStatus = 'Complete'; break;
+                    case 5: $rideStatus = \App\Models\LeadFollowup::statusLabels()[\App\Models\LeadFollowup::STATUS_RIDE_COMPLETED]; break;
                 }
             }
 

@@ -1,6 +1,9 @@
 @extends('admin.layouts.header')
 @section('content')
 <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/dashboards/sales-dashboard.css') }}?v=2">
+<script defer
+    src="{{ asset('assets/admin/js/crm/dashboards/sales-product-charts.js') }}?v=1">
+</script>
 @php
     $tableProductNames = app(\App\Services\LeadTableProducts::class)->forLeads(
         collect($todayFollowUps)->pluck('enquiry')->merge($nextWeekDnpLeads)
@@ -44,13 +47,13 @@
         \App\Models\UserType::SUPER_ADMIN,
     ], true);
     $salesTargetData = $salesTeamScope ? ($teamTargetProgress ?? []) : ($targetProgress ?? []);
-    $salesMonthProgress = $salesTargetData['monthly_progress'] ?? $salesTargetData['daily_progress'] ?? $salesTargetData;
+    $salesMonthProgress = $salesTargetData['monthly_progress'] ?? $salesTargetData;
     $salesTargetPercent = min(100, max(0, (float) ($salesMonthProgress['achievement_percentage'] ?? 0)));
     $salesAchieved = (float) ($salesMonthProgress['achieved_amount'] ?? $salesMonthProgress['sales_amount'] ?? 0);
     $salesTarget = (float) ($salesMonthProgress['target_amount'] ?? 0);
     $salesRemaining = (float) ($salesMonthProgress['remaining_amount'] ?? max(0, $salesTarget - $salesAchieved));
     $salesTodayRows = collect($todayFollowUps ?? []);
-    $salesProducts = collect($productSummary['dataByProductDate'] ?? []);
+    $salesProducts = collect($productSummary['dataByCreatedDate'] ?? []);
     $salesFollowupProducts = app(\App\Services\LeadTableProducts::class)->forLeads($salesTodayRows->pluck('enquiry'));
     $salesAvailability =
         $popupData['availability']
@@ -228,7 +231,7 @@
     <section class="sd-stats" aria-label="Sales summary">
         <a class="sd-stat sd-stat--navy" href="{{ route('admin.clients.index') }}"><strong
                 id="compact-total-leads">{{ (int) ($leads['leadsCount'] ?? 0) }}</strong><span>Total
-                Leads</span><small>{{ ($leads['percentageChange'] ?? 0) >= 0 ? '+' : '' }}{{ $leads['percentageChange'] ?? 0 }}%
+                Leads</span><small id="compact-lead-change">{{ ($leads['percentageChange'] ?? 0) >= 0 ? '+' : '' }}{{ $leads['percentageChange'] ?? 0 }}%
                 vs last month</small></a>
         <a class="sd-stat sd-stat--blue" href="{{ route('admin.upcoming-follow-up.index') }}"><strong
                 id="compact-today-followups">{{ (int) ($todayFollowUpsCount ?? 0) }}</strong><span>Today's
@@ -254,8 +257,9 @@
                         <select id="compact-sales-scope" class="sd-select" aria-label="Choose sales scope">
                             <option value="">Team (All)</option>
                             @foreach(($assignedExecutivesAll ?? $assignedExecutives ?? collect()) as $executive)
-                            <option value="{{ $executive->id }}">{{ $executive->name }}</option>@endforeach
+                            <option value="{{ $executive->id }}" {{ request('user_id') === (string) $executive->id ? 'selected' : '' }}>{{ $executive->name }}</option>@endforeach
                         </select>
+                        <small id="compact-scope-error" role="status" hidden>Could not refresh sales data. Please try again.</small>
                     @endif
                 </div>
             </header>
@@ -284,10 +288,10 @@
 
         <section class="sd-panel">
             <header class="sd-panel-head">
-                <h2>Today's Follow-ups</h2><a href="{{ route('admin.upcoming-follow-up.index') }}">View all
+                <h2>Today's Follow-ups</h2><a id="compact-followups-link" href="{{ route('admin.upcoming-follow-up.index') }}">View all
                     {{ (int) ($todayFollowUpsCount ?? 0) }}</a>
             </header>
-            <div class="sd-followups">
+            <div class="sd-followups" id="compact-followups-preview">
                 @forelse($salesTodayRows as $followup)
                     @php $lead = $followup->enquiry;
                         $client = $lead?->client;
@@ -320,27 +324,109 @@
                         numbers still in queue</small>
                 </a>
                 <a class="sd-day-card" href="{{ route('admin.upcoming-follow-up.index') }}">
-                    <div><b>Follow-ups</b><span>{{ count($salesTodayRows->where('is_missed', true)) }} overdue</span>
-                    </div><small>{{ (int) ($todayFollowUpsCount ?? 0) }} due today</small><i><em
+                    <div><b>Follow-ups</b><span id="compact-overdue-count">{{ count($salesTodayRows->where('is_missed', true)) }} overdue</span>
+                    </div><small id="compact-day-followups">{{ (int) ($todayFollowUpsCount ?? 0) }} due today</small><i><em id="compact-day-followups-bar"
                             style="width: {{ min(100, count($salesTodayRows) * 20) }}%"></em></i><small>Open each item
                         from the queue</small>
                 </a>
                 <a class="sd-day-card" href="{{ route('admin.clients.index') }}">
-                    <div><b>Fresh Leads</b><span>Today</span></div><small>{{ (int) ($todayFreshLeadCount ?? 0) }}
-                        created today</small><i><em
+                    <div><b>Fresh Leads</b><span>Today</span></div><small id="compact-fresh-leads">{{ (int) ($todayFreshLeadCount ?? 0) }}
+                        created today</small><i><em id="compact-fresh-leads-bar"
                             style="width: {{ min(100, (int) ($todayFreshLeadCount ?? 0) * 10) }}%"></em></i><small>New
                         leads in your current scope</small>
                 </a>
                 <a class="sd-day-card" href="{{ route('admin.leads.dnp') }}">
-                    <div><b>Call Backlog</b><span>Review</span></div><small>{{ count($dnpLeads ?? []) }} DNP
-                        records</small><i><em
+                    <div><b>Call Backlog</b><span>Review</span></div><small id="compact-day-dnp">{{ count($dnpLeads ?? []) }} DNP
+                        records</small><i><em id="compact-day-dnp-bar"
                             style="width: {{ min(100, count($dnpLeads ?? []) * 5) }}%"></em></i><small>Calls not
                         connected this month</small>
                 </a>
             </div>
         </div>
-        <div class="sd-tab-panel" data-sales-panel="products" hidden>
-            <div class="sd-products">@forelse($salesProducts as $product => $counts)
+       <div class="sd-tab-panel" data-sales-panel="products" hidden>
+
+    <section class="sd-product-chart"
+         id="sd-product-chart"
+         data-products="{{ $salesProducts->toJson() }}">
+
+        <header class="sd-product-chart-heading">
+            <div>
+                <h2>Product-wise Lead Distribution</h2>
+                <p>Leads created in {{ $currentMonth }}</p>
+            </div>
+
+            <i class="ri-pie-chart-2-line"
+               aria-hidden="true"></i>
+        </header>
+
+        <div class="sd-product-chart-tabs"
+             role="group"
+             aria-label="Product lead status">
+
+            <button type="button"
+                    class="is-active"
+                    data-product-chart-mode="Total"
+                    aria-pressed="true">
+                All
+            </button>
+
+            <button type="button"
+                    data-product-chart-mode="Active"
+                    aria-pressed="false">
+                Active
+            </button>
+
+            <button type="button"
+                    data-product-chart-mode="Confirmed/Complete"
+                    aria-pressed="false">
+                Completed
+            </button>
+
+            <button type="button"
+                    data-product-chart-mode="Cancelled"
+                    aria-pressed="false">
+                Cancelled
+            </button>
+
+        </div>
+
+        <div class="sd-product-chart-layout">
+
+            <div class="sd-product-donut-wrapper">
+
+                <div id="sd-product-donut"></div>
+
+                <div class="sd-product-chart-centre"
+                     aria-live="polite">
+
+                    <strong id="sd-product-chart-total">0</strong>
+
+                    <span id="sd-product-chart-label">
+                        Total leads
+                    </span>
+
+                </div>
+
+            </div>
+
+            <div id="sd-product-chart-legend"
+                 class="sd-product-chart-legend"
+                 aria-label="Product distribution">
+            </div>
+
+        </div>
+
+        <p id="sd-product-chart-empty"
+           class="sd-empty"
+           hidden>
+            No product activity available.
+        </p>
+
+    </section>
+
+    <h2 class="sd-product-list-heading">Products</h2>
+
+    <div class="sd-products" id="sd-product-list">@forelse($salesProducts as $product => $counts)
                 <article>
                     <header><b>{{ $product }}</b><strong>{{ (int) ($counts['Total'] ?? 0) }}</strong></header>
                     <small>{{ (int) ($counts['Active'] ?? 0) }} active ·
@@ -1393,9 +1479,6 @@
     <script>
         (function () {
             if (@json(isset($managerDashboardScope))) return;
-            var commonSelect = document.getElementById('dashboard_common_select');
-            var spinner = document.getElementById('dashboard_loading_spinner');
-            var overviewUrl = "{{ route('admin.sales-dashboard.overview-data') }}";
             var targetProgressState = {
                 manager: @json($teamTargetProgress ?? []),
                 executive: @json($targetProgress ?? [])
@@ -1588,40 +1671,22 @@
                 return html;
             }
 
-            function refreshDashboard(userId) {
-                var query = userId ? ('?user_id=' + encodeURIComponent(userId)) : '';
-                try { commonSelect.disabled = true; } catch (err) { }
-                if (spinner) { spinner.style.display = 'inline-block'; spinner.classList.remove('hidden'); }
-                var pctEl = document.getElementById('manager_progress_percent');
-                if (pctEl) pctEl.innerText = '...';
-
-                fetch(overviewUrl + query, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-                    .then(function (resp) { if (!resp.ok) throw resp; return resp.json(); })
-                    .then(function (json) {
-                        var data = json.data || {};
-                        updateSummaryCards(data);
-                        if (data.target_progress) {
-                            updateManagerDisplay(Object.assign({}, data.target_progress, {
-                                month_name: data.target_month_name || '',
-                                year: data.target_month_year || ''
-                            }));
-                        }
-                        teamMemberProgressState = data.team_member_progress || [];
-                        renderTeamMemberProgress(teamMemberProgressState, activeTargetModes.manager);
-                        renderTodayRows(data.today_followups || []);
-                        renderDnpRows(data.dnp_leads || []);
-                        renderProductRows(data.product_summary && data.product_summary.dataByProductDate ? data.product_summary.dataByProductDate : {}, data.product_summary && data.product_summary.dataByCreatedDate ? data.product_summary.dataByCreatedDate : {});
-                    }).catch(function (err) {
-                        console.error('Failed to load dashboard overview', err);
-                    }).finally(function () {
-                        try { commonSelect.disabled = false; } catch (err) { }
-                        if (spinner) { spinner.style.display = 'none'; spinner.classList.add('hidden'); }
-                    });
-            }
-
-            if (commonSelect) {
-                commonSelect.addEventListener('change', function (e) { refreshDashboard(e.target.value); });
-            }
+            document.addEventListener('sales-dashboard:overview', function (event) {
+                var data = event.detail;
+                updateSummaryCards(data);
+                if (data.target_progress) {
+                    updateManagerDisplay(Object.assign({}, data.target_progress, {
+                        month_name: data.target_month_name,
+                        year: data.target_month_year
+                    }));
+                }
+                teamMemberProgressState = data.team_member_progress || [];
+                renderTeamMemberProgress(teamMemberProgressState, activeTargetModes.manager);
+                renderTodayRows(data.today_followups || []);
+                renderDnpRows(data.dnp_leads || []);
+                var products = data.product_summary || {};
+                renderProductRows(products.dataByProductDate || {}, products.dataByCreatedDate || {});
+            });
 
             document.querySelectorAll('.target-mode-tab').forEach(function (tab) {
                 tab.addEventListener('click', function () {
@@ -1670,20 +1735,22 @@
 
             var state = @json($salesTargetData);
             var mode = 'monthly';
-            var currency = function (value) { return '\u20b9' + Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+            var currency = function (value, digits = 2) { return '\u20b9' + Number(value ?? 0).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }); };
             var write = function (id, value) { var node = document.getElementById(id); if (node) node.textContent = value; };
             var renderTarget = function (data) {
                 state = data || {};
-                var progress = mode === 'daily' ? (state.daily_progress || state) : (state.monthly_progress || state);
+                var monthly = state.monthly_progress ?? state;
+                var progress = mode === 'daily' ? (state.daily_progress ?? state) : monthly;
                 var percent = Math.min(100, Math.max(0, Number(progress.achievement_percentage || 0)));
                 write('compact-target-percent', Math.round(percent * 100) / 100 + '%');
-                write('compact-target-achieved', currency(progress.achieved_amount || progress.sales_amount || 0));
+                write('compact-target-achieved', currency(progress.achieved_amount ?? progress.sales_amount ?? 0));
                 write('compact-target-value', currency(progress.target_amount || 0));
                 write('compact-target-remaining', currency(progress.remaining_amount || 0));
                 write('compact-target-required', currency(state.required_daily_target || 0));
                 write('compact-target-month', ((state.month_name || '') + ' ' + (state.year || '')).trim());
-                write('compact-sales-amount', currency(progress.achieved_amount || progress.sales_amount || 0));
-                write('compact-sales-percent', Math.round(percent) + '% of target');
+                var monthlyPercent = Math.min(100, Math.max(0, Number(monthly.achievement_percentage ?? 0)));
+                write('compact-sales-amount', currency(monthly.achieved_amount ?? monthly.sales_amount ?? 0, 0));
+                write('compact-sales-percent', Math.round(monthlyPercent) + '% of target');
                 var bar = document.getElementById('compact-target-bar');
                 if (bar) bar.style.width = percent + '%';
             };
@@ -1711,23 +1778,131 @@
             }
 
             var scope = document.getElementById('compact-sales-scope');
-            if (scope) {
-                scope.addEventListener('change', function () {
-                    scope.disabled = true;
-                    var suffix = scope.value ? '?user_id=' + encodeURIComponent(scope.value) : '';
-                    fetch(@json(route('admin.sales-dashboard.overview-data')) + suffix, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-                        .then(function (response) { if (!response.ok) throw new Error('Unable to refresh sales dashboard'); return response.json(); })
-                        .then(function (json) {
-                            var data = json.data || {};
-                            write('compact-total-leads', data.leads_count || 0);
-                            write('compact-today-followups', data.today_followups_count || 0);
-                            write('compact-dnp-count', data.dnp_count || 0);
-                            if (data.target_progress) renderTarget(Object.assign({}, data.target_progress, { month_name: data.target_month_name, year: data.target_month_year }));
-                        })
-                        .catch(function (error) { console.error(error); })
-                        .finally(function () { scope.disabled = false; });
-                });
+            var legacyScope = document.getElementById('dashboard_common_select');
+            if (!scope && (!legacyScope || managerFilter)) return;
+
+            var error = document.getElementById('compact-scope-error');
+            var lastScope = scope?.value ?? legacyScope.value;
+            var requestRevision = 0;
+            var pendingRequest;
+
+            function element(tag, content, cssClass) {
+                var node = document.createElement(tag);
+                if (content !== undefined) node.textContent = content;
+                if (cssClass) node.className = cssClass;
+                return node;
             }
+
+            function renderProducts(products) {
+                var chart = document.getElementById('sd-product-chart');
+                chart.dataset.products = JSON.stringify(products);
+                window.salesProductChart?.update(products);
+
+                var list = document.getElementById('sd-product-list');
+                list.replaceChildren();
+                Object.entries(products).forEach(function ([name, counts]) {
+                    var article = element('article');
+                    var heading = element('header');
+                    heading.append(element('b', name), element('strong', counts.Total ?? 0));
+                    article.append(heading, element('small', (counts.Active ?? 0) + ' active · '
+                        + (counts['Confirmed/Complete'] ?? 0) + ' completed · '
+                        + (counts.Cancelled ?? 0) + ' cancelled'));
+                    list.append(article);
+                });
+                if (!list.children.length) {
+                    list.append(element('p', 'No product activity is available for this month.', 'sd-empty'));
+                }
+            }
+
+            function renderFollowups(rows) {
+                var list = document.getElementById('compact-followups-preview');
+                list.replaceChildren();
+                rows.forEach(function (row) {
+                    var link = element('a', undefined, 'sd-followup');
+                    link.href = row.followup_route;
+                    var details = element('div');
+                    details.append(
+                        element('strong', (row.client_name === 'N/A' ? 'Client' : row.client_name) + ' · '
+                            + (row.product_text === 'N/A' ? 'Lead follow-up' : row.product_text)),
+                        element('p', row.compact_time + ' · ' + (row.contact_number === 'N/A' ? 'No number' : row.contact_number))
+                    );
+                    link.append(details, element('span', row.is_missed ? 'Overdue' : 'Today',
+                        row.is_missed ? 'sd-tag sd-tag--red' : 'sd-tag'));
+                    list.append(link);
+                });
+                if (!rows.length) list.append(element('p', 'No follow-ups are due today.', 'sd-empty'));
+            }
+
+            function progressBar(id, value) {
+                document.getElementById(id).style.width = Math.min(100, value) + '%';
+            }
+
+            async function refreshDashboard(selected) {
+                var revision = ++requestRevision;
+                pendingRequest?.abort();
+                pendingRequest = new AbortController();
+                if (error) error.hidden = true;
+
+                var params = new URLSearchParams();
+                var currentParams = new URLSearchParams(window.location.search);
+                ['target_year', 'target_month', 'today_closed', 'from_date'].forEach(function (key) {
+                    if (currentParams.has(key)) params.set(key, currentParams.get(key));
+                });
+                if (selected) params.set('user_id', selected);
+                var url = new URL(@json(route('admin.sales-dashboard.overview-data')), window.location.origin);
+                url.search = params.toString();
+
+                try {
+                    var response = await fetch(url, {
+                        credentials: 'same-origin',
+                        headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+                        signal: pendingRequest.signal
+                    });
+                    if (!response.ok) throw new Error('Sales overview request failed');
+                    var data = (await response.json()).data;
+                    if (revision !== requestRevision) return;
+                    if (!data?.product_summary || !data.target_progress || !Array.isArray(data.today_followups)) {
+                        throw new Error('Sales overview response was incomplete');
+                    }
+
+                    var rows = data.today_followups;
+                    var followupCount = data.today_followups_count ?? 0;
+                    var dnpCount = data.dnp_count ?? 0;
+                    var freshCount = data.fresh_leads_count ?? 0;
+                    var change = data.percentage_change ?? 0;
+                    write('compact-total-leads', data.leads_count ?? 0);
+                    write('compact-lead-change', (change >= 0 ? '+' : '') + change + '% vs last month');
+                    write('compact-today-followups', followupCount);
+                    write('compact-followups-link', 'View all ' + followupCount);
+                    write('compact-overdue-count', rows.filter(row => row.is_missed).length + ' overdue');
+                    write('compact-day-followups', followupCount + ' due today');
+                    write('compact-dnp-count', dnpCount);
+                    write('compact-day-dnp', dnpCount + ' DNP records');
+                    write('compact-fresh-leads', freshCount + ' created today');
+                    progressBar('compact-day-followups-bar', rows.length * 20);
+                    progressBar('compact-day-dnp-bar', dnpCount * 5);
+                    progressBar('compact-fresh-leads-bar', freshCount * 10);
+                    renderFollowups(rows);
+                    renderProducts(data.product_summary.dataByCreatedDate || {});
+                    renderTarget(Object.assign({}, data.target_progress, {
+                        month_name: data.target_month_name,
+                        year: data.target_month_year
+                    }));
+                    document.dispatchEvent(new CustomEvent('sales-dashboard:overview', { detail: data }));
+                    lastScope = selected;
+                    if (scope) scope.value = selected;
+                    if (legacyScope) legacyScope.value = selected;
+                } catch (failure) {
+                    if (revision !== requestRevision || failure.name === 'AbortError') return;
+                    if (scope) scope.value = lastScope;
+                    if (legacyScope) legacyScope.value = lastScope;
+                    if (error) error.hidden = false;
+                }
+            }
+
+            [scope, legacyScope].filter(Boolean).forEach(function (select) {
+                select.addEventListener('change', function () { refreshDashboard(select.value); });
+            });
         });
     </script>
     @stop

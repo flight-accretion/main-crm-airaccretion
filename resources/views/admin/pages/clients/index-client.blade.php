@@ -995,13 +995,33 @@
 
             });
 
-            // Initialize Select2
+          // Initialize Select2 inside Add Client panel
+            const addClientPanel = $('.crm-client-add-panel');
+
             $('#add-client-country-code-select').select2({
+                dropdownParent: addClientPanel,
                 width: '100%'
             });
-            $('#add-client-city-select').select2({
-                width: '100%'
-            });
+
+           $('#add-client-city-select').select2({
+            dropdownParent: addClientPanel,
+            width: '100%',
+            tags: true,
+            placeholder: 'Select or type city',
+            createTag: function (params) {
+                const name = params.term.trim().replace(/\s+/g, ' ');
+
+                if (!name || name.length > 100) {
+                    return null;
+                }
+
+                return {
+                    id: name,
+                    text: name,
+                    newTag: true
+                };
+            }
+        });
 
             // Load cities on country change
             $('#add-client-country-code-select').on('change', function() {
@@ -1019,16 +1039,27 @@
                         citySelect.prop('disabled', true);
                     },
                     success: function(response) {
-                        if (response?.length) {
-                            response.forEach(city => {
-                                citySelect.append($('<option></option>').val(city.id)
-                                    .text(city.name));
-                            });
-                        }
-                    },
-                    complete: function() {
-                        citySelect.prop('disabled', false);
+                    if (Array.isArray(response)) {
+                        response.forEach(function(city) {
+                            citySelect.append(
+                                new Option(city.name, city.id, false, false)
+                            );
+                        });
                     }
+
+                    citySelect.trigger('change.select2');
+                },
+                error: function(xhr) {
+                    console.error(
+                        'City loading failed:',
+                        xhr.status,
+                        xhr.responseText
+                    );
+                },
+                complete: function() {
+                    citySelect.prop('disabled', false);
+                    citySelect.trigger('change.select2');
+                }
                 });
             });
 

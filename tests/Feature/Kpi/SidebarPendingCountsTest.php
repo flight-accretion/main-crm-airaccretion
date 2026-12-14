@@ -73,7 +73,8 @@ class SidebarPendingCountsTest extends KpiFeatureTestCase
         $actor = $this->createUserWithRole('Operations', UserType::OPERATIONS_MANAGER);
         $lead = $this->createLeadFor($actor);
         foreach ([0, 1, 2] as $status) {
-            DB::table('lead_refunds')->insert(['id' => (string) Str::uuid(), 'lead_followup_id' => $this->followup($lead), 'status' => $status]);
+            DB::table('lead_refunds')->insert(['id' => (string) Str::uuid(), 'lead_followup_id' => $this->followup($lead), 'status' => $status,
+                'refund_amount' => $status === 1 ? 100 : 0]);
         }
         $payment = (string) Str::uuid();
         DB::table('lead_vendor_payments')->insert(['id' => $payment, 'lead_id' => $lead]);

@@ -254,3 +254,113 @@
     .dark .vf-detail-page .vf-danger-action textarea { border-color: #3a526d; background: #102235; color: #e1ecfa; }
     .dark .vf-detail-page .vf-danger-action { border-color: #673f45; background: #321f27; }
 }
+
+
+#vf-bill-form {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+}
+
+#vf-bill-form [hidden] {
+    display: none !important;
+}
+
+#vf-bill-form .vf-bill-reimbursement {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+
+#vf-bill-form .vf-bill-reimbursement input {
+    appearance: auto;
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    margin: 0;
+    cursor: pointer;
+}
+
+#vf-bill-form .vf-bill-upload-box {
+    border: 1px dashed #94a3b8;
+    border-radius: 10px;
+    padding: 16px;
+}
+
+#vf-bill-form .vf-bill-upload-box label {
+    display: grid;
+    gap: 6px;
+}
+
+#vf-bill-form .vf-bill-upload-box input {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    margin-top: 12px;
+}
+
+#vf-bill-form .vf-bill-list {
+    display: grid;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+#vf-bill-form .vf-bill-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border: 1px solid #94a3b855;
+    border-radius: 8px;
+    padding: 10px;
+}
+
+#vf-bill-form .vf-bill-file-row span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+}
+
+#vf-bill-form .vf-bill-file-row button {
+    flex-shrink: 0;
+}
+
+#vf-bill-count,
+#vf-bill-form .vf-bill-help {
+    margin-top: 10px;
+    font-size: 12px;
+}
+
+#vf-bill-form .vf-bill-exemption {
+    padding: 12px;
+    border: 1px solid #94a3b8;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+#vf-bill-form .vf-bill-error {
+    color: #dc2626;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+#vf-bill-form .vf-bill-submit {
+    width: 100%;
+    justify-content: center;
+}
+
+#vf-bill-form button:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+    #vf-bill-form .vf-bill-upload-box {
+        padding: 12px;
+    }
+
+    #vf-bill-form .vf-bill-file-row {
+        flex-wrap: wrap;
+    }
+}

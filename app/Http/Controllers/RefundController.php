@@ -199,10 +199,19 @@ $requestedStatus = $request->input(
     'pending'
 );
 
+            $actionableRefunds = $requestedStatus === 'complete'
+                ? null
+                : app(\App\Services\Operations\RefundSummaryService::class)
+                    ->actionableCustomerRefunds($rides->pluck('id'));
+
             // Transform data for refund notes
             $refundsData = [];
             $refundProducts = \App\Models\Product::pluck('product', 'id');
             foreach ($rides as $ride) {
+                if ($actionableRefunds !== null && !$actionableRefunds->has($ride->id)) {
+                    continue;
+                }
+
                 $lead = $ride->enquiry;
                 $client = $lead->client ?? null;
                 // $ride is a LeadFollowup with status = 2 (cancelled)
@@ -264,6 +273,10 @@ $visibleQuery = app(
 )
     ->visibleCustomerRefunds()
     ->where('lead_followup_id', $ride->id);
+
+if ($actionableRefunds !== null) {
+    $visibleQuery->whereKey($actionableRefunds->get($ride->id)->id);
+}
 
 if ($refundDateFilter) {
     $visibleQuery->whereDate(
@@ -928,10 +941,10 @@ $response = \Illuminate\Support\Facades\DB::transaction(
         $currentRole,
         &$refundProofPath
     ) {
-        \App\Models\Lead::query()
-            ->whereKey($followup->lead_id)
-            ->lockForUpdate()
-            ->firstOrFail();
+        $lead = \App\Models\Lead::query()->whereKey($followup->lead_id)->lockForUpdate()->firstOrFail();
+        if (app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED) {
+            return response()->json(['success' => false, 'message' => 'Saved refund history is read-only while the ride is completed.'], 409);
+        }
 
         // Recheck settlement AFTER acquiring the lock.
         if (
@@ -1290,9 +1303,10 @@ if ($selectedRefundId) {
                 }
 
                 // Shared locking with the two-step workflow.
-                \App\Models\Lead::whereKey($leadId)
-                    ->lockForUpdate()
-                    ->firstOrFail();
+                $lead = \App\Models\Lead::whereKey($leadId)->lockForUpdate()->firstOrFail();
+                if (app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED) {
+                    return response()->json(['success' => false, 'message' => 'Processing this refund requires an Accounts decision because the ride is completed.'], 409);
+                }
 
                 $refund = LeadRefund::whereKey($refundId)
                     ->lockForUpdate()

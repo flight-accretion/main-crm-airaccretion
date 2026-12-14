@@ -106,6 +106,24 @@ class RideRefundStatusService
         return $result;
     }
 
+    /**
+     * Display only: true when a lead carries customer or vendor refund history
+     * (an assessment, settlement or refund record), so the card keeps showing it
+     * after the booking leaves Cancelled (e.g. a restored Ride Completed status).
+     */
+    public static function hasRefundHistory(array $display): bool
+    {
+        $noHistory = ['No Payment Received', 'No Vendor Settlement', 'Assessment Pending'];
+        foreach (['customer', 'vendor'] as $side) {
+            $label = $display[$side]['label'] ?? null;
+            if ($label !== null && !in_array($label, $noHistory, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @param array $position CustomerRefundWorkflowService::position() */
     private function settlementStatus(
         array $position,

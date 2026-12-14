@@ -25,6 +25,22 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->app->scoped(\App\Services\Attendance\AttendanceCalendarService::class);
         $this->app->scoped(\App\Services\SidebarPendingCounts::class);
+        // One instance per request / queue job, so the customer_payment_reversals
+        // availability check runs once instead of once per payment query.
+        $this->app->scoped(\App\Services\EffectiveCustomerPayments::class);
+        // Automation monitoring keeps per-process state (active runs, worker
+        // identity, current business outcome); these must be singletons.
+        foreach ([
+            \App\Listeners\RecordScheduledTaskExecution::class,
+            \App\Listeners\RecordQueueJobExecution::class,
+            \App\Listeners\RecordWorkerHeartbeat::class,
+            \App\Services\Automation\WorkerHeartbeatService::class,
+            \App\Services\Automation\WorkerContext::class,
+            \App\Services\Automation\MonitoringGuard::class,
+            \App\Services\Automation\AutomationOutcomeRecorder::class,
+        ] as $automationSingleton) {
+            $this->app->singleton($automationSingleton);
+        }
     }
 
     /**
@@ -41,5 +57,23 @@ class AppServiceProvider extends ServiceProvider
         LeadChatMessage::observe(
         LeadChatMessageObserver::class
         );
+
+        // Schema can change inside one process (migrations, tests, a rolled-back
+        // DDL transaction): forget the cached customer_payment_reversals check.
+        $forgetPaymentTableCheck = function (): void {
+            if ($this->app->resolved(\App\Services\EffectiveCustomerPayments::class)) {
+                $this->app->make(\App\Services\EffectiveCustomerPayments::class)->forgetAvailability();
+            }
+        };
+        $events = $this->app['events'];
+        $events->listen(\Illuminate\Database\Events\QueryExecuted::class, function ($query) use ($forgetPaymentTableCheck): void {
+            if (preg_match('/^\s*(create|drop|alter)\s+table\b/i', $query->sql)) {
+                $forgetPaymentTableCheck();
+            }
+        });
+        $events->listen([
+            \Illuminate\Database\Events\TransactionRolledBack::class,
+            \Illuminate\Database\Events\MigrationsEnded::class,
+        ], $forgetPaymentTableCheck);
     }
 }

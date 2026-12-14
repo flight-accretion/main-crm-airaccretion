@@ -105,6 +105,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const nav=page.querySelector('.target-mobile-nav'),more=page.querySelector('#target-mobile-more'),toggle=page.querySelector('#target-more-toggle');
     const sidebar=document.querySelector('.app-sidebar .main-menu'),links=sidebar?[...sidebar.querySelectorAll('a[href]')]:[];
     const authorized=pattern=>links.find(link=>pattern.test(new URL(link.getAttribute('href'),location.href).pathname));
+    // The mobile bottom navigation exists only on pages that render it (Targets, not Incentive Report).
+    if(nav&&more&&toggle){
     for(const [key,pattern] of Object.entries({dashboard:/(?:sales-dashboard|operations(?:\/dashboard)?|hr)\/?$/,followup:/(?:upcoming-follow-up|vendor-followups)\/?$/})){
         const link=nav.querySelector(`[data-target-bottom="${key}"]`),source=authorized(pattern);if(source)link.href=source.href;else link.remove();
     }
@@ -121,5 +123,6 @@ document.addEventListener('DOMContentLoaded', () => {
     toggle.onclick=()=>{more.hidden=!more.hidden;toggle.setAttribute('aria-expanded',String(!more.hidden));};
     document.addEventListener('click',event=>{if(!more.contains(event.target)&&!toggle.contains(event.target))closeMore();});
     document.addEventListener('keydown',event=>{if(event.key==='Escape')closeMore();});
+    }
     syncSettings();if(editor&&page.dataset.openCreate==='1')editor.showModal();
 });

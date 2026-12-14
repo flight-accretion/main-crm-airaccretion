@@ -122,7 +122,9 @@ class ProcessPendingLeadAiScores extends Command
             . $skipped
         );
 
-        return Command::SUCCESS;
+        return $failed > 0
+        ? Command::FAILURE
+        : Command::SUCCESS;
     }
 
     private function hasOlderBlockingScore(

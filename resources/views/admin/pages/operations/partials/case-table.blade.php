@@ -1120,12 +1120,14 @@
         >
             @csrf
 
+            @if(($type ?? '') !== 'cancelled')
             <input
                 type="text"
                 name="note"
                 class="form-control"
                 placeholder="Completion note"
             >
+        @endif
 
             <button
                 type="submit"

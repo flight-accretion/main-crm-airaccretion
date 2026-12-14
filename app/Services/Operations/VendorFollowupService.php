@@ -115,9 +115,15 @@ class VendorFollowupService
         });
     }
 
-    public function reschedule(OperationCase $case, User $user, string $newDate, string $reason): OperationCase
+    public function reschedule(
+    OperationCase $case,
+    User $user,
+    string $newDate,
+    string $reason,
+    ?string $followupKind = null
+): OperationCase
     {
-        return DB::transaction(function () use ($case, $user, $newDate, $reason) {
+        return DB::transaction(function () use ($case, $user, $newDate, $reason, $followupKind) {
             $case = $this->lockOpenCase($case);
             $oldDate = $case->next_followup_at ? $case->next_followup_at->copy() : null;
             $newFollowupDate = Carbon::parse($newDate)->startOfDay();
@@ -135,6 +141,10 @@ class VendorFollowupService
             $metadata['last_reschedule_reason'] = $reason;
             $metadata['last_rescheduled_at'] = now()->toDateTimeString();
             $metadata['last_rescheduled_by'] = $user->id;
+
+            if ($followupKind !== null) {
+    $metadata['last_followup_kind'] = $followupKind;
+}
 
             $case->update([
                 'status' => OperationCase::STATUS_PENDING,
@@ -159,6 +169,7 @@ class VendorFollowupService
                     'old_followup_date' => $oldDate ? $oldDate->toDateString() : null,
                     'new_followup_date' => $newFollowupDate->toDateString(),
                     'reason' => $reason,
+                    'followup_kind' => $followupKind,
                 ]
             );
 

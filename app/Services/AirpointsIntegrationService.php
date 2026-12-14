@@ -206,7 +206,7 @@ class AirpointsIntegrationService
      * @param int $points Points to award
      * @return array Response containing 'success' and 'message'
      */
-    public function createPointClaim($ride, $customerId, $productId, $amount, $points)
+    public function createPointClaim($ride, $customerId, $productId, $amount, $points, ?string $actorId = null)
     {
         try {
             $claimData = [
@@ -216,7 +216,7 @@ class AirpointsIntegrationService
                 'points' => $points,
                 'service_date' => $ride->from_date ? $ride->from_date->format('Y-m-d') : now()->format('Y-m-d'),
                 'ride_uuid' => $ride->id, // Store CRM ride UUID for reference and duplicate prevention
-                'created_by_crm' => auth()->id() ?? null, // CRM user who completed the ride
+                'created_by_crm' => $actorId ?? auth()->id(),
             ];
 
             $url = $this->baseUrl . '/api/point-claims/create';
@@ -229,10 +229,9 @@ class AirpointsIntegrationService
                 'amount' => $amount
             ]);
 
-            // Call Airpoints API (use connect timeout + retries to mitigate transient DNS/connect issues)
+            // A timed-out claim may already exist. Let recovery reconcile it before taking another action.
             $response = Http::withOptions(['connect_timeout' => 10])
                 ->timeout($this->timeout)
-                ->retry(3, 2000)
                 ->post($url, $claimData);
 
             if ($response->successful()) {
@@ -281,7 +280,7 @@ class AirpointsIntegrationService
      * @param float $totalAmount Total ride amount
      * @return array Response containing 'success', 'message', and sync details
      */
-    public function processCompletedRide(LeadRide $ride, $totalAmount)
+    public function processCompletedRide(LeadRide $ride, $totalAmount, ?string $actorId = null)
     {
         try {
             // Load necessary relationships (only proper relationships)
@@ -374,7 +373,8 @@ class AirpointsIntegrationService
                 $customerSync['customer_id'],
                 $productSync['product_id'],
                 $totalAmount,
-                $points
+                $points,
+                $actorId
             );
 
             if (!$pointClaimResult['success']) {
@@ -513,11 +513,11 @@ class AirpointsIntegrationService
                     'ride_uuid' => $rideUuid
                 ]);
 
-            if ($response->successful()) {
-                $data = $response->json();
+            $data = $response->json();
+            if ($response->successful() && is_bool($data['synced'] ?? null)) {
                 return [
                     'success' => true,
-                    'synced' => $data['synced'] ?? false,
+                    'synced' => $data['synced'],
                     'point_claim_id' => $data['point_claim_id'] ?? null
                 ];
             }

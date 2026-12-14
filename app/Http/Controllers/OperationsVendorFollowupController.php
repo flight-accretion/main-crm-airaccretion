@@ -15,6 +15,7 @@ use App\Services\Operations\VendorBillFollowupService;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use function App\Helpers\getRepresentativeIds;
 
 class OperationsVendorFollowupController extends Controller
 {
@@ -170,12 +171,24 @@ class OperationsVendorFollowupController extends Controller
     {
         $this->abortUnlessCanManage($request);
         $this->abortUnlessVendorFollowup($case);
+        
         $data = $request->validate([
             'followup_date' => ['required', 'date', 'after_or_equal:today'],
             'reason' => ['required', 'string', 'max:5000'],
+            'followup_kind' => [
+                'sometimes',
+                'required',
+                \Illuminate\Validation\Rule::in(['timeslot', 'refund']),
+            ],
         ]);
 
-        $service->reschedule($case, $request->user(), $data['followup_date'], $data['reason']);
+        $service->reschedule(
+            $case,
+            $request->user(),
+            $data['followup_date'],
+            $data['reason'],
+            $data['followup_kind'] ?? null
+        );
 
         return back()->with('success', 'Vendor Follow-up rescheduled.');
     }
@@ -196,31 +209,90 @@ class OperationsVendorFollowupController extends Controller
         return back()->with('success', 'Vendor Follow-up completed.');
     }
 
-        public function completeBill(Request $request, OperationCase $case, VendorBillFollowupService $service)
-    {
+    public function completeBill(
+        Request $request,
+        OperationCase $case,
+        VendorBillFollowupService $service
+    ) {
         $this->abortUnlessCanManage($request);
-        $this->abortUnlessVendorFollowup($case);
-        abort_unless(data_get($case->metadata, 'kind') === VendorBillFollowupService::KIND, 404);
 
-        $data = $request->validate([
-            'reimbursment_from_customer' => ['nullable', 'boolean'],
-            'vendor_bill' => [
-                'required_unless:reimbursment_from_customer,1',
-                'nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:10240',
+        $this->abortUnlessVendorFollowup($case);
+
+        abort_unless(
+            data_get($case->metadata, 'kind')
+                === VendorBillFollowupService::KIND,
+            404
+        );
+
+        $request->validate([
+            'reimbursment_from_customer' => [
+                'nullable',
+                'boolean',
             ],
+        ]);
+
+        $reimbursement = $request->boolean(
+            'reimbursment_from_customer'
+        );
+
+        if ($reimbursement) {
+            $service->complete(
+                $case,
+                $request->user(),
+                [],
+                true
+            );
+
+            return back()->with(
+                'success',
+                'Vendor bill follow-up completed.'
+            );
+        }
+
+        // Preserve compatibility with existing single-file requests.
+        $files = $request->file('vendor_bill');
+
+        if ($files instanceof \Illuminate\Http\UploadedFile) {
+            $request->files->set('vendor_bill', [$files]);
+        }
+
+        $request->validate([
+            'vendor_bill' => [
+                'required',
+                'array',
+                'min:1',
+                'max:10',
+            ],
+           'vendor_bill.*' => [
+            'required',
+            'file',
+            'mimes:pdf,jpg,jpeg,png',
+            'max:10240',
+           ],
+        ], [
+            'vendor_bill.required' =>
+                'Please upload at least one vendor bill.',
+            'vendor_bill.max' =>
+                'You can upload a maximum of 10 vendor bills.',
+            'vendor_bill.*.max' =>
+                'Each vendor bill must not exceed 10 MB.',
+            'vendor_bill.*.mimes' =>
+                'Only PDF, JPG, JPEG and PNG files are supported.',
         ]);
 
         $service->complete(
             $case,
             $request->user(),
-            $request->file('vendor_bill'),
-            $request->boolean('reimbursment_from_customer')
+            $request->file('vendor_bill', []),
+            false
         );
 
-        return back()->with('success', 'Vendor bill follow-up completed.');
+        return back()->with(
+            'success',
+            'Vendor bill follow-up completed.'
+        );
     }
 
-   
         public function downloadBill(
             Request $request,
             OperationCase $case

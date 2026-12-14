@@ -42,5 +42,5 @@
         <nav id="target-mobile-more" aria-label="More navigation" hidden></nav>
     @endunless
 </div>
-<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=3" defer></script>
+<script src="{{ asset('assets/admin/js/crm/targets.js') }}?v=4" defer></script>
 @endsection

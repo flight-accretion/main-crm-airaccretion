@@ -86,7 +86,11 @@ private function authorizeCorrection(): void
         $this->authorizeUser();
         $ride = $this->ride($rideId);
         $lead = Lead::findOrFail($ride->lead_id);
-        $this->currentCancelledFollowup($lead);
+        $status = app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead);
+        $readOnly = $status === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED;
+        if (!$readOnly) {
+            $this->currentCancelledFollowup($lead);
+        }
         $settlement = CustomerRefundSettlement::with('transactions')
             ->where('lead_id', $lead->id)->first();
         $paid = $workflow->approvedPaidForFollowups($lead->leadFollowups()->pluck('id'));
@@ -100,6 +104,10 @@ $legacyRefunds = LeadRefund::whereIn(
 ->get();
 
 $legacy = $legacyRefunds->isNotEmpty();
+
+        if ($readOnly && !$settlement && !$legacy) {
+            $this->currentCancelledFollowup($lead);
+        }
 
 $oldRefund = $legacyRefunds->count() === 1
     ? $legacyRefunds->first()
@@ -150,19 +158,20 @@ $safeLegacy = $oldRefund
                 ? $legacyValues
                 : null,
 
-            'legacy_adoptable' => (bool) (
-                !$settlement && $safeLegacy
-            ),
+            'legacy_adoptable' => !$readOnly && !$settlement && (bool) $safeLegacy,
+            'read_only' => $readOnly,
 
-            'can_correct_payment' => $canCorrectPayment,
+            'can_correct_payment' => !$readOnly && $canCorrectPayment,
 
-            'message' => !$settlement && $legacy
+            'message' => $readOnly
+                ? 'Saved refund history is read-only while the ride is completed.'
+                : (!$settlement && $legacy
                 ? (
                     $safeLegacy
                         ? 'Customer cancellation details are already saved. Review the details below and select Confirm Saved Cancellation to continue refund processing.'
                         : 'Customer refund details are already recorded. You can view them below. Please ask Accounts to review this record before making changes.'
                 )
-                : null,
+                : null),
         ]);
     }
 
@@ -705,6 +714,10 @@ if ($failed) {
 
         $snapshot = DB::transaction(function () use ($ride, $data, $workflow) {
             $lead = Lead::whereKey($ride->lead_id)->lockForUpdate()->firstOrFail();
+            $status = app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead);
+            if ($status === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED) {
+                throw ValidationException::withMessages(['refund' => 'Saved refund history is read-only while the ride is completed.']);
+            }
             $settlement = CustomerRefundSettlement::where('lead_id', $lead->id)
                 ->lockForUpdate()->firstOrFail();
             $transaction = CustomerRefundTransaction::whereKey($data['transaction_id'])

@@ -11,6 +11,18 @@ class CustomerPaymentReversal extends Model
     protected $guarded = [];
     protected $casts = ['amount' => 'decimal:2', 'created_at' => 'datetime', 'context' => 'array'];
 
+    /**
+     * T-064: a Super Admin "Delete Payment" is stored in this same ledger with
+     * context.action = deletion. Rows without the marker (every historical row)
+     * are reversals. Both kinds exclude the installment from effective totals.
+     */
+    public const ACTION_DELETION = 'deletion';
+
+    public function isDeletion(): bool
+    {
+        return ($this->context['action'] ?? null) === self::ACTION_DELETION;
+    }
+
     public function actor()
     {
         return $this->belongsTo(User::class, 'actor_id');

@@ -7,6 +7,7 @@ use App\Models\OperationCase;
 use App\Models\OperationCaseActivity;
 use App\Models\User;
 use App\Models\UserType;
+use App\Services\Attendance\AttendanceSummaryService;
 use App\Services\Kpi\KpiDashboardService;
 use App\Services\Kpi\KpiDataScopeService;
 use App\Services\Kpi\KpiWorkDoneService;
@@ -19,7 +20,8 @@ class HrDashboardDataService
     public function __construct(
         private KpiDataScopeService $scope,
         private KpiDashboardService $kpi,
-        private KpiWorkDoneService $salesWork
+        private KpiWorkDoneService $salesWork,
+        private AttendanceSummaryService $attendanceSummary
     ) {}
 
     public function forDashboard(User $actor, Request $request, array $filter): array
@@ -85,28 +87,61 @@ class HrDashboardDataService
         return ['attendanceSummary' => $attendance['summary'], 'departmentRows' => $departments];
     }
 
+    /**
+     * HR attendance summary (T-057): the shared, KPI-aligned calculation
+     * (AttendanceSummaryService), identical to Owner attendance and to the
+     * sales_attendance / operations_attendance KPI for the same employees and
+     * period. Active employees only. Present / absent count only each
+     * employee's scheduled working days; work on an off day is shown
+     * separately; a missing record is never absence and is counted only where
+     * completeness can be confirmed. Raw records are not changed.
+     */
     public function attendance(array $userIds, Carbon $from, Carbon $to): array
     {
-        $records = AttendanceRecord::query()->whereIn('user_id', $userIds)
-            ->whereBetween('attendance_date', [$from->toDateString(), $to->toDateString()])
-            ->orderByDesc('updated_at')->get(['user_id', 'attendance_date', 'raw_status', 'in_time', 'updated_at'])
-            ->unique(fn ($row) => $row->user_id . '|' . $row->attendance_date->toDateString());
-        $single = $from->isSameDay($to);
-        $summary = ['present' => 0, 'recorded' => $records->count(), 'staff' => count($userIds), 'missing' => 0];
-        $byUser = $records->groupBy('user_id');
+        $timezone = AttendanceSummaryService::TIMEZONE;
+        $start = Carbon::parse($from->toDateString(), $timezone)->startOfDay();
+        $requestedEnd = Carbon::parse($to->toDateString(), $timezone)->startOfDay();
+        $end = $requestedEnd->copy()->min(Carbon::now($timezone)->startOfDay()); // never future dates
+        $active = $this->attendanceSummary->activeUserIds($userIds);
+        $latest = $this->attendanceSummary->latestAvailableDate($active);
+        $rows = $start->lte($end)
+            ? $this->attendanceSummary->employeeRows($active, $start, $end, $latest)->keyBy('user_id')
+            : collect();
+
+        $summary = $this->attendanceSummary->totals($rows) + [
+            'staff' => count($active),
+            'scheduled' => 0,
+            'latest_available_date' => $latest,
+            'completeness' => $this->attendanceSummary->completeness($rows, $latest, $end->toDateString()),
+        ];
+        $summary['scheduled'] = $summary['present'] + $summary['absent'];
+
+        $single = $start->isSameDay($requestedEnd);
+        $rawStatus = $single && $rows->isNotEmpty()
+            ? AttendanceRecord::query()->whereIn('user_id', $rows->keys()->all())->whereDate('attendance_date', $start->toDateString())
+                ->pluck('raw_status', 'user_id')->mapWithKeys(fn ($status, $id) => [(string) $id => $status])
+            : collect();
+
         $users = [];
         foreach ($userIds as $userId) {
-            $rows = $byUser->get($userId, collect());
-            $present = $rows->filter(fn ($row) => $this->attendanceStatus($row)['label'] === 'Present')->count();
-            $summary['present'] += $present;
-            $summary['missing'] += max(0, $from->diffInDays($to) + 1 - $rows->count());
-            $users[$userId] = $single
-                ? ($rows->isEmpty() ? ['label' => 'Not Available', 'tone' => 'neutral'] : $this->attendanceStatus($rows->first()))
-                : ['label' => $rows->isEmpty() ? 'Not Available' : $present . ' / ' . $rows->count() . ' days', 'tone' => 'neutral'];
+            $row = $rows->get((string) $userId);
+            if ($single) {
+                $category = $row['days'][$start->toDateString()] ?? null;
+                $users[$userId] = $this->attendanceLabel($category, $rawStatus->get((string) $userId));
+                continue;
+            }
+            if (!$row || ($row['recorded'] === 0 && $row['not_received'] === 0)) {
+                $users[$userId] = ['label' => 'Not Available', 'tone' => 'neutral'];
+                continue;
+            }
+            $label = $row['present'] . ' / ' . ($row['present'] + $row['absent']) . ' days';
+            if ($row['off_day_worked'] > 0) $label .= ' · ' . $row['off_day_worked'] . ' off-day';
+            if ($row['not_received'] > 0) $label .= ' · ' . $row['not_received'] . ' no record';
+            $users[$userId] = ['label' => $label, 'tone' => 'neutral'];
         }
+
         return ['summary' => $summary, 'users' => $users];
     }
-
     public function incentiveSummary(Carbon $period): array
     {
         $targets = \App\Models\Target::where('year', $period->year)->where('month', $period->month)
@@ -125,27 +160,25 @@ class HrDashboardDataService
             'earning'=>$amounts->filter(fn ($amount) => $amount > 0)->count(), 'error'=>null];
     }
 
-    private function attendanceStatus(AttendanceRecord $record): array
+    /** One day's label, from the same category the KPI-aligned summary counted. */
+    private function attendanceLabel(?string $category, ?string $rawStatus): array
     {
-        $status = strtoupper(trim((string) $record->raw_status));
-        if (in_array($status, ['A', 'ABSENT'], true)) {
-            return ['label' => 'Absent', 'tone' => 'red'];
+        switch ($category) {
+            case 'present': return ['label' => 'Present', 'tone' => 'green'];
+            case 'absent': return ['label' => 'Absent', 'tone' => 'red'];
+            case 'off_day_worked': return ['label' => 'Worked on off day', 'tone' => 'blue'];
+            case 'leave': return ['label' => 'On leave', 'tone' => 'amber'];
+            case 'half_day': return ['label' => 'Half day', 'tone' => 'amber'];
+            case 'holiday': return ['label' => 'Holiday', 'tone' => 'neutral'];
+            case 'weekly_off': return ['label' => 'Weekly off', 'tone' => 'neutral'];
+            case 'not_received': return ['label' => 'No record', 'tone' => 'neutral'];
+            case 'other':
+                // Not recognised by the KPI rule: show the actual code, never guess.
+                $status = strtoupper(trim((string) $rawStatus));
+                return ['label' => ($status !== '' ? $status : 'Blank status') . ' (not counted)', 'tone' => 'neutral'];
+            default: return ['label' => 'Not Available', 'tone' => 'neutral'];
         }
-        if (in_array($status, ['L', 'LEAVE', 'CL', 'SL', 'PL', 'EL', 'ML', 'LOP'], true)) {
-            return ['label' => 'On leave', 'tone' => 'amber'];
-        }
-        if (in_array($status, ['HD', 'HALF DAY', 'HALF-DAY'], true)) {
-            return ['label' => 'Half day', 'tone' => 'amber'];
-        }
-        if (in_array($status, array_merge(['WO', 'W/O', 'OFF', 'HOLIDAY', 'H', 'HLD'], config('kpi.attendance.non_scheduled_statuses', [])), true)) {
-            return ['label' => in_array($status, ['H', 'HLD', 'HOLIDAY'], true) ? 'Holiday' : 'Weekly off', 'tone' => 'neutral'];
-        }
-        if ($record->in_time || in_array($status, ['P', 'PRESENT', 'MIS'], true)) {
-            return ['label' => 'Present', 'tone' => 'green'];
-        }
-        return ['label' => $status !== '' ? $status : 'Not Available', 'tone' => 'neutral'];
     }
-
     public function operationsWork(array $userIds, Carbon $from, Carbon $to): array
     {
         $completed = OperationCase::query()->whereIn('completed_by', $userIds)

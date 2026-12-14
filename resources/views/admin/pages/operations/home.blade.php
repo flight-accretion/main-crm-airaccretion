@@ -94,7 +94,7 @@
                 </strong>
 
                 <p>
-                    Customer Balance Amount
+                    Pending Amount
                     &#8377;{{ number_format($partPaidBalance, 2) }}
                     <br>
                     Approved payments vs booking total

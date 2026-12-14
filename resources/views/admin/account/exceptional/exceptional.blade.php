@@ -79,7 +79,7 @@
                                 <th>Phone</th>
                                 <th>Service Date</th>
                                 <th>Customer Received Amount / Total Customer Amount</th>
-                                <th>Customer Balance</th>
+                                <th>Customer Balance (Signed)</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
@@ -99,7 +99,7 @@
                                     <td class="text-center" data-label="Phone">{{ $p->phone_number }}</td>
                                     <td class="text-center" data-label="Service Date">{{ $p->from_date ? \Carbon\Carbon::parse($p->from_date)->format('d-m-Y') : 'N/A' }}</td>
                                     <td class="text-center" data-label="Customer Received Amount / Total Customer Amount"><strong>₹{{ number_format($p->received_amount,2) }} / ₹{{ number_format($p->total_amount,2) }}</strong></td>
-                                    <td class="text-center ex-balance" data-label="Customer Balance">₹{{ number_format($p->balance,2) }}</td>
+                                    <td class="text-center ex-balance" data-label="Customer Balance (Signed)">₹{{ number_format($p->balance,2) }}</td>
                                     <td data-label="Actions">
                                         <div class="flex gap-2">
                                             {{-- Add to Sales button --}}

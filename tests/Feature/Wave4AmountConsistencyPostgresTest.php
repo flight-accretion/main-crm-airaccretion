@@ -662,9 +662,10 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame(1, substr_count($html, '<span class="ow-kpi-label">Booking Profit/Loss</span>'));
         $this->assertStringNotContainsString('Commission earned', $html);
         $this->assertMatchesRegularExpression(
-            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Earned Revenue Profit/Loss Report"~', $html);
+            '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open booking profitability in the Profit and Loss Report"~', $html);
         $this->assertMatchesRegularExpression(
             '~<a\s[^>]*href="'.preg_quote($profitLossUrl, '~').'"[^>]*aria-label="Open Booking Profit/Loss in the Profit and Loss Report"~', $html);
+        $this->assertStringContainsString('Effective approved receipts capped at chargeable revenue, less adjusted vendor cost', $html);
         $this->assertStringContainsString('class="ow-grid ow-kpi-row"', $html);
 
         // Booking profit uses chargeable revenue. Earned-revenue profit uses the lesser of cash and chargeable revenue.

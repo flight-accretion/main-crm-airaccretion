@@ -7,7 +7,7 @@
             ? route('admin.operations.followups.store', $operationCase)
             : (isset($lead) ? route('admin.leads.follow-up.store', $lead->id) : route('admin.clients.follow-up.store', $client->id));
     @endphp
-    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v1={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
+    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v2={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
     <!-- Page Header -->
     <div class="block justify-between page-header md:flex">
         <div class="flex items-center gap-3 flex-wrap">
@@ -82,7 +82,7 @@
                         <span><strong>Travel:</strong> {{ $clientInfo['trip_from'] ?? 'Not scheduled' }}</span>
                     </div>
                     <div class="lw-lead-badges">
-                        <span class="lw-pill lw-pill--green">{{ \App\Models\LeadFollowup::statusLabels()[app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead)] ?? 'Initiated' }}</span>
+                        <span class="lw-pill lw-pill--green">{{ app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatusLabel($lead, 'Initiated') }}</span>
                         <span class="lw-pill lw-pill--blue">{{ $clientInfo['passengers'] ?? 0 }} passengers</span>
                         @if(!empty($clientInfo['occasion']) && $clientInfo['occasion'] !== 'N/A')
                             <span class="lw-pill lw-pill--amber">{{ $clientInfo['occasion'] }}</span>
@@ -280,23 +280,11 @@
 @php
     $travelUser = auth()->user();
 
-    $travelRole = \App\Models\UserType::authorizationRole(
-        $travelUser?->userType?->user_type
-    );
-
-    $allowedTravelRoles = array_merge(
-        \App\Models\UserType::OPERATIONS_ROLES,
-        [\App\Models\UserType::SUPER_ADMIN]
-    );
-
+    // T-064: same authority as ClientController::destroyTravelSegment (effective payments + voucher).
     $canManageTravelSegmentsAfterPayment =
         $travelUser
-        && in_array($travelRole, $allowedTravelRoles, true)
-        && (
-            app(\App\Services\LeadStatusTransitionService::class)
-                ->hasApprovedPayment($lead)
-            || $lead->vouchers()->exists()
-        );
+        && app(\App\Services\LeadStatusTransitionService::class)
+            ->canManageTravelSegmentsAfterPayment($lead, $travelUser);
 @endphp
 
 <div class="lw-travel-list mt-3">
@@ -562,13 +550,6 @@
                     $pendingAmount = max(0, $lastTotalAmountForPending - $approvedPaidSum);
                 @endphp
 
-                <form id="followup-form" class="ti-custom-validation" method="POST"
-                    action="{{ $followupFormAction }}"
-                    enctype="multipart/form-data" novalidate>
-                    @csrf
-                    @if($operationsMode && $operationCase)
-                        <input type="hidden" name="operation_case_id" value="{{ $operationCase->id }}">
-                    @endif
                     <div class="box-body">
                         <div class="grid grid-cols-12 gap-6">
                             <!-- Services Section -->
@@ -578,7 +559,7 @@
                             </div>
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label for="number_of_passengers" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Number OF Passengers</label>
-                                <input type="number" min="1" name="number_of_passengers" id="number_of_passengers"
+                                <input type="number" min="1" name="number_of_passengers" id="number_of_passengers" form="followup-form"
                                     class="ti-form-input rounded-sm form-control-sm" value="{{ old('number_of_passengers', $clientInfo['passengers'] === 'N/A' ? '' : $clientInfo['passengers']) }}"
                                     {{ $operationsMode ? 'disabled' : '' }}>
                                 @error('number_of_passengers')
@@ -587,7 +568,7 @@
                             </div>
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label for="occasion" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Occasion</label>
-                                <input type="text" name="occasion" id="occasion"
+                                <input type="text" name="occasion" id="occasion" form="followup-form"
                                     class="ti-form-input rounded-sm form-control-sm" value="{{ old('occasion', $clientInfo['occasion'] === 'N/A' ? '' : $clientInfo['occasion']) }}"
                                     {{ $operationsMode ? 'disabled' : '' }}>
                                 @error('occasion')
@@ -597,7 +578,7 @@
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label for="services"
                                     class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Services</label>
-                                <select class="ti-form-select rounded-sm !py-2 !px-3" name="services[]" id="services"
+                                <select class="ti-form-select rounded-sm !py-2 !px-3" name="services[]" id="services" form="followup-form"
                                     multiple {{ $operationsMode ? 'disabled' : '' }}>
                                     @php
                                         $selectedServicesOld = old('services', $selectedServices ?? []);
@@ -622,6 +603,13 @@
         </div>
         <div id="workspace-followup-form" class="xl:col-span-12 col-span-12 lead-workspace-add-followup">
             <div class="box lw-followup-card">
+                <form id="followup-form" class="ti-custom-validation" method="POST"
+                    action="{{ $followupFormAction }}"
+                    enctype="multipart/form-data" novalidate>
+                    @csrf
+                    @if($operationsMode && $operationCase)
+                        <input type="hidden" name="operation_case_id" value="{{ $operationCase->id }}">
+                    @endif
                 <div class="box-header lw-followup-head justify-between">
                     <div class="box-title">
                         Add Follow Up
@@ -872,7 +860,7 @@
                         <!-- Pending Amount (non-editable) - shown for payment statuses -->
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12"
                             id="pending_amount_container" style="display: none;">
-                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Balance Amount</label>
+                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Pending Amount</label>
                             <input type="text" readonly id="pending_amount_display"
                                 class="form-control rounded-sm form-control-sm cursor-not-allowed"
                                 value="₹{{ number_format($pendingAmount, 2) }}" style="background-color: lightgray;">
@@ -964,13 +952,13 @@
                             <div class="lw-field">
                                 <label for="services-editor-products">Products</label>
                                 <input type="search" class="lw-select-search" data-filter-select="services-editor-products" placeholder="Search products">
-                                @php($selectedWorkspaceProductId = old('product_ids.0', $workspaceProductIds[0] ?? null))
+                                @php $selectedWorkspaceProductId = old('product_ids.0', $workspaceProductIds[0] ?? null); @endphp
                                 <select id="services-editor-products" name="product_ids[]" required>@foreach($workspaceProducts as $product)<option value="{{ $product->id }}" {{ (string) $product->id === (string) $selectedWorkspaceProductId ? 'selected' : '' }}>{{ $product->product }}</option>@endforeach</select>
                             </div>
                             <div class="lw-field">
                                 <label for="services-editor-services">Services</label>
                                 <input type="search" class="lw-select-search" data-filter-select="services-editor-services" placeholder="Search services">
-                                @php($selectedWorkspaceServiceId = old('service_ids.0', $workspaceServiceIds[0] ?? null))
+                                @php $selectedWorkspaceServiceId = old('service_ids.0', $workspaceServiceIds[0] ?? null); @endphp
                                 <select id="services-editor-services" name="service_ids[]" {{ $selectedWorkspaceProductId ? '' : 'disabled' }}><option value="">Select a service</option>@foreach($workspaceServices as $service)<option value="{{ $service->id }}" {{ (string) $service->id === (string) $selectedWorkspaceServiceId ? 'selected' : '' }}>{{ $service->service }}</option>@endforeach</select>
                             </div>
                         </div>
@@ -1003,28 +991,47 @@
                         {{ trim(strip_tags((string) $followup->followup_note)) ?: 'Follow-up recorded' }}
                     </strong>
 
-                    @if(in_array((int) $followup->status, [
-                        \App\Models\LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
-                        \App\Models\LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
-                    ], true))
-                        <span class="lw-pill">
-                            {{ $followup->statusLabel() }}
-                        </span>
-                    @endif
+                  @php
+                    $isFullPayment = (int) $followup->status
+                        === \App\Models\LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED;
+
+                    $isPartialPayment = (int) $followup->status
+                        === \App\Models\LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED;
+                @endphp
+
+                @if($isFullPayment || $isPartialPayment)
+                    <span class="lw-pill lw-history-payment-status {{ $isFullPayment ? 'lw-pill--green' : 'lw-pill--amber' }}">
+                        {{ $followup->statusLabel() }}
+                    </span>
+                @endif
                      {{-- Existing payment approval/rejection records --}}
-                        @php($reversalsAvailable ??= \App\Support\PaymentReversalPresenter::available())
-                        @php($canViewAuditAccounts ??= \App\Support\LeadDetailAccess::canViewAccountsActivity(auth()->user()))
+                        @php $reversalsAvailable ??= \App\Support\PaymentReversalPresenter::available(); @endphp
+                        @php $canViewAuditAccounts ??= \App\Support\LeadDetailAccess::canViewAccountsActivity(auth()->user()); @endphp
                         @foreach(($followup->relationLoaded('paymentAuditHistory') ? $followup->paymentAuditHistory : ($followup->paymentAuditTrail ?? collect())) as $audit)
-                            @php($auditReversal = \App\Support\PaymentReversalPresenter::details($audit, $reversalsAvailable))
+                            @php $auditReversal = \App\Support\PaymentReversalPresenter::details($audit, $reversalsAvailable); @endphp
                             <div class="lw-history-meta {{ $auditReversal['reversed'] ? 'is-reversed' : '' }}" @if($auditReversal['reversed']) data-reversed="1" style="opacity:.7" @endif>
+                                @php
+                                    $paymentReviewLabel = trim((string) $audit->statusLabel());
+                                    $paymentReviewStatus = strtolower($paymentReviewLabel);
+
+                                    $paymentReviewColor = match ($paymentReviewStatus) {
+                                        'approved' => 'lw-pill--green',
+                                        'rejected' => 'lw-pill--red',
+                                        'pending', 'under review' => 'lw-pill--amber',
+                                        default => 'lw-pill--blue',
+                                    };
+                                @endphp
+
                                 <span>Payment Review:</span>
-                                <strong>{{ $audit->statusLabel() }}</strong>
+                                <span class="lw-pill lw-history-review-status {{ $paymentReviewColor }}">
+                                    {{ $paymentReviewLabel }}
+                                </span>
                                 @if($auditReversal['reversed'])
-                                    <span class="lw-pill lw-pill--amber">Reversed</span>
+                                    <span class="lw-pill {{ $auditReversal['deleted'] ? 'lw-pill--red' : 'lw-pill--amber' }}">{{ $auditReversal['deleted'] ? 'Deleted' : 'Reversed' }}</span>
                                     @if($canViewAuditAccounts)
                                         <span><s>&#8377;{{ number_format((float) $audit->paid_amount, 2) }}</s>
                                             {{ optional($audit->paid_date)->format('d M Y') }}{{ $audit->payment_reference ? ' · ref ' . $audit->payment_reference : '' }}
-                                            · reversed {{ optional($auditReversal['reversed_at'])->format('d M Y, H:i') }}
+                                            · {{ $auditReversal['deleted'] ? 'deleted' : 'reversed' }} {{ optional($auditReversal['reversed_at'])->format('d M Y, H:i') }}
                                             {{ $auditReversal['reversed_by_name'] ? 'by ' . $auditReversal['reversed_by_name'] : '' }}{{ $auditReversal['reversed_by_role'] ? ' (' . $auditReversal['reversed_by_role'] . ')' : '' }}
                                             · Reason: {{ $auditReversal['reversal_reason'] }}</span>
                                     @endif
@@ -1046,14 +1053,18 @@
                         </span>
                     </div>
 
-                    <div class="lw-history-meta">
-                        Next Follow-up:
+                    <div class="lw-history-meta lw-history-next-date">
+                    <i class="ri-calendar-event-line" aria-hidden="true"></i>
+                    <span>Next Follow-up:</span>
+
+                    <strong>
                         @if($followup->next_followup_date)
                             {{ \Illuminate\Support\Carbon::parse($followup->next_followup_date)->format('d M Y, h:i A') }}
                         @else
                             Not Set
                         @endif
-                    </div>
+                    </strong>
+                </div>
                 </article>
                 @empty
                     <p class="text-sm text-gray-500 mb-0">No follow-up history found.</p>
@@ -1569,44 +1580,9 @@
                                                         @endif
 
 
-                                                        {{-- Delete Payment Follow-up --}}
-                                                        @if (
-                                                            auth()->user()
-                                                            &&
-                                                            auth()->user()->isSuperAdmin()
-                                                            &&
-                                                            in_array(
-                                                                $followup->status,
-                                                                [3, 4]
-                                                            )
-                                                        )
-
-                                                            <div class="xl:col-span-2 col-span-12">
-
-                                                                <button
-                                                                    type="button"
-                                                                    class="
-                                                                        text-sm
-                                                                        text-danger
-                                                                        delete-followup-btn
-                                                                    "
-                                                                    data-delete-url="{{
-                                                                        route(
-                                                                            'admin.followups.destroy',
-                                                                            $followup->id
-                                                                        )
-                                                                    }}"
-                                                                >
-
-                                                                    <i class="ri-delete-bin-5-line"></i>
-
-                                                                    Delete Followup
-
-                                                                </button>
-
-                                                            </div>
-
-                                                        @endif
+                                                        {{-- T-064: the "Delete Followup" button was removed. Its endpoint
+                                                             (admin.followups.destroy) always returns 409 for every role;
+                                                             a wrong approved payment is corrected with Void Payment on Payment Review. --}}
 
                                                     </div>
 
@@ -2061,7 +2037,7 @@
 
                                                     @elseif($followup->status === 5)
 
-                                                        Completed
+                                                        {{ \App\Models\LeadFollowup::statusLabels()[\App\Models\LeadFollowup::STATUS_RIDE_COMPLETED] }}
 
                                                     @elseif($followup->status === 6)
 
@@ -3468,11 +3444,12 @@
                 // Use current total if available, otherwise fallback to initial pending calc
                 const enteredTotal = totalAmountInput.value.trim();
 
-                const currentTotal = enteredTotal === ''
-                    ? Number(initialPendingAmount) || 0
-                    : Number(enteredTotal);
+                // Without a complete total, show the server's Pending Amount as-is:
+                // it already has approved receipts deducted.
                 const approved = parseFloat(approvedPaidSum) || 0;
-                let pending = currentTotal - approved;
+                let pending = enteredTotal === ''
+                    ? Number(initialPendingAmount) || 0
+                    : Number(enteredTotal) - approved;
                 if (isNaN(pending) || pending < 0) pending = 0;
 
                 // Update DOM
@@ -3914,8 +3891,16 @@ function reconcileManualBookingTotal(manualTotal) {
                 @json(isset($lead) && \App\Models\LeadFollowup::latestPricingSnapshot((string) $lead->id) !== null);
 
             pricingActionInput?.form?.addEventListener('submit', () => {
-                const selectionChanged = pricingSelectionTouched && pricingSelectionBaseline !== null
-                    && pricingSelectionKey() !== pricingSelectionBaseline;
+            if (
+                statusSelect?.value === '5'
+                && document.getElementById('ride_completion_fields')
+            ) {
+                pricingActionInput.value = 'preserve';
+                return;
+            }
+
+            const selectionChanged = pricingSelectionTouched && pricingSelectionBaseline !== null
+                && pricingSelectionKey() !== pricingSelectionBaseline;
 
                 const selectedStatus = statusSelect?.value;
                 const isPayment = selectedStatus === '3' || selectedStatus === '4';
@@ -3961,11 +3946,25 @@ function reconcileManualBookingTotal(manualTotal) {
                     paymentMethodInput.required = true;
                     paidDateInput.required = true;
 
-                    isManualTotalEdited = false;
+                    // Until pricing is revised the server keeps the stored booking total
+                    // (pricing_action=preserve), so the total and Customer Balance shown
+                    // must stay on that stored total instead of the rebuilt rows.
+                    const pricingUnrevised = hasSavedPricingSnapshot && !pricingValueEdited
+                        && !(pricingSelectionTouched && pricingSelectionBaseline !== null
+                            && pricingSelectionKey() !== pricingSelectionBaseline);
+                    const keepStoredTotal = pricingUnrevised
+                        && lastFollowupTotalAmount !== null && lastFollowupTotalAmount !== undefined;
+                    isManualTotalEdited = keepStoredTotal;
 
                     // ALWAYS rebuild the service breakdown table when switching to payment status
                     // This ensures discounts from last followup are loaded
                     buildServiceBreakdownTable();
+                    if (keepStoredTotal) {
+                        const storedTotal = parseFloat(lastFollowupTotalAmount) || 0;
+                        totalAmountInput.value = storedTotal.toFixed(2);
+                        totalFinalAmountDisplay.textContent = `₹${storedTotal.toFixed(2)}`;
+                        updatePendingDisplay();
+                    }
                 } else {
                     serviceBreakdownContainer.style.display = 'none';
                     receivedAmountField.style.display = 'none';
@@ -3984,10 +3983,19 @@ function reconcileManualBookingTotal(manualTotal) {
                     paidDateInput.value = '';
                 }
 
-                // Hide Next Follow Up when status is Cancelled (2) or Full payment (3)
+               // Hide Next Follow Up for cancellation, full payment
+                // and authorized ride completion.
                 const nextFollowupContainer = document.getElementById('next_followup_field');
                 const nextFollowupInput = document.getElementById('next_followup_date');
-                const hideNextFollowup = selectedStatus === '2' || selectedStatus === '3';
+
+                const isRideCompletion =
+                    selectedStatus === '5'
+                    && !!document.getElementById('ride_completion_fields');
+
+                const hideNextFollowup =
+                    selectedStatus === '2'
+                    || selectedStatus === '3'
+                    || isRideCompletion;
                 if (nextFollowupContainer) {
                     nextFollowupContainer.style.display = hideNextFollowup ? 'none' : 'block';
                     if (nextFollowupInput) {
@@ -4216,24 +4224,95 @@ function reconcileManualBookingTotal(manualTotal) {
             const noAnswerCheckbox = document.getElementById('customer_not_picked_up');
             const notesInput = document.getElementById('notes');
 
-            function syncNoAnswerUi() {
+           function syncNoAnswerUi() {
                 if (!noAnswerCheckbox || !notesInput) return;
 
-                if (noAnswerCheckbox.checked) {
-                    notesInput.required = false;
+                const isRideCompletion =
+                    statusSelect?.value === '5'
+                    && !!document.getElementById('ride_completion_fields');
 
-                    if (!notesInput.value.trim()) {
-                        notesInput.placeholder =
-                            'Optional note, e.g. called customer; no answer.';
-                    }
-                } else {
+                if (isRideCompletion) {
+                    noAnswerCheckbox.checked = false;
+                    noAnswerCheckbox.disabled = true;
+
                     notesInput.required = true;
-                    notesInput.placeholder = '';
-                }
-            }
+                    notesInput.placeholder =
+                        'Enter ride completion or correction reason.';
 
-            noAnswerCheckbox?.addEventListener('change', syncNoAnswerUi);
-            syncNoAnswerUi();
+                    return;
+                }
+
+            noAnswerCheckbox.disabled = false;
+
+            if (noAnswerCheckbox.checked) {
+                notesInput.required = false;
+
+                if (!notesInput.value.trim()) {
+                    notesInput.placeholder =
+                        'Optional note, e.g. called customer; no answer.';
+                }
+            } else {
+                notesInput.required = true;
+                notesInput.placeholder = '';
+            }
+        }
+
+        noAnswerCheckbox?.addEventListener('change', syncNoAnswerUi);
+
+        statusSelect?.addEventListener('change', syncNoAnswerUi);
+
+        syncNoAnswerUi();
+
+        const completionForm = document.getElementById('followup-form');
+        const completionSubmit = completionForm?.querySelector('button[type=submit]');
+        let completionSubmitting = false;
+        window.addEventListener('pageshow', () => {
+            completionSubmitting = false;
+            if (completionSubmit) completionSubmit.disabled = false;
+        });
+
+completionForm?.addEventListener('submit', function (event) {
+    const isRideCompletion =
+        statusSelect?.value === '5'
+        && !!document.getElementById('ride_completion_fields');
+
+    if (!isRideCompletion) return;
+    if (completionSubmitting) {
+        event.preventDefault();
+        return;
+    }
+
+    if (!notesInput?.value.trim()) {
+        event.preventDefault();
+
+        alert('Please enter the ride completion or correction reason.');
+
+        notesInput?.focus();
+        return;
+    }
+
+    const completionRideSelect =
+        document.getElementById('completion_ride_id');
+
+    if (
+        completionRideSelect
+        && !completionRideSelect.disabled
+        && !completionRideSelect.value
+    ) {
+        event.preventDefault();
+
+        alert('Please select the travel segment.');
+
+        completionRideSelect.focus();
+        return;
+    }
+
+    if (pricingActionInput) {
+        pricingActionInput.value = 'preserve';
+    }
+    completionSubmitting = true;
+    if (completionSubmit) completionSubmit.disabled = true;
+}, true);
 
             document.querySelectorAll('.update-image-form').forEach(form => {
                 form.addEventListener('submit', function(e) {
@@ -6691,9 +6770,18 @@ document
 
             if (productEditor && serviceEditor) {
                 const allServiceOptions = Array.from(serviceEditor.options).filter(function (option) { return option.value !== ''; });
-                const syncServiceWithExistingFollowup = function () {
+                const syncServiceWithExistingFollowup = function (isInitialSync) {
                     if (!existingServices) return;
                     const selectedServiceId = serviceEditor.value;
+                    const storedServiceIds = Array.from(existingServices.selectedOptions).map(function (option) { return option.value; });
+                    // On page load the editor only mirrors the stored booking. When it shows no
+                    // service, or the same one, keep the stored selection and pricing: a change
+                    // event here would rebuild the breakdown and reset the booking total.
+                    if (isInitialSync && (!selectedServiceId
+                        || (storedServiceIds.length === 1 && storedServiceIds[0] === selectedServiceId))) {
+                        window.setTimeout(refreshExtraServicePickers, 0);
+                        return;
+                    }
                     Array.from(existingServices.options).forEach(function (option) {
                         option.selected = option.value === selectedServiceId;
                     });
@@ -6732,7 +6820,7 @@ document
                 // The workspace displays the lead's current service.  Make the
                 // submitted follow-up selector match it immediately, so the original
                 // Add Follow-up extra-service picker filters against the same service.
-                syncServiceWithExistingFollowup();
+                syncServiceWithExistingFollowup(true);
                 const handleProductEditorChange = function () {
                     markPricingSelectionTouched();
                     filterServicesForProduct();

@@ -29,18 +29,11 @@ class OperationsHomeService
         $rides = LeadRide::query()
         ->active()
         ->whereIn('lead_id', (clone $leads)->select('id'))
-            ->whereHas('enquiry.vouchers')->whereLeadNotCancelled()
+            ->whereHas('enquiry.vouchers')->whereLeadNotCancelled()->whereLeadNotCompleted()
             ->where(fn ($query) => $query->whereNull('is_tba')->orWhere('is_tba', false));
         $nextRide = (clone $rides)->where('from_date', '>=', now())->oldest('from_date')->orderBy('id')->first();
         $todayRides = (clone $rides)->where('from_date', '>=', $today)->where('from_date', '<', $tomorrow)->count();
-        // latestFollowup() orders rows but its existence query can still match old statuses.
-        $latestStatus = fn ($followup) => $followup->where('lead_followups.id', function ($latest) {
-            $latest->select('latest.id')->from('lead_followups as latest')
-                ->whereColumn('latest.lead_id', 'lead_followups.lead_id')
-                ->orderByDesc('latest.created_at')->orderByDesc('latest.id')->limit(1);
-        });
-        $unconfirmed = (clone $rides)->whereBetween('from_date', [now(), now()->addHours(48)])
-            ->whereHas('enquiry', fn ($query) => $query->whereDoesntHave('leadFollowups', fn ($followup) => $latestStatus($followup)->where('status', LeadFollowup::STATUS_CONFIRMED)))->count();
+        $unconfirmed = (clone $rides)->whereBetween('from_date', [now(), now()->addHours(48)])->count();
         // Use the first recorded service date; never reset the approved 90-day clock.
         $expiring = (clone $open)->where('type', OperationCase::TYPE_RESCHEDULE)
             ->where('metadata->reschedule->state', 'open')->get(['id', 'metadata'])->filter(function ($case) {

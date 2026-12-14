@@ -43,6 +43,12 @@ class Kernel extends ConsoleKernel
         'reminders:send-ride-reminders --limit='
         . max(1, (int) config('crm.ride_reminder_batch_size', 50))
     )->everyFiveMinutes()->withoutOverlapping();
+
+    // Resume unfinished invoice, review, vendor follow-up and Airpoints work after a first-time
+    // ride completion. Retries are bounded; uncertain Airpoints submissions are never resubmitted.
+    $schedule->command('rides:recover-completions --limit=25')
+        ->everyFiveMinutes()
+        ->withoutOverlapping(30);
     // Run product sync to Airpoints every 15 days at midnight
     $schedule->command('airpoints:sync-products')->cron('0 0 */15 * *')->withoutOverlapping();
     //$schedule->command('reminders:extra-services')->dailyAt('10:00');
@@ -309,6 +315,66 @@ class Kernel extends ConsoleKernel
                 );
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | Global Automation Monitoring
+        |--------------------------------------------------------------------------
+        |
+        | Attach monitoring to every registered scheduled task.
+        | Existing schedules, mutexes, command arguments and
+        | business logic remain unchanged.
+        |
+        */
+
+        $schedule->command('crm:capture-queue-health')
+    ->everyFiveMinutes()
+    ->timezone('Asia/Kolkata')
+    ->withoutOverlapping(10)
+    ->appendOutputTo(
+        storage_path(
+            'logs/queue-health-snapshots.log'
+        )
+    );
+
+    $schedule->command(
+    'crm:reconcile-automation-health'
+)
+    ->everyFiveMinutes()
+    ->timezone('Asia/Kolkata')
+    ->withoutOverlapping(10)
+    ->appendOutputTo(
+        storage_path(
+            'logs/automation-reconciliation.log'
+        )
+    );
+
+        $schedule->command('crm:aggregate-automation-metrics')
+            ->dailyAt('00:20')
+            ->timezone('Asia/Kolkata')
+            ->withoutOverlapping(60)
+            ->appendOutputTo(storage_path('logs/automation-aggregates.log'));
+
+        // Destructive cleanup stays disabled unless
+        // automation_monitoring.retention.cleanup_enabled is approved.
+        $schedule->command('crm:prune-automation-monitoring')
+            ->dailyAt('03:40')
+            ->timezone('Asia/Kolkata')
+            ->withoutOverlapping(60)
+            ->appendOutputTo(storage_path('logs/automation-retention.log'));
+
+        // Must stay last: attaches monitoring to every task registered above.
+        $this->attachAutomationMonitoring($schedule);
+    }
+
+    /**
+     * Attach execution monitoring to every registered scheduled task.
+     * Callbacks are appended after existing before()/after() callbacks,
+     * never alter schedules, mutexes or arguments, and swallow every
+     * monitoring error so a task is never blocked by monitoring.
+     */
+    private function attachAutomationMonitoring(Schedule $schedule): void
+    {
+        \App\Listeners\RecordScheduledTaskExecution::attachTo($schedule);
     }
 
     /**

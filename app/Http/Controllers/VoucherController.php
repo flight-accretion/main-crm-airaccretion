@@ -340,7 +340,7 @@ class VoucherController extends Controller
             2 => 'Cancelled',
             3 => 'Full Payment Received',
             4 => 'Partial Payment Received',
-            5 => 'confirm',
+            5 => LeadFollowup::statusLabels()[LeadFollowup::STATUS_RIDE_COMPLETED],
             6 => 'Pending',
             7 => 'Reschedule',
             8 => 'Approve',

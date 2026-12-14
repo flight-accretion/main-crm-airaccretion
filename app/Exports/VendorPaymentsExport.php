@@ -175,7 +175,7 @@ class VendorPaymentsExport implements FromGenerator, WithHeadings, WithMapping, 
                             $rideStatus = 'Rescheduled';
                             break;
                         case 5:
-                            $rideStatus = 'Complete';
+                            $rideStatus = \App\Models\LeadFollowup::statusLabels()[\App\Models\LeadFollowup::STATUS_RIDE_COMPLETED];
                             break;
                     }
                 } else {

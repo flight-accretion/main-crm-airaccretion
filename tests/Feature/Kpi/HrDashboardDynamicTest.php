@@ -63,8 +63,11 @@ class HrDashboardDynamicTest extends KpiFeatureTestCase
         $this->attendance($ops->id, '2026-09-17', 'A');
         $data = app(HrDashboardDataService::class)->attendance([$sales->id, $ops->id, $missing->id], now()->startOfDay(), now()->endOfDay());
         $this->assertSame(1, $data['summary']['present']);
+        $this->assertSame(1, $data['summary']['absent']); // the employee without a record is not absent
         $this->assertSame(2, $data['summary']['recorded']);
-        $this->assertSame(1, $data['summary']['missing']);
+        $this->assertSame(2, $data['summary']['scheduled']);
+        $this->assertSame(0, $data['summary']['not_received']); // no machine enrolment: completeness not expected
+        $this->assertSame(50.0, $data['summary']['percentage']);
         $this->assertSame('Present', $data['users'][$sales->id]['label']);
         $this->assertSame('Absent', $data['users'][$ops->id]['label']);
         $this->assertSame('Not Available', $data['users'][$missing->id]['label']);
@@ -76,8 +79,11 @@ class HrDashboardDynamicTest extends KpiFeatureTestCase
         $this->attendance($sales->id, '2026-09-16', 'P');
         $this->attendance($sales->id, '2026-09-17', 'CL');
         $data = app(HrDashboardDataService::class)->attendance([$sales->id], Carbon::parse('2026-09-15')->startOfDay(), now()->endOfDay());
-        $this->assertSame('1 / 2 days', $data['users'][$sales->id]['label']);
-        $this->assertSame(1, $data['summary']['missing']);
+        // T-057 KPI rule: leave is shown separately and is not in the scheduled-day denominator.
+        $this->assertSame('1 / 1 days', $data['users'][$sales->id]['label']);
+        $this->assertSame(1, $data['summary']['leave']);
+        $this->assertSame(2, $data['summary']['recorded']);
+        $this->assertSame(0, $data['summary']['not_received']);
     }
 
     public function test_operations_work_is_date_filtered_and_has_separate_overdue_count(): void

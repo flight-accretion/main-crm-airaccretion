@@ -894,7 +894,7 @@
 
                                                     <input type="number" class="form-control bg-gray-100"
                                                         id="ride-vendor-refund-due" min="0" step="0.01" value="0.00"
-                                                        readonly>
+                                                        readonly style="background: #e5e5e5;">
 
                                                 </div>
 
@@ -1219,7 +1219,7 @@
                                             <p class="text-gray-800 dark:text-white text-success" id="paid-amount">₹0</p>
                                         </div>
                                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
-                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Customer Balance Amount</label>
+                                            <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Pending Amount</label>
                                             <p class="text-danger-800 dark:text-white text-danger" id="balance-amount">₹0
                                             </p>
                                         </div>
@@ -1526,6 +1526,9 @@
                                 );
                         }
 
+
+                        const readOnly = !!window.rideRefundHistoryOnly;
+                        $('#ride-vendor-refund-form button[data-vendor-save]').toggle(!readOnly);
 
                         /*
                         |--------------------------------------------------------------------------
@@ -2025,6 +2028,7 @@
                                     followup_id: response.followup_id || null, // Include followup_id for refund operations
                                     // carry over refund if API returns it so front-end can prefill old values
                                     refund: response.refund || null,
+                                    has_customer_refund_history: response.has_customer_refund_history,
                                     vendor_refunds: response.vendor_refunds || []
                                 };
                                 populateRideDetails(transformedData);
@@ -2140,7 +2144,7 @@
 
                 if (rideStatusFrozen) {
                     const freezeMsg = (statusInt2 === 5)
-                        ? 'Status is locked — ride completed and invoice generated.'
+                        ? 'Status is locked because the ride is completed.'
                         : 'Status is locked — refund notifications already sent.';
 
                     $('#ride-status-dropdown').after(
@@ -2232,7 +2236,14 @@
                         data.vendor_refunds || [];
 
                     // Update action buttons based on status
-                    updateActionButtons(data.status);
+                    const hasCustomerHistory = !!(data.has_customer_refund_history || data.refund);
+                    window.currentRefundData = data.refund || null;
+                    window.rideRefundHistoryOnly = parseInt(data.status) === 5;
+                    if (window.rideRefundHistoryOnly) {
+                        window.currentRideVendorRefunds = window.currentRideVendorRefunds.filter(row => row.has_refund_history);
+                        window.currentVendorRefundData = window.currentRideVendorRefunds;
+                    }
+                    updateActionButtons(data.status, hasCustomerHistory);
 
                     // Load payment history
                     loadPaymentHistory(data.payment_history || []);
@@ -2247,8 +2258,7 @@
                     // Store existing refund data (if any) so refund form can be pre-filled
                     try {
 
-                        window.currentVendorRefundData =
-                            data.vendor_refunds || [];
+                        window.currentVendorRefundData = window.currentRideVendorRefunds;
 
                     } catch (e) {
 
@@ -2258,7 +2268,7 @@
 
                 function syncRefundTabButtons() {
                     $('#action-buttons').show();
-                    $('#refund-note-btn').show();
+                    if (!window.rideRefundHistoryOnly) $('#refund-note-btn').show();
 
                     if (
                         Array.isArray(window.currentVendorRefundData)
@@ -2271,56 +2281,15 @@
                     }
                 }
 
-                function updateActionButtons(status) {
-                    // Hide all buttons initially
-                    $(
-                        '#action-buttons, ' +
-                        '#generate-invoice-btn, ' +
-                        '#refund-note-btn, ' +
-                        '#vendor-refund-btn'
-                    ).hide();
-
-                    // Status-based button display logic:
-                    // Status 0 (Initiated) - No buttons
-                    // Status 1 (Active) - No buttons
-                    // Status 2 (Cancelled) - Refund Note button
-                    // Status 3 (Full Payment) - No buttons
-                    // Status 4 (Partial Payment) - No buttons
-                    // Status 5 (Complete) - Generate Invoice button
-                    // Status 6 (Pending) - No buttons
-                    // Status 7 (Reschedule) - No buttons at bottom (Edit button is shown in Travel Information section)
-
-                    const statusInt = parseInt(status);
-
-                    if (statusInt === 2) {
-
-                        $('#action-buttons').show();
-
-                        $('#refund-note-btn').show();
-
-                        /*
-                         * Show Vendor Refund only if this Lead
-                         * actually has vendor-payment records.
-                         */
-
-                        if (
-                            Array.isArray(
-                                window.currentVendorRefundData
-                            )
-                            &&
-                            window.currentVendorRefundData.length > 0
-                        ) {
-
-                            $('#vendor-refund-btn').show();
-
-                        } else {
-
-                            $('#vendor-refund-btn').hide();
-                        }
-                    }
-                    // Status 5 (Complete) no longer shows Generate Invoice button
-                    // because invoice is auto-generated when status changes to completed
-                    // For all other statuses (0,1,3,4,5,6,7), no buttons are shown at the bottom
+                function updateActionButtons(status, hasCustomerHistory) {
+                    $('#action-buttons, #generate-invoice-btn, #refund-note-btn, #vendor-refund-btn').hide();
+                    const cancelled = parseInt(status) === 2;
+                    const completed = parseInt(status) === 5;
+                    const showCustomer = cancelled || (completed && hasCustomerHistory);
+                    const showVendor = (cancelled || completed) && window.currentRideVendorRefunds.length > 0;
+                    $('#action-buttons').toggle(showCustomer || showVendor);
+                    $('#refund-note-btn').toggle(showCustomer);
+                    $('#vendor-refund-btn').toggle(showVendor);
                 }
 
                 function loadPaymentHistory(paymentHistory) {
@@ -2433,7 +2402,7 @@
                         2: '<span class="badge !rounded-full bg-danger/10 text-danger mb-2">Payment Rejected</span>',
                         3: '<span class="badge !rounded-full bg-primary/10 text-primary mb-2">Full Payment Received</span>',
                         4: '<span class="badge !rounded-full bg-warning/10 text-warning mb-2">Partial Payment Received</span>',
-                        5: '<span class="badge !rounded-full bg-success/10 text-success mb-2">Complete</span>',
+                        5: '<span class="badge !rounded-full bg-success/10 text-success mb-2">Ride Completed</span>',
                         6: '<span class="badge !rounded-full bg-secondary/10 text-secondary mb-2">Pending</span>',
                         7: '<span class="badge !rounded-full bg-purple/10 text-purple mb-2">Reschedule</span>',
                         8: '<span class="badge !rounded-full bg-info/10 text-info mb-2">Approved</span>',
@@ -2452,7 +2421,7 @@
                         2: '<span class="badge !rounded-full bg-danger/10 text-danger">Cancelled</span>',
                         3: '<span class="badge !rounded-full bg-primary/10 text-primary">Full Payment Received</span>',
                         4: '<span class="badge !rounded-full bg-warning/10 text-warning">Partial Payment Received</span>',
-                        5: '<span class="badge !rounded-full bg-success/10 text-success">Completed</span>',
+                        5: '<span class="badge !rounded-full bg-success/10 text-success">Ride Completed</span>',
                         6: '<span class="badge !rounded-full bg-secondary/10 text-secondary">Pending</span>',
                         7: '<span class="badge !rounded-full bg-purple/10 text-purple">Reschedule</span>'
                     };
@@ -2464,7 +2433,7 @@
 
                     const statusLabels = {
                         2: 'Cancelled',
-                        5: 'Completed',
+                        5: 'Ride Completed',
                         7: 'Reschedule'
                     };
 
@@ -3916,6 +3885,7 @@
                             || window.__vendorRefundSubmitStage || 'cancellation';
                         window.__vendorRefundSubmitStage = null;
                         const cancellationOnly = stage === 'cancellation';
+                        if (window.rideRefundHistoryOnly) return;
                         if (!ensureRideDetailsReady()) return;
 
                         if (!currentRideId) {

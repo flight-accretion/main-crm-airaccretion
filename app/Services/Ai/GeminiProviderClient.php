@@ -54,8 +54,15 @@ class GeminiProviderClient
             );
 
         if (!$response->successful()) {
-            throw new RuntimeException(
-                'AI provider request failed.'
+            // Same message, RuntimeException parent and retry behaviour as
+            // before: every HTTP failure stays retryable, so callers that
+            // rethrow retryable errors keep retrying 4xx as they always did.
+            // The status code is for OBSERVATIONAL classification only
+            // (AutomationFailureClassifier reads statusCode, not retryable).
+            throw new \App\Exceptions\AiProviderException(
+                'AI provider request failed.',
+                true,
+                (int) $response->status()
             );
         }
 

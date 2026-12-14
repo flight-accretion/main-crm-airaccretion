@@ -3,7 +3,9 @@
 namespace App\Services\Ai;
 
 use App\Models\AiModelProfile;
+use App\Services\Automation\ProviderCircuitBreaker;
 use RuntimeException;
+use Throwable;
 
 class AiProviderManager
 {
@@ -27,16 +29,20 @@ class AiProviderManager
             );
         }
 
-        return $this
-            ->client(
-                $profile->provider
-            )
-            ->generate(
-                $profile->model,
-                $apiKey,
-                $instructions,
-                $input
-            );
+        return $this->protect(
+            $profile,
+            $apiKey,
+            fn () => $this
+                ->client(
+                    $profile->provider
+                )
+                ->generate(
+                    $profile->model,
+                    $apiKey,
+                    $instructions,
+                    $input
+                )
+        );
     }
 
     public function generateStructured(
@@ -91,14 +97,66 @@ class AiProviderManager
             );
         }
 
-        return $client
-            ->generateDetailed(
-                $profile->model,
-                $apiKey,
-                $instructions,
-                $input,
-                $options
-            );
+        return $this->protect(
+            $profile,
+            $apiKey,
+            fn () => $client
+                ->generateDetailed(
+                    $profile->model,
+                    $apiKey,
+                    $instructions,
+                    $input,
+                    $options
+                )
+        );
+    }
+
+    /**
+     * Monitoring around every provider call: provider failures/recoveries
+     * are always recorded; circuit ENFORCEMENT applies only when
+     * automation_monitoring.circuit_breaker.enabled is true (default false).
+     * Persistent circuit breaker around every provider call. Scope is the
+     * provider + model profile + model; the fingerprint changes when the
+     * provider, model or API key changes (verified configuration change).
+     * Breaker storage problems never block a call; an open circuit throws
+     * AiProviderCircuitOpenException (an AiProviderException) without
+     * sending any request.
+     */
+    private function protect(
+        AiModelProfile $profile,
+        string $apiKey,
+        callable $call
+    ) {
+        $breaker = app(ProviderCircuitBreaker::class);
+        $provider = strtolower(trim((string) $profile->provider));
+        $scope = $breaker->scope(
+            'ai:' . $provider,
+            'generation',
+            $profile->id . '|' . $profile->model,
+            ucfirst($provider) . ' / ' . ($profile->name ?: 'profile') . ' / ' . $profile->model,
+            hash('sha256', $provider . '|' . $profile->model . '|' . hash('sha256', $apiKey))
+        );
+
+        $startedAt = now();
+        // Enforcement is off by default: beforeCall() then returns null and
+        // never throws, so the provider call is made exactly as before.
+        $probe = $breaker->beforeCall($scope);
+
+        try {
+            $result = $call();
+        } catch (Throwable $exception) {
+            // Observation (always) and enforcement (only when enabled) never
+            // replace or swallow the original exception.
+            $breaker->observeFailure($scope, $exception);
+            $breaker->afterFailure($scope, $exception, $probe);
+
+            throw $exception;
+        }
+
+        $breaker->observeSuccess($scope, $startedAt);
+        $breaker->afterSuccess($scope, $startedAt, $probe);
+
+        return $result;
     }
 
     public function test(

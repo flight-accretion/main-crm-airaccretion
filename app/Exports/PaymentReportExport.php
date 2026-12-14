@@ -20,6 +20,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use App\Services\Payments\PaymentReferenceExtractor;
+use App\Services\Payments\EffectivePaymentStatusResolver;
 
 class PaymentReportExport extends DefaultValueBinder implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents, WithCustomValueBinder
 {
@@ -32,6 +33,7 @@ class PaymentReportExport extends DefaultValueBinder implements FromGenerator, W
     }
 
     private $leadBatchIds;
+    private ?array $effectiveAffected = null;
 
     private function exportQuery()
     {
@@ -238,13 +240,30 @@ if (!$hasApprovalDateFilter && $this->matchReviewVisibility && (
                     break;
                 }
                 $this->leadBatchIds = $ids;
+                // T-064: one lookup per batch for leads with a reversed/deleted installment.
+                $this->effectiveAffected = app(EffectivePaymentStatusResolver::class)->affectedAmong($ids);
                 foreach ($this->collection() as $row) {
                     yield $row;
                 }
             }
         } finally {
             $this->leadBatchIds = null;
+            $this->effectiveAffected = null;
         }
+    }
+
+    /**
+     * T-064: Status column label. Leads without a reversed/deleted installment
+     * keep the stored follow-up label unchanged.
+     */
+    private function statusLabel(array $row, string $storedLabel): string
+    {
+        if (!is_numeric($row['status'] ?? null) || empty($row['lead_id'])) {
+            return $storedLabel;
+        }
+
+        return app(EffectivePaymentStatusResolver::class)
+            ->label((string) $row['lead_id'], (int) $row['status'], $storedLabel, $this->effectiveAffected);
     }
 
     public function collection()
@@ -476,7 +495,7 @@ $referencesByLead = PaymentAuditTrail::withReversed()
             implode(', ', $row['payment_references'] ?? []),
             '₹' . number_format($row['received_amount'], 2),
             '₹' . number_format($row['total_amount'], 2),
-            $followupStatusLabels[$row['status']] ?? 'Unknown',
+            $this->statusLabel($row, $followupStatusLabels[$row['status']] ?? 'Unknown'),
             $payment_status,
         ];
     }
