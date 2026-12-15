@@ -4,6 +4,12 @@ namespace App\Services\Owner;
 
 use App\Http\Controllers\DashboardController;
 use App\Models\CallSummaryIntegration;
+use App\Models\CustomerRefundSettlement;
+use App\Models\CustomerRefundTransaction;
+use App\Models\LeadRefund;
+use App\Support\RefundApproval;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use App\Models\EmailLeadLog;
 use App\Models\KpiMetricSnapshot;
 use App\Models\LeadAiScore;
@@ -75,10 +81,25 @@ class OwnerDashboardService
         $profitLoss = $this->profitLoss->forPeriod($period['start'], $period['last_day']);
         $previousProfitLoss = $this->profitLoss->forPeriod($previousPeriod['start'], $previousPeriod['last_day']);
 
+        // Owner booking figures (approved Owner rules A-E) come from one
+        // request-local dataset shared by the headline cards and Sales by
+        // Product, so both read the same population and values. The shared
+        // P&L above still supplies the realized (earned revenue) profit.
+        $productSales = $this->productSales($period['start'], $period['last_day'], true);
+        $previousProductSales = $this->productSales($previousPeriod['start'], $previousPeriod['last_day'], true);
+
         return [
             'month' => $month,
             'period' => $period,
-            'health' => $this->health($accounts['money'], $accounts['previous'], $period, $profitLoss, $previousProfitLoss),
+            'health' => $this->health(
+                $accounts['money'],
+                $accounts['previous'],
+                $period,
+                $profitLoss,
+                $previousProfitLoss,
+                $productSales['company'],
+                $previousProductSales['company']
+            ),
             'attention' => $this->attention($accounts['pending']),
             'salesChart' => $this->salesChart($period),
             'sources' => $this->leadSources($period),
@@ -86,6 +107,9 @@ class OwnerDashboardService
             'attainment' => $this->managerAttainment($period),
             'operations' => $this->operations(),
             'automation' => $this->automation(),
+            // Current-period Owner booking dataset, reused by the controller
+            // for Sales by Product instead of recalculating it.
+            'productSales' => $productSales,
         ];
     }
 
@@ -95,30 +119,53 @@ class OwnerDashboardService
 
     /**
      * @param array|Carbon $period A resolved OwnerReportingPeriod, or a month (single-month period).
+     * @param array|null $ownerBookings Owner booking summary (productSales()['company']) of the period.
+     *        Without it (legacy callers) booking figures fall back to the shared P&L and the
+     *        effective paid-booking cohort.
      */
-    private function health(array $money, array $previous, $period, array $profitLoss, array $previousProfitLoss): array
-    {
+    private function health(
+        array $money,
+        array $previous,
+        $period,
+        array $profitLoss,
+        array $previousProfitLoss,
+        ?array $ownerBookings = null,
+        ?array $previousOwnerBookings = null
+    ): array {
         if ($period instanceof Carbon) {
             $period = OwnerReportingPeriod::forMonth($period);
         }
 
         $paidOut = $money['vendor_paid'] + $money['customer_refunded'];
         $paidOutPrev = $previous['vendor_paid'] + $previous['customer_refunded'];
-        $activeBookings = app(SalesBookingCohortService::class)
-            ->effectiveLeadIdsForPeriod(
-                $period['start']->copy(),
-                $period['last_day']->copy()
-            )
-            ->unique()
-            ->count();
+
+        if ($ownerBookings !== null) {
+            $bookingProfit = $this->ownerBookingProfit($ownerBookings);
+            $previousBookingProfit = $previousOwnerBookings !== null
+                ? $this->ownerBookingProfit($previousOwnerBookings)
+                : (float) $previousProfitLoss['booking_profit'];
+            $reviewPending = (int) ($ownerBookings['cancellation_review_pending'] ?? 0);
+            $activeBookings = (int) $ownerBookings['bookings'];
+        } else {
+            $bookingProfit = $profitLoss['booking_profit'];
+            $previousBookingProfit = $previousProfitLoss['booking_profit'];
+            $reviewPending = (int) ($profitLoss['cancellation_review_pending'] ?? 0);
+            $activeBookings = app(SalesBookingCohortService::class)
+                ->effectiveLeadIdsForPeriod(
+                    $period['start']->copy(),
+                    $period['last_day']->copy()
+                )
+                ->unique()
+                ->count();
+        }
 
         return [
             // Keep the legacy keys as realized cash profit for other consumers.
             'profit_loss' => $profitLoss['commission'],
             'profit_loss_delta' => $this->delta($profitLoss['commission'], $previousProfitLoss['commission']),
-            'booking_profit' => $profitLoss['booking_profit'],
-            'booking_profit_delta' => $this->delta($profitLoss['booking_profit'], $previousProfitLoss['booking_profit']),
-            'booking_profit_review_pending' => (int) ($profitLoss['cancellation_review_pending'] ?? 0),
+            'booking_profit' => $bookingProfit,
+            'booking_profit_delta' => $this->delta($bookingProfit, $previousBookingProfit),
+            'booking_profit_review_pending' => $reviewPending,
             'realized_profit' => $profitLoss['commission'],
             'net' => $money['net'],
             'net_delta' => $this->delta($money['net'], $previous['net']),
@@ -128,6 +175,17 @@ class OwnerDashboardService
             'paid_out_delta' => $this->delta($paidOut, $paidOutPrev),
             'active_bookings' => $activeBookings,
         ];
+    }
+
+    /**
+     * Booking Profit = Final Chargeable Customer Amount - Adjusted Vendor Cost.
+     */
+    private function ownerBookingProfit(array $summary): float
+    {
+        return round(
+            (float) ($summary['chargeable_amount'] ?? 0) - (float) ($summary['vendor_cost'] ?? 0),
+            2
+        );
     }
 
     private function delta(?float $current, ?float $previous): ?float
@@ -236,6 +294,27 @@ class OwnerDashboardService
         }
 
 
+/**
+ * Booking sales per product, company-wide and per salesperson, for bookings
+ * first paid in the period (first approved payment cohort, counted once).
+ *
+ * $analytics = true is the Owner dataset (approved Owner rules A-E):
+ * - eligible: a surviving effective approved customer payment and no
+ *   approved or effectively paid positive customer refund
+ *   (ownerRefundPositions());
+ * - chargeable_amount: the latest pricing (revisions preserved), or the
+ *   assessed cancellation charge when a settlement exists. Eligible bookings
+ *   carry no effective customer refund, so pending/rejected refunds never
+ *   reduce it;
+ * - Booking Profit = chargeable_amount - adjusted vendor cost;
+ * - amount (Sales Amount) = Booking Profit - applicable fees, with the fees
+ *   taken from SalesAmountCalculator on chargeable_amount (never on profit).
+ * Everything is bulk loaded; no per-booking aggregate queries.
+ *
+ * $analytics = false keeps the historical behaviour: amount is the
+ * fee-adjusted achieved sales (SalesAchievementService) and the financial
+ * figures come from ProfitLossSummaryService::forFollowup().
+ */
 public function productSales(
     Carbon $month,
     ?Carbon $to = null,
@@ -257,6 +336,8 @@ public function productSales(
         'bookings' => 0,
         'received' => 0.0,
         'vendor_cost' => 0.0,
+        'chargeable_amount' => 0.0,
+        'cancellation_review_pending' => 0,
         'rows' => [],
     ];
 
@@ -267,34 +348,73 @@ public function productSales(
         ];
     }
 
-    // Match the latest eligible financial follow-up
-    // selection already used by ProfitLossSummaryService.
-    $latest = LeadFollowup::query()
+    // Every follow-up of the cohort, newest first: the latest financial
+    // follow-up, the latest status and the refund lookup all come from here.
+    $allFollowups = LeadFollowup::query()
         ->when(!$analytics, fn ($query) => $query->with('enquiry.leadVendorPayments.vendor'))
         ->whereIn('lead_id', $leadIds->all())
-        ->whereIn(
-            'status',
-            LeadFollowup::FINANCIAL_REPORT_STATUSES
-        )
         ->orderByDesc('created_at')
         ->orderByDesc('id')
-        ->get()
-        ->groupBy('lead_id')
-        ->map(fn ($rows) => $rows->first());
+        ->get();
 
-    $achievements = app(\App\Services\Sales\SalesAchievementService::class)
-        ->breakdownForFollowups(LeadFollowup::whereIn('lead_id', $leadIds->all())->get())
-        ->keyBy('lead_id');
+    $refundPositions = [];
 
-    if (!$analytics) {
-        $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds->all());
-        if ($pricingSnapshots instanceof \Illuminate\Database\Eloquent\Collection) {
-            $pricingSnapshots->load('enquiry.leadVendorPayments.vendor');
+    if ($analytics) {
+        $refundPositions = $this->ownerRefundPositions(
+            $leadIds,
+            $allFollowups->mapWithKeys(fn ($followup) => [
+                (string) $followup->id => (string) $followup->lead_id,
+            ])
+        );
+
+        $excludedLeadIds = $this->ownerRefundExcludedLeadIds($refundPositions);
+
+        $leadIds = $leadIds
+            ->reject(fn ($id) => $excludedLeadIds->contains((string) $id))
+            ->values();
+
+        if ($leadIds->isEmpty()) {
+            return [
+                'company' => $empty,
+                'people' => [],
+            ];
         }
     }
 
+    $followupsByLead = $allFollowups->groupBy('lead_id');
+
+    // Match the latest eligible financial follow-up
+    // selection already used by ProfitLossSummaryService.
+    $latest = $followupsByLead
+        ->map(fn ($rows) => $rows->first(fn ($followup) => in_array(
+            (int) $followup->status,
+            LeadFollowup::FINANCIAL_REPORT_STATUSES,
+            true
+        )))
+        ->filter();
+
+    // Latest follow-up of any status (ProfitLossSummaryService review flag).
+    $latestStatuses = $followupsByLead
+        ->map(fn ($rows) => (int) $rows->first()->status);
+
+    $achievements = collect();
+
+    if (!$analytics) {
+        $achievements = app(\App\Services\Sales\SalesAchievementService::class)
+            ->breakdownForFollowups($allFollowups)
+            ->keyBy('lead_id');
+    }
+
+    $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds->all());
+
+    if (!$analytics && $pricingSnapshots instanceof \Illuminate\Database\Eloquent\Collection) {
+        $pricingSnapshots->load('enquiry.leadVendorPayments.vendor');
+    }
+
     $leads = Lead::query()
-        ->when($analytics, fn ($query) => $query->with('leadVendorPayments.vendor'))
+        // vendorRefunds feeds adjusted_vendor_payable; loading it avoids one
+        // query per vendor payment (same accessor, same value).
+        ->when($analytics, fn ($query) => $query->with(['leadVendorPayments.vendor', 'leadVendorPayments.vendorRefunds']))
         ->whereIn('id', $leadIds->all())
         ->get(['id', 'product_ids', 'representative_user_id']);
 
@@ -313,96 +433,105 @@ public function productSales(
     $company = $empty;
     $people = [];
 
-    $receivedByLead = app(
-    \App\Services\EffectiveCustomerPayments::class
-)->approvedTotalsByLead($leadIds);
+    $receivedByLead = app(\App\Services\EffectiveCustomerPayments::class)
+        ->approvedTotalsByLead($leadIds);
 
-$businessStatuses = LeadFollowup::query()
-    ->whereIn('lead_id', $leadIds->all())
-    ->whereNotIn(
-        'status',
-        LeadFollowup::FOLLOWUP_ONLY_STATUSES
-    )
-    ->orderByDesc('created_at')
-    ->orderByDesc('id')
-    ->get(['lead_id', 'status'])
-    ->groupBy('lead_id')
-    ->map(fn ($items) => (int) $items->first()->status);
+    // Accumulate exactly one booking per lead.
+    $addBooking = function (
+        array &$summary,
+        string $key,
+        string $label,
+        float $amount,
+        float $received,
+        float $vendorCost,
+        float $chargeableAmount,
+        bool $reviewPending
+    ): void {
+        $summary['total'] += $amount;
+        $summary['bookings']++;
+        $summary['received'] += $received;
+        $summary['vendor_cost'] += $vendorCost;
+        $summary['chargeable_amount'] += $chargeableAmount;
+        $summary['cancellation_review_pending'] += $reviewPending ? 1 : 0;
 
-    // Accumulate exactly one revenue amount per booking.
-   
-$addBooking = function (
-    array &$summary,
-    string $key,
-    string $label,
-    float $amount,
-    float $received,
-    float $vendorCost
-): void {
-    $summary['total'] += $amount;
-    $summary['bookings']++;
-    $summary['received'] += $received;
-    $summary['vendor_cost'] += $vendorCost;
+        if (!isset($summary['rows'][$key])) {
+            $summary['rows'][$key] = [
+                'key' => $key,
+                'product' => $label,
+                'count' => 0,
+                'amount' => 0.0,
+                'received' => 0.0,
+                'vendor_cost' => 0.0,
+                'chargeable_amount' => 0.0,
+            ];
+        }
 
-    if (!isset($summary['rows'][$key])) {
-        $summary['rows'][$key] = [
-            'key' => $key,
-            'product' => $label,
-            'count' => 0,
-            'amount' => 0.0,
-            'received' => 0.0,
-            'vendor_cost' => 0.0,
-        ];
-    }
+        $summary['rows'][$key]['count']++;
+        $summary['rows'][$key]['amount'] += $amount;
+        $summary['rows'][$key]['received'] += $received;
+        $summary['rows'][$key]['vendor_cost'] += $vendorCost;
+        $summary['rows'][$key]['chargeable_amount'] += $chargeableAmount;
+    };
 
-    $summary['rows'][$key]['count']++;
-    $summary['rows'][$key]['amount'] += $amount;
-    $summary['rows'][$key]['received'] += $received;
-    $summary['rows'][$key]['vendor_cost'] += $vendorCost;
-};
+    foreach ($leads as $lead) {
+        $received = (float) $receivedByLead->get($lead->id, 0);
 
-   foreach ($leads as $lead) {
-    $businessStatus = $businessStatuses->get($lead->id);
+        if ($analytics && $received <= 0) {
+            continue;
+        }
 
-    if (
-        $analytics
-        && $businessStatus === LeadFollowup::STATUS_CANCELLED
-    ) {
-        continue;
-    }
-
-    $received = (float) $receivedByLead->get(
-        $lead->id,
-        0
-    );
-
-    if ($analytics && $received <= 0) {
-        continue;
-    }
-
-    $followup = $latest->get($lead->id);
+        $followup = $latest->get($lead->id);
 
         if (!$followup) {
             continue;
         }
 
+        $pricing = $pricingSnapshots->get($lead->id) ?? $followup;
+
         if ($analytics) {
-            // Effective cash is already loaded for the cohort. Only vendor cost
-            // is needed here from the booking P&L calculation.
             [$vendorCost] = $this->profitLoss->vendorFinancials($lead->leadVendorPayments);
             $vendorCost = round($vendorCost, 2);
+
+            $charge = $refundPositions[(string) $lead->id]['cancellation_charge'] ?? null;
+
+            // Same booking amount as ProfitLossSummaryService (its zero-total
+            // snapshot fallback cannot apply: $pricing already is the latest
+            // snapshot). An assessed cancellation charge replaces it.
+            $chargeableAmount = $charge !== null
+                ? max(0.0, round($charge, 2))
+                : round(max(0.0, (float) ($pricing->total_amount ?? 0)), 2);
+
+            $bookingProfit = round($chargeableAmount - $vendorCost, 2);
+
+            // Existing fee rules (Option A): fee ratio applied to the
+            // customer booking value, as targetAchievementAmount() does.
+            $applicableFees = $chargeableAmount > 0
+                ? max(0.0, round(
+                    $chargeableAmount
+                        - \App\Services\SalesAmountCalculator::netAmountForFollowup($pricing, $chargeableAmount),
+                    2
+                ))
+                : 0.0;
+
+            $amount = round($bookingProfit - $applicableFees, 2);
+
+            $reviewPending = $charge === null
+                && $latestStatuses->get($lead->id) === LeadFollowup::STATUS_CANCELLED;
         } else {
-            $pricing = $pricingSnapshots->get($lead->id);
-            $financial = $this->profitLoss->forFollowup($pricing ?? $followup);
+            $financial = $this->profitLoss->forFollowup($pricing);
+
             if (empty($financial['has_approved_payment'])) {
                 continue;
             }
-            $vendorCost = (float) $financial['vendor_cost'];
-        }
 
-        // Achieved sales: the same fee-adjusted, count-once amount used by
-        // Targets, Sales dashboards and notifications (SalesAchievementService).
-        $amount = (float) ($achievements->get((string) $lead->id)['amount'] ?? 0);
+            $vendorCost = (float) $financial['vendor_cost'];
+            $chargeableAmount = (float) $financial['chargeable_revenue'];
+            $reviewPending = !empty($financial['cancellation_review_pending']);
+
+            // Achieved sales: the same fee-adjusted, count-once amount used by
+            // Targets, Sales dashboards and notifications (SalesAchievementService).
+            $amount = (float) ($achievements->get((string) $lead->id)['amount'] ?? 0);
+        }
 
         $ids = array_values(array_unique(array_map(
             'strval',
@@ -427,11 +556,12 @@ $addBooking = function (
             $label,
             $amount,
             $received,
-            $vendorCost
+            $vendorCost,
+            $chargeableAmount,
+            $reviewPending
         );
 
         $repId = (string) ($lead->representative_user_id ?? '');
-
         $personKey = $repId !== '' ? $repId : 'unassigned';
 
         if (!isset($people[$personKey])) {
@@ -439,13 +569,15 @@ $addBooking = function (
         }
 
         $addBooking(
-        $people[$personKey],
-        $key,
-        $label,
-        $amount,
-        $received,
-        $vendorCost
-      );
+            $people[$personKey],
+            $key,
+            $label,
+            $amount,
+            $received,
+            $vendorCost,
+            $chargeableAmount,
+            $reviewPending
+        );
     }
 
     $repIds = array_values(array_filter(
@@ -459,6 +591,9 @@ $addBooking = function (
 
     $finish = function (array $summary): array {
         $summary['total'] = round($summary['total'], 2);
+        $summary['received'] = round($summary['received'], 2);
+        $summary['vendor_cost'] = round($summary['vendor_cost'], 2);
+        $summary['chargeable_amount'] = round($summary['chargeable_amount'], 2);
 
         $rows = array_values($summary['rows']);
 
@@ -500,6 +635,133 @@ $addBooking = function (
         'company' => $finish($company),
         'people' => $resultPeople,
     ];
+}
+
+/**
+ * Owner-only customer refund position per cohort booking (approved Owner
+ * rule E). Read-only: the refund workflow, P&L and incentive treatment are
+ * untouched. Mirrors CustomerRefundWorkflowService::position() semantics.
+ *
+ * Excluded (approved or effectively paid positive customer refund):
+ * - two-step settlement: effective (not corrected) refund transactions, or
+ *   refund_due > 0 with its linked refund approved. Correcting a transaction
+ *   does not cancel the approved obligation (refund_due is unchanged).
+ * - any other customer refund with a positive amount: status 2 (refunded),
+ *   or approved and still open (status 0/1).
+ * Kept: pending or rejected refunds without effective payment, legacy
+ * "processing" refunds (status 1) without a recorded approval (status 1 is
+ * set whenever refund details are saved, RefundController::store, and is not
+ * an approval), cancelled refunds (status 3), zero refunds and vendor-only
+ * refunds.
+ *
+ * @param Collection $followupLeadIds follow-up id => lead id for the cohort
+ * @return array<string, array{excluded: bool, cancellation_charge: ?float}>
+ */
+private function ownerRefundPositions(Collection $leadIds, Collection $followupLeadIds): array
+{
+    $positions = [];
+
+    foreach ($leadIds as $leadId) {
+        $positions[(string) $leadId] = [
+            'excluded' => false,
+            'cancellation_charge' => null,
+        ];
+    }
+
+    $cents = fn ($value): int => (int) round(((float) $value) * 100);
+    $hasRefunds = Schema::hasTable('lead_refunds');
+    $hasApproval = $hasRefunds && RefundApproval::available('lead_refunds');
+
+    $settlements = collect();
+    $paidBySettlement = collect();
+
+    if (Schema::hasTable('customer_refund_settlements')) {
+        $settlements = CustomerRefundSettlement::query()
+            ->whereIn('lead_id', array_keys($positions))
+            ->get(['id', 'lead_id', 'lead_refund_id', 'refund_due', 'cancellation_amount'])
+            ->groupBy(fn ($settlement) => (string) $settlement->lead_id)
+            ->map(fn ($rows) => $rows->first());
+
+        if ($settlements->isNotEmpty() && Schema::hasTable('customer_refund_transactions')) {
+            $paidBySettlement = CustomerRefundTransaction::query()
+                ->whereIn('settlement_id', $settlements->pluck('id')->all())
+                ->whereNull('reversed_at')
+                ->get(['settlement_id', 'amount'])
+                ->groupBy(fn ($transaction) => (string) $transaction->settlement_id)
+                ->map(fn ($rows) => $rows->sum(fn ($transaction) => $cents($transaction->amount)));
+        }
+    }
+
+    $linkedRefundIds = $settlements->pluck('lead_refund_id')
+        ->filter()
+        ->map(fn ($id) => (string) $id)
+        ->values();
+
+    $refunds = $hasRefunds
+        ? LeadRefund::query()
+            ->where(function ($query) use ($followupLeadIds, $linkedRefundIds) {
+                $query->whereIn('lead_followup_id', $followupLeadIds->keys()->all())
+                    ->orWhereIn('id', $linkedRefundIds->all());
+            })
+            ->get(array_merge(
+                ['id', 'lead_followup_id', 'refund_amount', 'status'],
+                $hasApproval ? ['approval_status'] : []
+            ))
+            ->keyBy(fn ($refund) => (string) $refund->id)
+        : collect();
+
+    $approval = fn ($refund) => $hasApproval ? $refund->approval_status : null;
+
+    foreach ($settlements as $leadId => $settlement) {
+        if ($settlement->cancellation_amount !== null) {
+            $positions[$leadId]['cancellation_charge'] = (float) $settlement->cancellation_amount;
+        }
+
+        $linked = $refunds->get((string) $settlement->lead_refund_id);
+        $due = $cents($settlement->refund_due);
+        $paid = (int) $paidBySettlement->get((string) $settlement->id, 0);
+
+        if ($paid > 0 || ($due > 0 && $linked && $approval($linked) === RefundApproval::APPROVED)) {
+            $positions[$leadId]['excluded'] = true;
+        }
+    }
+
+    foreach ($refunds as $refundId => $refund) {
+        if ($linkedRefundIds->contains($refundId)) {
+            continue;
+        }
+
+        $leadId = $followupLeadIds->get((string) $refund->lead_followup_id);
+
+        if ($leadId === null || !isset($positions[$leadId]) || $cents($refund->refund_amount) <= 0) {
+            continue;
+        }
+
+        $status = (int) $refund->status;
+        $decision = $approval($refund);
+
+        if (
+            $status === 2
+            || (in_array($status, [0, 1], true) && $decision === RefundApproval::APPROVED)
+        ) {
+            $positions[$leadId]['excluded'] = true;
+        }
+    }
+
+    return $positions;
+}
+
+/**
+ * Cohort bookings left out of the Owner booking population by their
+ * customer refund position (see ownerRefundPositions()).
+ */
+private function ownerRefundExcludedLeadIds(array $positions): Collection
+{
+    return collect($positions)
+        ->filter(fn ($position) => $position['excluded'])
+        ->keys()
+        ->map(fn ($id) => (string) $id)
+        ->values();
 }
 
 
@@ -649,25 +911,29 @@ public function filteredProductSales(
                 continue;
             }
 
-            if (!isset($rows[$key])) {
-                $rows[$key] = [
-                'key' => $key,
-                'product' => $row['product'],
-                'count' => 0,
-                'amount' => 0.0,
-                'received' => 0.0,
-                'vendor_cost' => 0.0,
-            ];
-            }
+           if (!isset($rows[$key])) {
+        $rows[$key] = [
+            'key' => $key,
+            'product' => $row['product'],
+            'count' => 0,
+            'amount' => 0.0,
+            'received' => 0.0,
+            'vendor_cost' => 0.0,
+            'chargeable_amount' => 0.0,
+        ];
+    }
 
             $rows[$key]['count'] += $row['count'];
             $rows[$key]['amount'] += $row['amount'];
 
-            $rows[$key]['received'] +=
-    (float) ($row['received'] ?? 0);
+        $rows[$key]['received'] +=
+            (float) ($row['received'] ?? 0);
 
-$rows[$key]['vendor_cost'] +=
-    (float) ($row['vendor_cost'] ?? 0);
+        $rows[$key]['vendor_cost'] +=
+            (float) ($row['vendor_cost'] ?? 0);
+
+        $rows[$key]['chargeable_amount'] +=
+            (float) ($row['chargeable_amount'] ?? 0);
 
             $teams = $managers->filter(
                 fn ($manager) => in_array(
@@ -732,14 +998,21 @@ $vendorCostTotal = round(
     2
 );
 
-$profitAmount = round(
-    $receivedTotal - $vendorCostTotal,
+$chargeableTotal = round(
+    array_sum(
+        array_column($rows, 'chargeable_amount')
+    ),
     2
 );
 
-$profitPercentage = $receivedTotal > 0
+$profitAmount = round(
+    $chargeableTotal - $vendorCostTotal,
+    2
+);
+
+$profitPercentage = $chargeableTotal > 0
     ? round(
-        ($profitAmount / $receivedTotal) * 100,
+        ($profitAmount / $chargeableTotal) * 100,
         2
     )
     : null;
@@ -787,6 +1060,7 @@ return [
         'person_id' => $personId,
         'product' => $productKey,
     ],
+    'chargeable_amount' => $chargeableTotal,
 ];
 }
 

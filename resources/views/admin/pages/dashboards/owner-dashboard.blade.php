@@ -104,7 +104,7 @@
                         </button>
                         <a href="{{ route('admin.owner.dashboard') }}"
                         class="ow-period-apply"
-                        title="Reset to current month">
+                        title="Reset to current month" style="color: white;">
                             <i class="ri-refresh-line" aria-hidden="true"></i>
                             <span>Reset</span>
                         </a>
@@ -1208,7 +1208,7 @@ document.addEventListener('DOMContentLoaded', function () {
             {{ number_format($ps['bookings']) }}
         </strong>
 
-        <small>Excluding cancelled bookings</small>
+        <small>Excluding approved or refunded customer refunds</small>
     </div>
 
     <div class="ow-ps-kpi">

@@ -1505,9 +1505,11 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
         ]);
 
         $this->actingAs($owner);
+        // Approved Owner rules: Booking Profit = chargeable 35,000 - vendor 25,000 (independent of the
+        // 10,000 collected); Sales Amount = Booking Profit - fees (none configured); margin on chargeable.
         $expected = [
-            'total' => 35000, 'bookings' => 1, 'received' => 10000, 'vendor_cost' => 25000,
-            'profit_amount' => -15000, 'profit_percentage' => -150,
+            'total' => 10000, 'bookings' => 1, 'received' => 10000, 'vendor_cost' => 25000,
+            'profit_amount' => 10000, 'profit_percentage' => 28.57, 'chargeable_amount' => 35000,
             'total_leads' => 1, 'booking_percentage' => 100,
         ];
         $base = ['month' => '2026-08', 'product' => 'product:'.$product];
@@ -1536,7 +1538,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
                 ->assertViewHas('health', fn ($health) => $health['booking_profit'] == 10000);
             $this->get($json->json('details_url'))->assertOk()
                 ->assertViewHas('report', fn ($report) => array_intersect_key($report, $expected) == $expected)
-                ->assertSee('Profit Amount')->assertSee('-15,000.00')->assertSee('-150.00%');
+                ->assertSee('Profit Amount')->assertSee('10,000.00')->assertSee('28.57%');
         }
 
         // Monthly and Custom (whole months, both included) reconcile to the same cohort.
@@ -1591,8 +1593,8 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
         DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 27000]);
         $this->getJson(route('admin.owner.sales-by-product.data', $base))
             ->assertOk()->assertJson([
-                'report' => ['total' => 35000, 'bookings' => 1, 'received' => 10000,
-                    'vendor_cost' => 27000, 'profit_amount' => -17000, 'profit_percentage' => -170],
+                'report' => ['total' => 8000, 'bookings' => 1, 'received' => 10000,
+                    'vendor_cost' => 27000, 'profit_amount' => 8000, 'profit_percentage' => 22.86],
             ]);
         DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 25000]);
         DB::table('lead_followups')->where('id', $followup)->update(['status' => LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED]);
@@ -1602,7 +1604,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
             'payment_status' => 1, 'paid_amount' => 25000, 'paid_date' => '2026-09-01 00:00:00',
         ]);
         $this->getJson(route('admin.owner.sales-by-product.data', $base))
-            ->assertOk()->assertJson(['report' => ['total' => 35000, 'bookings' => 1, 'received' => 35000]]);
+            ->assertOk()->assertJson(['report' => ['total' => 10000, 'profit_amount' => 10000, 'bookings' => 1, 'received' => 35000]]);
         $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-09']))
             ->assertOk()->assertJson(['report' => ['bookings' => 0, 'received' => 0]]);
 
@@ -1611,7 +1613,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
         });
         DB::table('customer_payment_reversals')->insert(['payment_audit_id' => $firstPayment]);
         $this->getJson(route('admin.owner.sales-by-product.data', $base))
-            ->assertOk()->assertJson(['report' => ['bookings' => 1, 'received' => 25000, 'profit_amount' => 0]]);
+            ->assertOk()->assertJson(['report' => ['bookings' => 1, 'received' => 25000, 'profit_amount' => 10000]]);
         $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-09']))
             ->assertOk()->assertJson(['report' => ['bookings' => 0]]);
         $this->assertSame(2, \App\Models\PaymentAuditTrail::withReversed()->where('lead_followup_id', $followup)->count());
@@ -1648,12 +1650,13 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
 
         $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-08']))
             ->assertOk()->assertJson([
-                'report' => ['total' => 40000, 'bookings' => 2, 'total_leads' => 1, 'booking_percentage' => 200],
+                // Cancelled with an effective payment and no customer refund now counts (rule E).
+                'report' => ['total' => 20000, 'bookings' => 3, 'total_leads' => 1, 'booking_percentage' => 300],
             ]);
         $this->getJson(route('admin.owner.sales-by-product.data', [
             'month' => '2026-08', 'scope' => 'people', 'person_id' => 'unassigned', 'product' => 'multiple',
         ]))->assertOk()->assertJson([
-            'report' => ['total' => 5000, 'bookings' => 1, 'total_leads' => 0, 'booking_percentage' => null],
+            'report' => ['total' => 10000, 'bookings' => 2, 'total_leads' => 0, 'booking_percentage' => null],
         ])->assertJsonFragment(['product' => 'Multiple products - unallocated']);
     }
 

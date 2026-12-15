@@ -645,7 +645,7 @@
         <aside class="app-sidebar crm-sidebar" id="sidebar">
 
             <!-- Start::main-sidebar-header -->
-            <!-- <div class="main-sidebar-header">
+            <div class="main-sidebar-header">
                 <a href="javascript:void(0)" class="header-logo">
                     <img src="/assets/admin/images/logo.png" alt="logo" class="desktop-logo">
                     <img src="/assets/admin/images/logo.png" alt="logo" class="toggle-logo">
@@ -657,7 +657,7 @@
                     <span class="crm-sidebar-brand">Accretion Aviation
                     </span>
                 </a>
-            </div> -->
+            </div>
             <!-- End::main-sidebar-header -->
 
             <!-- Start::main-sidebar -->

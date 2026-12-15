@@ -26,12 +26,15 @@ class OwnerDashboardController extends Controller
 
         $data = $this->dashboard->overviewForPeriod($period);
 
+        // Reuse the period's Owner booking dataset already built for the
+        // headline cards (same period, same rules) instead of recalculating.
         $data['productReport'] = $this->dashboard->filteredProductSales(
             $period['start'],
             $this->productFilters($request),
-            null,
+            $data['productSales'] ?? null,
             $period['last_day']
         );
+        unset($data['productSales']);
 
         $data['quickLinks'] = [
             'payment_review' => $this->pendingCounts->countFor($request->user(), 'payment_approval'),

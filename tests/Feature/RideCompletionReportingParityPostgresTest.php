@@ -360,15 +360,14 @@ class RideCompletionReportingParityPostgresTest extends IsolatedWave2PostgresTes
         $this->restore($lead, 'Cancellation was recorded on the wrong booking');
         $after = $this->capture($lead);
 
-        $evidence = $this->compare('restored-from-cancelled', $before, $after, ['owner_nov', 'owner_custom']);
+        // Owner booking eligibility (approved Owner rule E) depends on the customer refund position,
+        // not on the current Cancelled status: the effectively paid 5,000 two-step refund excludes
+        // this booking both before and after restoration, so compare() asserts that owner_nov,
+        // owner_dec and owner_custom amounts do not move.
+        $evidence = $this->compare('restored-from-cancelled', $before, $after);
         $this->assertServiceInvariants($before, $after);
         // Admin Report reads the latest pricing snapshot, so its amounts are already the booking's before
         // restoration and stay identical (compare() above asserts no amount moved).
-        // Existing Owner analytics rule excludes currently-Cancelled bookings; the restored booking
-        // returns to its original month (November), never to December. Needs business confirmation.
-        $this->assertAmountDelta('owner_nov', $before, $after, [128000, 40000, 40000, 14.81, 1.28, 1.28, 1.28], [153000, 70000, 70000, 18.52, 1.53, 1.53, 1.53]);
-        $this->assertAmountDelta('owner_custom', $before, $after,
-            [200000, 96000, -2000, -2.08, 25.81, 2.00, 2.00, 2.00], [225000, 126000, 28000, 22.22, 29.03, 2.25, 2.25, 2.25]);
         // Refund history stays visible on the Ride Status card after restoration (display only).
         foreach (['Due ₹12,000.00', 'Assessed ₹5,000.00', 'Paid ₹5,000.00', 'Outstanding ₹0.00'] as $line) {
             $this->assertContains($line, $after['ride_status']['lines'], 'restored card hides '.$line);

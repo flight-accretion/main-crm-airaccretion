@@ -1713,10 +1713,10 @@ Route::post(
         ->group(function () {
         Route::get('/', [ClientController::class, 'indexClient'])->name('admin.client.index');
         Route::get('/create', [ClientController::class, 'createClient'])
-            ->middleware('role:ADMIN_ROLES,OPERATIONS_ROLES')
+            ->middleware('role:ADMIN_ROLES,SALES_ROLES,OPERATIONS_ROLES')
             ->name('admin.client.create');
         Route::post('/', [ClientController::class, 'storeClient'])
-            ->middleware('role:ADMIN_ROLES,OPERATIONS_ROLES')
+            ->middleware('role:ADMIN_ROLES,SALES_ROLES,OPERATIONS_ROLES')
             ->name('admin.client.store');
         Route::get('/{client}/edit', [ClientController::class, 'editClient'])->name('admin.client.edit');
         // Route::post('/{client}', [ClientController::class, 'updateClient'])->name('admin.client.update');
