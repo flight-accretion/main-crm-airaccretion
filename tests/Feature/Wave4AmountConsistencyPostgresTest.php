@@ -302,7 +302,8 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
 
     private function settle(Lead $lead, float $paid, float $charge, int $refundStatus): void
     {
-        $cancelled = $this->followup($lead, ['status' => 2, 'total_amount' => 30000, 'pricing_revision' => false], 1);
+        $total = LeadFollowup::latestPricingSnapshot($lead->id)->total_amount;
+        $cancelled = $this->followup($lead, ['status' => 2, 'total_amount' => $total, 'pricing_revision' => false], 1);
         $refundId = (string) Str::uuid();
         DB::table('lead_refunds')->insert(['id' => $refundId, 'lead_followup_id' => $cancelled->id,
             'original_amount' => $paid, 'refund_amount' => $paid - $charge, 'refund_reason' => 'Cancelled',
@@ -311,7 +312,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'lead_followup_id' => $cancelled->id, 'lead_refund_id' => $refundId, 'approved_paid' => $paid,
             'cancellation_amount' => $charge, 'refund_due' => $paid - $charge, 'reason' => 'Cancelled',
             'assessed_by' => auth()->id(), 'assessed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
-        if ($refundStatus === 2) {
+        if ($refundStatus === 2 && $paid > $charge) {
             $this->paidRefundTransaction($refundId, $paid - $charge);
         }
     }
@@ -396,9 +397,8 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             ->firstWhere('lead_id', (string) $lead->id));
     }
 
-    // Decision 2 + incentive basis: a settled cancellation revises the ORIGINAL cohort to the fee-adjusted
-    // charge; the incentive ledger is not silently recalculated by the assessment (no locked-payout store exists).
-    public function test_cancellation_revises_original_cohort_without_touching_incentive_basis(): void
+    // Option A: the saved assessment immediately revises achievement and incentive basis in the original cohort.
+    public function test_cancellation_revises_original_cohort_and_incentive_basis(): void
     {
         [$lead, $followup] = $this->ownBooking(30000);
         $this->approve($followup, 10000, '2026-10-10');
@@ -412,7 +412,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame('cancellation_settlement', $row['basis']);
         $this->assertFalse($row['pending_review']);
         $this->assertNull($this->achievement($lead, '2026-11-01', '2026-12-31'));
-        $this->assertEquals($incentiveBefore, $this->incentiveRow($lead, '2026-10-01', '2026-10-31')['amount']);
+        $this->assertEquals(2700, $this->incentiveRow($lead, '2026-10-01', '2026-10-31')['amount']);
         $this->assertEquals(30000, (float) DB::table('lead_followups')->where('id', $followup->id)->value('total_amount'));
     }
 
@@ -440,6 +440,311 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertEquals(2700, $this->achievement($lead, '2026-10-01', '2026-10-31')['amount']);
         $this->assertEquals(3000, $this->profit($lead)['chargeable_revenue']);
         $this->assertEquals(7000, $this->profit($lead)['customer_refunded']);
+    }
+
+    /**
+     * Cases excluded from the Owner eligible booking summary under approved rule E
+     * (OwnerDashboardService::ownerRefundPositions):
+     * - approved unpaid: refund_due > 0 and the linked refund is approved;
+     * - completed / full / partial (with fees) / cross-month: an effective refund transaction;
+     * - refund payment corrected: transaction reversed, but the approved obligation remains;
+     * - legacy processed refund: an unlinked positive refund with status 2 (refunded);
+     * - legacy approved unpaid / processing: status 0 or 1 with an approved decision;
+     * - partially paid refund: an effective refund transaction.
+     * Kept: no refund, pending, rejected, edited (pending) assessments, a zero refund
+     * (cancellation with no refund), a cancellation without a settlement, and legacy
+     * pending, rejected or unapproved refunds.
+     */
+    private const OWNER_RULE_E_EXCLUDED = [
+        'approved unpaid', 'completed refund', 'full refund', 'partial cancellation',
+        'partial cancellation with fees', 'cross-month installments', 'refund payment corrected',
+        'legacy processed refund', 'legacy approved unpaid', 'legacy approved processing with fees',
+        'partially paid refund',
+    ];
+
+    public static function salesReconciliationCases(): array
+    {
+        return [
+            'normal paid' => [20000, null, null, 0, 20000],
+            'normal partial' => [10000, null, null, 0, 20000],
+            'saved pending' => [20000, 5000, 'pending', 0, 5000],
+            'approved unpaid' => [20000, 5000, 'approved', 0, 5000],
+            'rejected assessment' => [20000, 5000, 'rejected', 0, 5000],
+            'completed refund' => [20000, 5000, 'paid', 0, 5000],
+            'full refund' => [20000, 0, 'paid', 0, 0],
+            'partial cancellation' => [10000, 3000, 'paid', 0, 3000],
+            'partial cancellation with fees' => [10000, 3000, 'paid', 10, 2700],
+            'cancellation with no refund' => [20000, 20000, 'paid', 0, 20000],
+            'cross-month installments' => [20000, 5000, 'paid', 0, 5000, true],
+            'refund payment corrected' => [20000, 5000, 'corrected', 0, 5000],
+            'assessment edited' => [10000, 3000, 'edited', 0, 3000],
+            'missing settlement' => [10000, null, 'missing', 0, 20000],
+            'legacy processed refund' => [10000, null, 'legacy', 10, 11000],
+            // Approved decision 2026-12-25: only approved or effectively paid legacy refunds
+            // reduce Sales Amount. Legacy refund of 7,000 = [status, approval_status].
+            'legacy pending refund' => [10000, null, 'legacy', 0, 20000, false, [1, 'pending']],
+            'legacy rejected refund' => [10000, null, 'legacy', 0, 20000, false, [1, 'rejected']],
+            'legacy unapproved processing' => [10000, null, 'legacy', 0, 20000, false, [1, null]],
+            'legacy approved unpaid' => [10000, null, 'legacy', 0, 13000, false, [0, 'approved']],
+            'legacy approved processing with fees' => [10000, null, 'legacy', 10, 11000, false, [1, 'approved']],
+            // Two-step refund of 15,000 approved and partly paid (6,000): the 5,000 settlement
+            // charge is the basis; the refund is never subtracted from it again.
+            'partially paid refund' => [20000, 5000, 'partial', 0, 5000],
+        ];
+    }
+
+    /** @dataProvider salesReconciliationCases */
+    public function test_sales_reconciliation_after_assessment(
+        float $paid, ?float $charge, ?string $decision, float $feePercent,
+        float $expected, bool $installments = false, ?array $legacyRefund = null
+    ): void {
+        [$legacyStatus, $legacyApproval] = $legacyRefund ?? [2, null];
+        $year = 2041;
+        $month = 10;
+        $from = Carbon::parse('2041-10-01');
+        $to = Carbon::parse('2041-10-31');
+        $rep = (string) auth()->id();
+        $achievement = app(\App\Services\Sales\SalesAchievementService::class);
+        $incentives = app(\App\Services\TargetIncentiveService::class);
+        $owner = app(OwnerDashboardService::class);
+        $beforeAchievement = $achievement->amountForUsers([$rep], $year, $month);
+        $beforeLedger = $incentives->ledgerForPeriod($from, $to)->sum('amount');
+        $beforeOwnerCompany = $owner->productSales($from, $to, true)['company'];
+        $beforeOwner = $beforeOwnerCompany['total'];
+        // The fixture booking has no product: the filtered (row aggregation) path uses that key.
+        $personScope = ['scope' => 'company', 'product' => 'unknown'];
+        $beforeOwnerPerson = $owner->filteredProductSales($from, $personScope, null, $to);
+
+        [$lead, $followup] = $this->ownBooking(20000);
+        $lead->forceFill(['created_at' => $from])->saveQuietly();
+        $details = $followup->service_details;
+        $details[0]['fees_percent'] = $feePercent;
+        $followup->forceFill(['service_details' => $details])->saveQuietly();
+        $this->vendorPayable($lead, 1000);
+        $this->approve($followup, $installments ? $paid / 2 : $paid, '2041-10-10');
+        if ($installments) {
+            $this->approve($followup, $paid / 2, '2041-11-05');
+        }
+
+        if ($charge !== null) {
+            $this->settle($lead, $paid, $decision === 'edited' ? 8000 : $charge, in_array($decision, ['paid', 'corrected'], true) ? 2 : 0);
+            $settlement = DB::table('customer_refund_settlements')->where('lead_id', $lead->id)->first();
+            DB::table('lead_refunds')->where('id', $settlement->lead_refund_id)->update([
+                'approval_status' => in_array($decision, ['paid', 'corrected', 'partial'], true) ? 'approved' : ($decision === 'edited' ? 'pending' : $decision),
+            ]);
+            if ($decision === 'partial') {
+                $this->paidRefundTransaction($settlement->lead_refund_id, 6000);
+            }
+            DB::table('customer_refund_transactions')->where('settlement_id', $settlement->id)
+                ->update(['refund_date' => '2041-11-05']);
+            if ($decision === 'corrected') {
+                DB::table('customer_refund_transactions')->where('settlement_id', $settlement->id)->update([
+                    'reversed_at' => now(), 'reversed_by' => auth()->id(), 'reversal_reason' => 'Synthetic correction',
+                ]);
+            }
+            if ($decision === 'edited') {
+                DB::table('customer_refund_settlements')->where('id', $settlement->id)->update([
+                    'cancellation_amount' => $charge, 'refund_due' => $paid - $charge,
+                ]);
+                DB::table('lead_refunds')->where('id', $settlement->lead_refund_id)->update(['refund_amount' => $paid - $charge]);
+            }
+        } elseif (in_array($decision, ['missing', 'legacy'], true)) {
+            $cancelled = $this->followup($lead, ['status' => 2, 'total_amount' => 20000, 'pricing_revision' => false], 1);
+            if ($decision === 'legacy') {
+                DB::table('lead_refunds')->insert(['id' => (string) Str::uuid(), 'lead_followup_id' => $cancelled->id,
+                    'original_amount' => $paid, 'refund_amount' => 7000, 'refund_reason' => 'Historical refund fixture',
+                    'status' => $legacyStatus, 'approval_status' => $legacyApproval,
+                    'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+
+        $filters = ['year' => $year, 'month' => $month];
+        $export = new \App\Exports\SalesReportExport($filters, collect([$lead->id]));
+        $salesRows = collect(iterator_to_array($export->generator(), false));
+        $this->assertCount(1, $salesRows);
+        $sale = $salesRows->first();
+        $this->assertEquals($expected, $sale->sales_amount);
+        $this->assertIsFloat($sale->sales_amount);
+        $this->assertEquals($paid, $sale->received_amount);
+
+        $request = \Illuminate\Http\Request::create('/admin/report/sales', 'GET', $filters);
+        $request->setUserResolver(fn () => auth()->user());
+        $request->setLaravelSession(app('session.store'));
+        $screen = collect(app(\App\Http\Controllers\ReportController::class)->salesReport($request)->getData()['salesData']);
+        $this->assertEquals($expected, $screen->firstWhere('lead_id', $lead->id)->sales_amount);
+
+        // Sales-Adjusted Refund Amount (approved 2026-12-25): only approved or effectively paid
+        // customer refunds, identical on screen and export; pending, rejected and unapproved
+        // refunds are excluded.
+        $settlementRefundCounts = in_array($decision, ['approved', 'paid', 'corrected', 'partial'], true);
+        $legacyRefundCounts = $decision === 'legacy' && ($legacyStatus === 2 || $legacyApproval === 'approved');
+        $expectedSalesRefund = $charge !== null ? ($settlementRefundCounts ? $paid - $charge : 0) : ($legacyRefundCounts ? 7000 : 0);
+        $this->assertEquals($expectedSalesRefund, $sale->refund_amount, 'export Sales-Adjusted Refund Amount');
+        $this->assertEquals($expectedSalesRefund, $screen->firstWhere('lead_id', $lead->id)->refund_amount, 'screen Sales-Adjusted Refund Amount');
+        $this->assertContains('Sales-Adjusted Refund Amount', $export->headings());
+        if ($charge === null) {
+            // Without a cancellation charge the column reconciles to Sales Amount exactly:
+            // net booking value after fees minus the deducted refund.
+            $this->assertEquals(round(20000 * (1 - $feePercent / 100) - $expectedSalesRefund, 2), $sale->sales_amount);
+        }
+        $this->assertEquals($expected, $this->achievement($lead, '2041-10-01', '2041-10-31')['amount']);
+        $this->assertEquals($expected, $this->incentiveRow($lead, '2041-10-01', '2041-10-31')['amount']);
+        $this->assertEquals($expected, $achievement->amountForUsers([$rep], $year, $month) - $beforeAchievement);
+        $this->assertEquals($expected, $incentives->ledgerForPeriod($from, $to)->sum('amount') - $beforeLedger);
+        $this->assertEquals($expected, $owner->productSales($from, $to, true)['company']['total'] - $beforeOwner);
+
+        $target = new \App\Models\Target();
+        $target->forceFill(['id' => (string) Str::uuid(), 'sales_executive_id' => $rep, 'year' => $year, 'month' => $month,
+            'target_amount' => 20000, 'achieved_amount' => 20000, 'status' => 'active', 'incentive_enabled' => true,
+            'incentive_basis' => 'individual', 'incentive_multiplier' => 0.01, 'incentive_eligibility_slab_amount' => 1000]);
+        $expectedIncentive = $expected >= 1000 ? round($expected * 0.01, 2) : 0;
+        $reportService = app(\App\Services\TargetIncentiveReportService::class);
+        $index = array_search('Sales Amount', $export->headings(), true);
+        foreach ([true, false] as $singlePerson) {
+            $report = $reportService->build(collect([auth()->user()]), collect([$target]), $year, $month, $singlePerson);
+            $this->assertCount(1, $report['detail']);
+            $this->assertEquals($expected, $report['detail']->first()[$index]);
+            $this->assertEquals($expected + $beforeAchievement, $report['summary']->first()[5]);
+            $this->assertEquals($expected, $report['summary']->first()[8]);
+            $this->assertEquals($expectedIncentive, $report['summary']->first()[10]);
+            $this->assertEquals($expectedIncentive, $report['detail']->first()[21]);
+        }
+
+        $payload = new \ReflectionMethod(\App\Http\Controllers\TargetController::class, 'targetPayload');
+        $payload->setAccessible(true);
+        $this->assertEquals($expected, $payload->invoke(app(\App\Http\Controllers\TargetController::class), $target, true)['achieved_amount']);
+
+        if ($decision === 'paid' && ($charge === 3000.0 || $charge === 0.0)) {
+            $this->assertCancellationExportFiles($export, $report, $expected, $expectedIncentive, $rep);
+        }
+
+        foreach ([(new \App\Exports\KPIReportExport([]))->sheets()[0], new \App\Exports\KPIReportIndividualExport([], $rep)] as $kpi) {
+            $stats = new \ReflectionMethod($kpi, 'calculateTargetStatsForRep');
+            $stats->setAccessible(true);
+            $this->assertEquals($expected + $beforeAchievement, $stats->invoke($kpi, $rep, $filters)['achieved_amount']);
+        }
+
+        // P&L is unchanged by the Sales Amount refund decision: it still deducts legacy refunds
+        // in status 1 or 2 (ProfitLossSummaryService), and two-step refunds by effective payments.
+        $financial = $this->profit($lead);
+        $plLegacyRefund = $decision === 'legacy' && in_array($legacyStatus, [1, 2], true) ? 7000 : 0;
+        $chargeable = $charge ?? (20000 - $plLegacyRefund);
+        $this->assertEquals($chargeable, $financial['chargeable_revenue']);
+        $this->assertEquals($chargeable - 1000, $financial['booking_profit']);
+        $expectedRefundPaid = $decision === 'paid' ? $paid - $charge
+            : ($decision === 'partial' ? 6000 : $plLegacyRefund);
+        $this->assertEquals($expectedRefundPaid, $financial['customer_refunded']);
+
+        // Owner rule E (approved): the eligible booking summary excludes a booking with an approved
+        // or effectively paid positive customer refund. The shared Sales Amount above is unchanged.
+        $eligible = !in_array($this->dataName(), self::OWNER_RULE_E_EXCLUDED, true);
+        // Owner chargeable: the settlement charge, otherwise the booking value (refunds never reduce it).
+        $ownerChargeable = $charge ?? 20000;
+        $afterOwnerCompany = $owner->productSales($from, $to, true)['company'];
+        $afterOwnerPerson = $owner->filteredProductSales($from, $personScope, null, $to);
+        foreach ([[$beforeOwnerCompany, $afterOwnerCompany], [$beforeOwnerPerson, $afterOwnerPerson]] as [$before, $after]) {
+            $this->assertEquals($expected, $after['total'] - $before['total'], 'shared Sales Amount');
+            $this->assertSame(1, $after['sales_bookings'] - $before['sales_bookings'], 'shared sales booking');
+            $this->assertSame($eligible ? 1 : 0, $after['bookings'] - $before['bookings'], 'rule E eligible booking');
+            $this->assertEquals($eligible ? $ownerChargeable : 0, $after['chargeable_amount'] - $before['chargeable_amount']);
+            $this->assertEquals($eligible ? 1000 : 0, $after['vendor_cost'] - $before['vendor_cost']);
+        }
+        $this->assertEquals(
+            $eligible ? $ownerChargeable - 1000 : 0,
+            round($afterOwnerPerson['profit_amount'] - $beforeOwnerPerson['profit_amount'], 2),
+            'Owner Booking Profit follows rule E'
+        );
+
+        // Owner's chart and product total both attribute the retained sale to the original cohort.
+        Carbon::setTestNow(Carbon::parse('2041-11-30'));
+        try {
+            $chart = new \ReflectionMethod($owner, 'salesChart');
+            $chart->setAccessible(true);
+            $series = $chart->invoke($owner, ['start' => $from, 'last_day' => $to, 'months' => 1]);
+            $this->assertEquals($expected + $beforeOwner, array_sum($series['company']));
+            $this->assertEquals($expected, $series['company'][9]);
+            $series = $chart->invoke($owner, ['start' => $from, 'last_day' => Carbon::parse('2041-11-30'), 'months' => 2]);
+            $this->assertEquals([$expected + $beforeOwner, 0], $series['company']);
+        } finally {
+            Carbon::setTestNow();
+        }
+        $this->assertNull($this->achievement($lead, '2041-11-01', '2041-11-30'));
+        $this->assertNull($this->incentiveRow($lead, '2041-11-01', '2041-11-30'));
+    }
+
+    private function assertCancellationExportFiles(\App\Exports\SalesReportExport $sales, array $report, float $amount, float $incentive, string $rep): void
+    {
+        $workbook = new \App\Exports\TargetIncentiveWorkbookExport($report['detail'], $report['summary']);
+        foreach ([$sales, $workbook] as $export) {
+            $path = tempnam(sys_get_temp_dir(), 'crm-sales-');
+            try {
+                file_put_contents($path, \Maatwebsite\Excel\Facades\Excel::raw($export, \Maatwebsite\Excel\Excel::XLSX));
+                // Restore the ordinary reader binder after the incentive writer's
+                // custom text binder, which otherwise reads untyped numeric XML as strings.
+                \PhpOffice\PhpSpreadsheet\Cell\Cell::setValueBinder(new \PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder());
+                $book = \PhpOffice\PhpSpreadsheet\IOFactory::load($path);
+                $detail = $book->getSheet(0);
+                $this->assertSame('n', $detail->getCell('H2')->getDataType(), get_class($export).' H2='.var_export($detail->getCell('H2')->getValue(), true));
+                $this->assertEquals($amount, $detail->getCell('H2')->getValue());
+                if ($export === $workbook) {
+                    $this->assertEquals($amount, $detail->getCell('H3')->getCalculatedValue());
+                    $this->assertEquals($incentive, $detail->getCell('V3')->getCalculatedValue());
+                    $summary = $book->getSheet(1);
+                    $this->assertSame('n', $summary->getCell('I2')->getDataType());
+                    $this->assertEquals($amount, $summary->getCell('I2')->getValue());
+                    $this->assertEquals($incentive, $summary->getCell('K3')->getCalculatedValue());
+                }
+                $book->disconnectWorksheets();
+            } finally {
+                @unlink($path);
+            }
+        }
+
+        $kpiFilters = ['month' => '2041-10', 'representative_user_id' => $rep];
+        $kpiCompany = new \App\Exports\KPIReportExport($kpiFilters);
+        $kpiPerson = new \App\Exports\KPIReportIndividualExport($kpiFilters, $rep);
+        foreach ([$kpiCompany, $kpiPerson] as $export) {
+            $path = tempnam(sys_get_temp_dir(), 'crm-kpi-');
+            try {
+                file_put_contents($path, \Maatwebsite\Excel\Facades\Excel::raw($export, \Maatwebsite\Excel\Excel::XLSX));
+                \PhpOffice\PhpSpreadsheet\Cell\Cell::setValueBinder(new \PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder());
+                $book = \PhpOffice\PhpSpreadsheet\IOFactory::load($path);
+                $sheet = $book->getSheet(0);
+                if ($export === $kpiCompany) {
+                    $cell = $sheet->getCell('H2');
+                } else {
+                    $cell = $sheet->getCell('B' . ($sheet->getHighestDataRow() - 1));
+                }
+                $this->assertSame('n', $cell->getDataType());
+                $this->assertEquals($amount, $cell->getValue());
+                $book->disconnectWorksheets();
+            } finally {
+                @unlink($path);
+            }
+        }
+
+        $incentiveDetail = new \App\Exports\TargetIncentiveSalesExport($report['detail'], false);
+        $salesCsv = new \App\Exports\SalesReportExport(['year' => 2041, 'month' => 10, 'format' => 'csv']);
+        foreach ([$salesCsv, $incentiveDetail] as $export) {
+            $stream = fopen('php://temp', 'w+');
+            try {
+                fwrite($stream, \Maatwebsite\Excel\Facades\Excel::raw($export, \Maatwebsite\Excel\Excel::CSV));
+                rewind($stream);
+                $headings = fgetcsv($stream);
+                $row = fgetcsv($stream);
+                $this->assertSame('Sales Amount', $headings[7]);
+                $this->assertTrue(is_numeric($row[7]), get_class($export).' CSV amount='.$row[7]);
+                $this->assertEquals($amount, (float) $row[7]);
+                if ($export === $incentiveDetail) {
+                    $total = fgetcsv($stream);
+                    $this->assertSame('TOTAL', $total[0]);
+                    $this->assertEquals($amount, (float) $total[7]);
+                    $this->assertEquals($incentive, (float) $total[21]);
+                }
+            } finally {
+                fclose($stream);
+            }
+        }
     }
 
     // Acceptance 8: Owner Booking Profit equals the P&L report's booking profit for the same month and scope.

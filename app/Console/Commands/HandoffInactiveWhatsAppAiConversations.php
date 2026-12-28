@@ -2,8 +2,7 @@
 
 namespace App\Console\Commands;
 
-use App\Models\WhatsAppConversation;
-use App\Services\WhatsAppPreLeadHandoffService;
+use App\Services\WhatsApp\WhatsAppAiInactivityService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Schema;
 
@@ -13,10 +12,10 @@ class HandoffInactiveWhatsAppAiConversations extends Command
         'whatsapp:handoff-inactive-ai-conversations {--limit=50}';
 
     protected $description =
-        'Hand off inactive WhatsApp AI pre-lead conversations to CRM sales.';
+        'Send the single inactivity follow-up, then hand off inactive WhatsApp AI pre-lead conversations to CRM sales.';
 
     public function handle(
-        WhatsAppPreLeadHandoffService $handoffService
+        WhatsAppAiInactivityService $inactivity
     ): int {
         if (
             !Schema::hasTable('whatsapp_conversations')
@@ -34,37 +33,12 @@ class HandoffInactiveWhatsAppAiConversations extends Command
 
         $limit = max(1, (int) $this->option('limit'));
 
-        $conversations = WhatsAppConversation::query()
-            ->where('conversation_owner', 'AI')
-            ->whereNull('human_handoff_at')
-            ->whereNotNull('last_conversation_activity_at')
-            ->where(
-                'last_conversation_activity_at',
-                '<=',
-                now()->subMinutes(10)
-            )
-            ->orderBy('last_conversation_activity_at')
-            ->limit($limit)
-            ->get();
+        // Handoffs first: a conversation past the deadline must never receive a
+        // late follow-up instead of being handed to a human.
+        $handoffs = $inactivity->handoffDue($limit);
+        $followups = $inactivity->sendDueFollowups($limit);
 
-        $processed = 0;
-
-        foreach ($conversations as $conversation) {
-            $lead = $handoffService->handoff(
-                $conversation,
-                [],
-                '10_minute_inactivity',
-                'P4'
-            );
-
-            if ($lead) {
-                $processed++;
-            }
-        }
-
-        $this->info(json_encode([
-            'processed' => $processed,
-        ]));
+        $this->info(json_encode(array_merge($handoffs, $followups)));
 
         return self::SUCCESS;
     }

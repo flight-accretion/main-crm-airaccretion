@@ -8,7 +8,7 @@ use App\Models\SalesExecutiveAssignment;
 use App\Models\Target;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
+use App\Services\Sales\SalesAchievementService;
 use App\Services\Sales\SalesBookingCohortService;
 use App\Services\Incentives\IncentiveEligibilityService;
 
@@ -135,56 +135,22 @@ public function ledgerForPeriod(Carbon $from, Carbon $to): Collection
         ->chunkById(250, function ($leads) use ($ledger) {
             $ids = $leads->pluck('id');
 
-            $qualifying = LeadFollowup::whereIn('lead_id', $ids)
-            ->whereIn('status', LeadFollowup::salesAmountStatuses())
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->get()
-            ->unique('lead_id')
-            ->keyBy('lead_id');
-
-        $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads(
-            $ids
-        );
-
-            $refunds = DB::table('lead_refunds')
-                ->join(
-                    'lead_followups',
-                    'lead_followups.id',
-                    '=',
-                    'lead_refunds.lead_followup_id'
-                )
-                ->whereIn('lead_followups.lead_id', $ids)
-                ->whereIn('lead_refunds.status', [1, 2])
-                ->groupBy('lead_followups.lead_id')
-                ->selectRaw(
-                    'lead_followups.lead_id,
-                     SUM(lead_refunds.refund_amount) AS refunded'
-                )
-                ->pluck('refunded', 'lead_id');
+            $followups = LeadFollowup::whereIn('lead_id', $ids)->get();
+            $achievements = app(SalesAchievementService::class)
+                ->breakdownForFollowups($followups)
+                ->keyBy('lead_id');
 
             foreach ($leads as $lead) {
-                $eligibleFollowup = $qualifying->get($lead->id);
-
-                if (!$eligibleFollowup) {
+                $achievement = $achievements->get($lead->id);
+                if ($achievement === null) {
                     continue;
                 }
-
-                $followup = $pricingSnapshots->get($lead->id)
-                    ?? $eligibleFollowup;
-
-                // if (!$followup) {
-                //     continue;
-                // }
 
                 $ledger->push([
                     'lead_id' => (string) $lead->id,
                     'owner' => (string) $lead->representative_user_id,
                     'products' => $lead->product_ids_array,
-                    'amount' => SalesAmountCalculator::salesAmountForFollowup(
-                        $followup,
-                        (float) $refunds->get($lead->id, 0)
-                    ),
+                    'amount' => $achievement['amount'],
                 ]);
             }
         });

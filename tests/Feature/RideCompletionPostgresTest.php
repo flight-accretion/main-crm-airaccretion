@@ -335,6 +335,85 @@ class RideCompletionPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame(2, $lead->leadFollowups()->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)->count());
     }
 
+
+public function test_super_admin_can_save_active_after_completed_without_changing_historical_completion(): void
+{
+    $admin = $this->actor(UserType::SUPER_ADMIN);
+    $lead = $this->lead($admin);
+
+    $completed = $this->history(
+        $lead,
+        $admin,
+        LeadFollowup::STATUS_RIDE_COMPLETED,
+        [
+            'total_amount' => 4200,
+            'created_at' => now()->subDay(),
+        ]
+    );
+
+    $before = $completed->fresh()->getAttributes();
+
+    $this->actingAs($admin);
+
+    $url = route('admin.leads.follow-up.store', $lead);
+
+    // Missing correction reason must be rejected.
+    $this->postJson($url, [
+        'status' => LeadFollowup::STATUS_ACTIVE,
+        'notes' => '',
+        'pricing_action' => 'preserve',
+    ])->assertUnprocessable();
+
+    $this->assertSame(
+        1,
+        $lead->leadFollowups()->count()
+    );
+
+    // Super Admin may correct the latest business status.
+    $this->postJson($url, [
+        'status' => LeadFollowup::STATUS_ACTIVE,
+        'notes' => 'Super Admin corrected historical booking status',
+        'pricing_action' => 'preserve',
+    ])->assertOk();
+
+    $this->assertSame(
+        LeadFollowup::STATUS_ACTIVE,
+        app(LeadStatusTransitionService::class)
+            ->displayedBusinessStatus($lead)
+    );
+
+    // Existing completion history must be preserved.
+    $this->assertSame(
+        $before,
+        $completed->fresh()->getAttributes()
+    );
+
+    $this->assertSame(
+        1,
+        $lead->leadFollowups()
+            ->where(
+                'status',
+                LeadFollowup::STATUS_RIDE_COMPLETED
+            )
+            ->count()
+    );
+
+    // Status correction must not create a payment.
+    $this->assertSame(
+        0,
+        PaymentAuditTrail::whereIn(
+            'lead_followup_id',
+            $lead->leadFollowups()->pluck('id')
+        )->count()
+    );
+
+    // Automatic inbound reactivation remains blocked.
+    $this->assertTrue(
+        app(LeadStatusTransitionService::class)
+            ->isTerminalForInbound($lead)
+    );
+}
+
     public function test_sales_claim_of_unassigned_completed_lead_preserves_business_status(): void
     {
         $sales = $this->actor(UserType::SALES_EXECUTIVE);

@@ -273,12 +273,18 @@ class Phase1ReleaseBlockersPostgresTest extends IsolatedWave2PostgresTestCase
 
         $completed = $this->approvedBooking([5], $sales->id, false);
         $this->assertSame([10, 11], $service->allowedManualStatuses($completed, $sales));
-        $this->assertSame([10, 11], $service->allowedManualStatuses($completed, $admin));
+        $this->assertSame(
+        array_keys(LeadFollowup::statusLabels()),
+        $service->allowedManualStatuses($completed, $admin)
+       );
 
         $legacyCompleted = $this->lead($sales->id);
         $this->followup($legacyCompleted, LeadFollowup::STATUS_RIDE_COMPLETED, 30);
         $this->assertSame([], $service->allowedManualStatuses($legacyCompleted, $sales));
-        $this->assertSame([10, 11], $service->allowedManualStatuses($legacyCompleted, $admin));
+        $this->assertSame(
+        array_keys(LeadFollowup::statusLabels()),
+        $service->allowedManualStatuses($legacyCompleted, $admin)
+        );
         $before = $legacyCompleted->leadFollowups()->count();
         $url = route('admin.leads.follow-up.store', $legacyCompleted->id);
         foreach (LeadFollowup::FOLLOWUP_ONLY_STATUSES as $status) {
@@ -297,6 +303,85 @@ class Phase1ReleaseBlockersPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame($before + 1, $legacyCompleted->leadFollowups()->count());
         $this->assertSame(LeadFollowup::STATUS_RIDE_COMPLETED, $service->displayedBusinessStatus($legacyCompleted));
     }
+
+
+public function test_super_admin_completed_status_correction_requires_reason_and_other_roles_remain_locked(): void
+{
+    $admin = User::where('email', 'super-admin@wave1.invalid')->firstOrFail();
+    $sales = $this->user(UserType::SALES_EXECUTIVE);
+    $otherAdmin = $this->user(UserType::ADMIN);
+    $lead = $this->lead($sales->id);
+
+    $this->followup(
+        $lead,
+        LeadFollowup::STATUS_RIDE_COMPLETED,
+        30
+    );
+
+    $service = app(LeadStatusTransitionService::class);
+
+    $this->assertSame(
+        array_keys(LeadFollowup::statusLabels()),
+        $service->allowedManualStatuses($lead, $admin)
+    );
+
+    $this->assertSame(
+        LeadFollowup::FOLLOWUP_ONLY_STATUSES,
+        $service->allowedManualStatuses($lead, $otherAdmin)
+    );
+
+    foreach ([
+        LeadFollowup::STATUS_ACTIVE,
+        LeadFollowup::STATUS_CANCELLED,
+        LeadFollowup::STATUS_APPROVED,
+        LeadFollowup::STATUS_RESCHEDULED,
+    ] as $status) {
+
+        $service->assertManualTransition(
+            $lead,
+            $admin,
+            $status,
+            'Super Admin historical correction',
+            null
+        );
+
+        $this->addToAssertionCount(1);
+
+        try {
+            $service->assertManualTransition(
+                $lead,
+                $admin,
+                $status,
+                '',
+                null
+            );
+
+            $this->fail(
+                'Super Admin correction must require a reason.'
+            );
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('notes', $e->errors());
+        }
+
+        try {
+            $service->assertManualTransition(
+                $lead,
+                $otherAdmin,
+                $status,
+                'Unauthorized',
+                null
+            );
+
+            $this->fail(
+                'Non-Super Admin must remain locked after completion.'
+            );
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('status', $e->errors());
+        }
+    }
+
+    $this->assertTrue($service->isTerminalForInbound($lead));
+}
 
     // ---------------------------------------------------------------- OPS-01 / RS-01
 

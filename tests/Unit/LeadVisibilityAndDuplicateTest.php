@@ -428,7 +428,7 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'representative_user_id' => $salesperson->id,
         ]);
 
-        LeadFollowup::create([
+        $paidFollowup = LeadFollowup::create([
             'id' => (string) Str::uuid(),
             'lead_id' => $lead->id,
             'next_followup_date' => now()->addDay(),
@@ -438,6 +438,8 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'created_at' => '2026-09-14 10:00:00',
             'updated_at' => '2026-09-14 10:00:00',
         ]);
+        // Repeat booking requires an effective approved payment (partial or full).
+        $this->approvePayment($paidFollowup);
 
         $this->actingAs($salesperson);
 
@@ -454,6 +456,41 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
         $this->assertSame($lead->client_id, $data['repeatClient']->id);
     }
 
+    public function test_paid_status_without_approved_payment_does_not_open_repeat_form(): void
+    {
+        $salesperson = $this->createUser(UserType::SALES_EXECUTIVE, 'Sales User');
+        $lead = $this->createLeadWithClient([
+            'name' => 'Unapproved Payment Customer',
+            'contact_number' => '+91-9437938763',
+        ], [
+            'representative_user_id' => $salesperson->id,
+        ]);
+        $followup = LeadFollowup::create([
+            'id' => (string) Str::uuid(),
+            'lead_id' => $lead->id,
+            'next_followup_date' => now()->addDay(),
+            'followup_note' => 'Full payment received',
+            'followed_by' => $salesperson->id,
+            'status' => LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
+        ]);
+        PaymentAuditTrail::create([
+            'id' => (string) Str::uuid(),
+            'lead_followup_id' => $followup->id,
+            'paid_amount' => 1000,
+            'payment_status' => PaymentAuditTrail::STATUS_REJECTED,
+        ]);
+
+        $this->actingAs($salesperson);
+
+        $data = app(ClientController::class)->create(
+            Request::create('/admin/lead/create', 'GET', ['repeat_from_lead' => $lead->id])
+        )->getData();
+
+        $this->assertFalse($lead->fresh()->canStartManualRepeatLead());
+        $this->assertNull($data['repeatLead']);
+        $this->assertNull($data['repeatClientId']);
+    }
+
     public function test_paid_repeat_create_form_posts_repeat_source_with_selected_client(): void
     {
         $salesperson = $this->createUser(UserType::SALES_EXECUTIVE, 'Sales User');
@@ -465,7 +502,7 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'representative_user_id' => $salesperson->id,
         ]);
 
-        LeadFollowup::create([
+        $paidFollowup = LeadFollowup::create([
             'id' => (string) Str::uuid(),
             'lead_id' => $lead->id,
             'next_followup_date' => now()->addDay(),
@@ -473,6 +510,8 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'followed_by' => $salesperson->id,
             'status' => LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED,
         ]);
+        // Repeat booking requires an effective approved payment (partial or full).
+        $this->approvePayment($paidFollowup);
 
         $this->actingAs($salesperson);
         view()->share('errors', new ViewErrorBag());
@@ -522,7 +561,7 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'service_ids' => [$service->id],
         ]);
 
-        LeadFollowup::create([
+        $paidFollowup = LeadFollowup::create([
             'id' => (string) Str::uuid(),
             'lead_id' => $lead->id,
             'next_followup_date' => now()->addDay(),
@@ -530,6 +569,8 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             'followed_by' => $salesperson->id,
             'status' => LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED,
         ]);
+        // Repeat booking requires an effective approved payment (partial or full).
+        $this->approvePayment($paidFollowup);
 
         $this->actingAs($salesperson);
 
@@ -720,6 +761,16 @@ public function test_latest_payment_attempt_controls_rejected_dashboard_state():
             '2026-08-31 12:00:00',
             $followup->next_followup_date->format('Y-m-d H:i:s')
         );
+    }
+
+    private function approvePayment(LeadFollowup $followup, float $amount = 1000): PaymentAuditTrail
+    {
+        return PaymentAuditTrail::create([
+            'id' => (string) Str::uuid(),
+            'lead_followup_id' => $followup->id,
+            'paid_amount' => $amount,
+            'payment_status' => PaymentAuditTrail::STATUS_APPROVED,
+        ]);
     }
 
     private function createUser(string $role, string $name): User

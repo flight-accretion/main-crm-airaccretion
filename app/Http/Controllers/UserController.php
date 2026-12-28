@@ -57,9 +57,11 @@ class UserController extends Controller
 
         if ($userType === UserType::HR) {
             $path = 'admin/hr';
-        } elseif ($userType === UserType::OWNER) {
-            $path = '/owner/dashboard';
-        } elseif (in_array($userType, UserType::ADMIN_ROLES)) {
+       } elseif ($userType === UserType::OWNER) {
+        return redirect()
+            ->route('admin.owner.dashboard')
+            ->with('success', 'Login successful');
+       } elseif (in_array($userType, UserType::ADMIN_ROLES)) {
             $path = 'admin/rides/upcoming-ride';
         } elseif (in_array($userType, UserType::OPERATIONS_ROLES)) {
             $path = 'admin/rides/upcoming-ride';

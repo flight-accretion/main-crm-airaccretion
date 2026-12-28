@@ -278,9 +278,10 @@
 
                 <div class="ow-ps-stat">
 
-                    <span>Distinct Bookings</span>
+                    {{-- Owner rule E population: excludes approved or effectively paid customer refunds. --}}
+                    <span title="Excluding approved or refunded customer refunds">Eligible Distinct Bookings</span>
 
-                    <strong>
+                    <strong data-eligible-bookings>
                         {{ number_format($report['bookings']) }}
                     </strong>
 
@@ -294,10 +295,11 @@
 
                     <span>Average Booking Value</span>
 
-                    <strong>
+                    {{-- Final chargeable customer amount / distinct eligible bookings (filtered scope). --}}
+                    <strong data-average-booking-value>
                         &#8377;{{ number_format(
                             $report['bookings'] > 0
-                                ? $report['total']
+                                ? $report['chargeable_amount']
                                     / $report['bookings']
                                 : 0,
                             2
@@ -363,7 +365,7 @@
                     <thead>
                         <tr>
                             <th>Product</th>
-                            <th>Bookings</th>
+                            <th>Sales Bookings</th>
                             <th>Amount</th>
                             <th>Share</th>
                         </tr>
@@ -449,7 +451,7 @@
                             <th>Salesperson</th>
                             <th>Manager / Team</th>
                             <th>Product</th>
-                            <th>Bookings</th>
+                            <th>Sales Bookings</th>
                             <th>Amount</th>
                         </tr>
                     </thead>

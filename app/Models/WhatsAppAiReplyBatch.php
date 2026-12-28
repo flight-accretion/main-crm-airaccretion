@@ -25,6 +25,17 @@ class WhatsAppAiReplyBatch extends Model
         'detected_product',
         'error',
         'message_ids',
+        'delivery_status',
+        'outbound_body',
+        'send_started_at',
+        'send_accepted_at',
+        'provider_message_id',
+        'batch_type',
+        'delivery_channel',
+        'catalog_message_type',
+        'catalog_retailer_ids',
+        'catalog_delivery_status',
+        'catalog_error_code',
     ];
 
     protected $casts = [
@@ -32,6 +43,9 @@ class WhatsAppAiReplyBatch extends Model
         'locked_at' => 'datetime',
         'processed_at' => 'datetime',
         'message_ids' => 'array',
+        'send_started_at' => 'datetime',
+        'send_accepted_at' => 'datetime',
+        'catalog_retailer_ids' => 'array',
     ];
 
     protected static function boot()

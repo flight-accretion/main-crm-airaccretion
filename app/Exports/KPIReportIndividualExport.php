@@ -339,15 +339,18 @@ class KPIReportIndividualExport implements FromCollection, WithHeadings, WithMap
 
                 $summaryStartRow++;
                 $sheet->setCellValue('A' . $summaryStartRow, 'Sales Target Amount');
-                $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['target_amount'], 2));
+                $sheet->setCellValueExplicit('B' . $summaryStartRow, (float) $targetStats['target_amount'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_NUMERIC);
 
                 $summaryStartRow++;
                 $sheet->setCellValue('A' . $summaryStartRow, 'Sales Achievement Amount');
-                $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['achieved_amount'], 2));
+                $sheet->setCellValueExplicit('B' . $summaryStartRow, (float) $targetStats['achieved_amount'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_NUMERIC);
 
                 $summaryStartRow++;
                 $sheet->setCellValue('A' . $summaryStartRow, 'Remaining Sales Target Amount');
-                $sheet->setCellValue('B' . $summaryStartRow, number_format($targetStats['remaining_amount'], 2));
+                $sheet->setCellValueExplicit('B' . $summaryStartRow, (float) $targetStats['remaining_amount'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_NUMERIC);
+
+                $sheet->getStyle('B' . ($highestRow + 4) . ':B' . $summaryStartRow)
+                    ->getNumberFormat()->setFormatCode(($this->filters['format'] ?? 'xlsx') === 'csv' ? '0.00' : '#,##0.00');
 
                 // Style summary section
                 $summaryRange = 'A' . ($highestRow + 3) . ':B' . $summaryStartRow;

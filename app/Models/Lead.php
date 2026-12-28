@@ -179,14 +179,26 @@ class Lead extends Model
     }
 
     public function canStartManualRepeatLead(): bool
-    {
-        $latestFollowup = $this->latestFollowupByCreation();
+{
+    $statusService = app(
+        \App\Services\LeadStatusTransitionService::class
+    );
 
-        return $latestFollowup
-            && LeadFollowup::allowsManualRepeatLeadCreation(
-                $latestFollowup->status
-            );
-    }
+    return self::isManualRepeatLeadEligible(
+        $statusService->displayedBusinessStatus($this),
+        $statusService->hasEffectiveApprovedPayment($this)
+    );
+}
+
+public static function isManualRepeatLeadEligible(
+    ?int $businessStatus,
+    bool $hasEffectiveApprovedPayment
+): bool {
+    return $hasEffectiveApprovedPayment
+        && LeadFollowup::allowsManualRepeatLeadCreation(
+            $businessStatus
+        );
+}
 
     public function latestAiScore()
     {

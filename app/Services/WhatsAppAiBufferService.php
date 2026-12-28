@@ -60,42 +60,115 @@ class WhatsAppAiBufferService
             );
         }
 
-        $processAfter = now()->addSeconds(
-            max(1, (int) $setting->buffer_seconds)
+        
+$batch = DB::transaction(function () use (
+    $conversation,
+    $message
+) {
+    $lockedConversation = WhatsAppConversation::query()
+        ->whereKey($conversation->id)
+        ->lockForUpdate()
+        ->first();
+
+    if (
+        !$lockedConversation
+        || !app(WhatsAppAiEligibilityService::class)
+            ->canAiOwn($lockedConversation)
+    ) {
+        return null;
+    }
+
+    $currentMessage = WhatsAppMessage::query()
+        ->whereKey($message->id)
+        ->where('conversation_id', $conversation->id)
+        ->where('direction', 'incoming')
+        ->whereNull('ai_processed_at')
+        ->first();
+
+    if (!$currentMessage) {
+        return null;
+    }
+
+    $processingBatches = WhatsAppAiReplyBatch::query()
+        ->where('conversation_id', $conversation->id)
+        ->where('status', 'processing')
+        ->get();
+
+    foreach ($processingBatches as $processingBatch) {
+        if (in_array(
+            (string) $message->id,
+            array_map(
+                'strval',
+                $processingBatch->message_ids ?: []
+            ),
+            true
+        )) {
+            return null;
+        }
+    }
+
+    $now = now();
+
+    $batch = WhatsAppAiReplyBatch::query()
+        ->where('conversation_id', $conversation->id)
+        ->where('status', 'pending')
+        ->orderBy('created_at')
+        ->lockForUpdate()
+        ->first();
+
+    if ($batch) {
+        $messageIds = array_map(
+            'strval',
+            $batch->message_ids ?: []
         );
 
-        $batch = WhatsAppAiReplyBatch::query()
-            ->where('conversation_id', $conversation->id)
-            ->where('status', 'pending')
-            ->first();
-
-        if ($batch) {
-            $messageIds = array_values(
-                array_unique(
-                    array_merge(
-                        $batch->message_ids ?: [],
-                        [
-                            $message->id,
-                        ]
-                    )
-                )
-            );
-
-            $batch->update([
-                'process_after' => $processAfter,
-                'message_ids' => $messageIds,
-                'error' => null,
-            ]);
-        } else {
-            $batch = WhatsAppAiReplyBatch::create([
-                'conversation_id' => $conversation->id,
-                'status' => 'pending',
-                'process_after' => $processAfter,
-                'message_ids' => [
-                    $message->id,
-                ],
-            ]);
+        if (in_array(
+            (string) $message->id,
+            $messageIds,
+            true
+        )) {
+            return $batch;
         }
+
+        $messageIds[] = (string) $message->id;
+
+        $rollingDeadline = $now->copy()->addSeconds(2);
+
+        $maximumDeadline = $batch->created_at
+            ? $batch->created_at->copy()->addSeconds(10)
+            : $now->copy()->addSeconds(10);
+
+        $batch->update([
+            'process_after' =>
+                $rollingDeadline->gt($maximumDeadline)
+                    ? $maximumDeadline
+                    : $rollingDeadline,
+            'message_ids' => array_values(
+                array_unique($messageIds)
+            ),
+            'error' => null,
+        ]);
+
+        return $batch;
+    }
+
+    return WhatsAppAiReplyBatch::create([
+        'conversation_id' => $conversation->id,
+        'status' => 'pending',
+        'process_after' => $now->copy()->addSeconds(2),
+        'message_ids' => [
+            (string) $message->id,
+        ],
+    ]);
+}, 3);
+
+if (!$batch) {
+    return $this->skip(
+        'ai_batch_not_required',
+        $conversation,
+        $message
+    );
+}
 
         $this->lastStatus = 'queued';
         $this->dispatchIfEnabled($batch);
@@ -144,15 +217,17 @@ class WhatsAppAiBufferService
          * not create a large stale WhatsApp AI backlog.
          */
         DB::table('jobs')
-            ->where('payload', 'like', '%ProcessWhatsAppAiReply%')
-            ->where('payload', 'like', '%' . $batch->id . '%')
-            ->delete();
+        ->where('payload', 'like', '%ProcessWhatsAppAiReply%')
+        ->where('payload', 'like', '%' . $batch->id . '%')
+        ->whereNull('reserved_at')
+        ->delete();
 
         ProcessWhatsAppAiReply::dispatch($batch->id)
             ->delay($batch->process_after)
             ->onConnection(
                 config('whatcrm.ai_queue_connection', 'database')
             )
-            ->onQueue(config('whatcrm.ai_queue', 'whatsapp-ai'));
+           ->onQueue(config('whatcrm.ai_queue', 'whatsapp-ai'))
+        ->afterCommit();
     }
 }

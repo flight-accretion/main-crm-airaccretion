@@ -16,12 +16,13 @@ use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithEvents;
+use Maatwebsite\Excel\Concerns\WithStrictNullComparison;
 use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use Illuminate\Support\Collection;
 use Carbon\Carbon;
 
-class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents
+class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, WithStyles, WithEvents, WithStrictNullComparison
 {
     protected $filters;
     private ?Collection $requestedLeadIds;
@@ -217,6 +218,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             Service::all()->keyBy('id'), ExtraService::all()->keyBy('id'), Product::all()->keyBy('id'),
         ];
         $leadIds = $allSalesData->pluck('lead_id')->filter()->unique()->values();
+        $cancellationCharges = SalesAmountCalculator::cancellationChargesForLeads($leadIds);
         $followupIdsByLead = LeadFollowup::whereIn('lead_id', $leadIds)
             ->get(['id', 'lead_id'])
             ->groupBy('lead_id')
@@ -226,10 +228,13 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
             ->get()
             ->groupBy('lead_followup_id');
-        $refundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIds)
-            ->whereIn('status', [1, 2])
+        // Only approved or effectively paid refunds reduce Sales Amount (shared rule); the
+        // Sales-Adjusted Refund Amount column shows exactly these refunds (approved 2026-12-25).
+        $deductibleRefundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIds)
+            ->deductibleFromSalesAmount()
             ->get(['lead_followup_id', 'refund_amount'])
-            ->groupBy('lead_followup_id');
+            ->groupBy('lead_followup_id')
+            ->map(fn ($items) => (float) $items->sum('refund_amount'));
         $managerAssignments = \App\Models\SalesExecutiveAssignment::with('manager')
             ->whereIn('sales_executive_id', $allSalesData->pluck('enquiry.representative_user_id')->filter()->unique())
             ->where('status', 1)
@@ -245,7 +250,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             );
 
         // Process sales data
-        $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
+        $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $deductibleRefundsByFollowup, $managerAssignments, $pricingSnapshots, $cancellationCharges) {
             $latest = $group->sortByDesc('created_at')->first();
             $bookingDate = $latest->created_at;
             if ($latest->isHistoricalRideRestoration()) {
@@ -273,17 +278,16 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
 
             $totalReceived = $approvedPayments->sum('paid_amount');
             $pendingAmount = $totalAmount - $totalReceived;
+            $deductibleRefund = $allFollowupIdsForLead
+                ->sum(fn ($followupId) => (float) $deductibleRefundsByFollowup->get($followupId, 0));
 
-            // Get processed/completed refund amounts for this lead
-            $refundAmount = $allFollowupIdsForLead
-                ->flatMap(fn($followupId) => $refundsByFollowup->get($followupId, collect()))
-                ->sum('refund_amount');
-
-            // Sales Amount = Total Amount minus service fees and processed refunds.
+            // A saved assessment replaces the booking basis before the fee deduction.
+            $charge = $cancellationCharges->get($latest->lead_id);
             $salesAmount = SalesAmountCalculator::salesAmountForFollowup(
-            $pricingFollowup,
-            (float) $refundAmount
-           );
+                $pricingFollowup,
+                (float) $deductibleRefund,
+                $charge === null ? null : (float) $charge
+            );
 
             // Paid Date policy (identical to the HTML Sales Report, ReportController):
             // the FIRST SURVIVING approved receipt = earliest dated approved payment
@@ -362,7 +366,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
                 'received_amount' => $totalReceived,
                 'pending_amount' => $pendingAmount,
                 'total_amount' => $totalAmount,
-                'refund_amount' => $refundAmount,
+                'refund_amount' => (float) $deductibleRefund,
                 'sales_amount' => $salesAmount,
                 'sales_person_name' => $salesPersonName,
                 'product_name' => implode(', ', $productNames) ?: 'N/A',
@@ -392,7 +396,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
             'Customer Received Amount',
             'Customer Balance (Signed)',
             'Total Customer Amount',
-            'Refund Amount',
+            'Sales-Adjusted Refund Amount',
             'Sales Amount',
             'Sales Person Name',
             'Product Name',
@@ -488,7 +492,7 @@ class SalesReportExport implements FromGenerator, WithHeadings, WithMapping, Wit
                 // Format numeric columns (D: Received, E: Pending, F: Total, G: Refund, H: Sales)
                 $sheet->getStyle('D2:H' . $lastRow)
                     ->getNumberFormat()
-                    ->setFormatCode('#,##0.00');
+                    ->setFormatCode(($this->filters['format'] ?? 'xlsx') === 'csv' ? '0.00' : '#,##0.00');
 
                 // Ensure contact column is treated as text to avoid Excel formatting
                 foreach ($sheet->getRowIterator(2, $lastRow) as $row) {

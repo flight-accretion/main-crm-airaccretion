@@ -34,6 +34,8 @@ putenv('APP_CONFIG_CACHE='.$cacheRoot.'/config.php');
 putenv('APP_SERVICES_CACHE='.$cacheRoot.'/services.php');
 putenv('APP_PACKAGES_CACHE='.$cacheRoot.'/packages.php');
 $app = require __DIR__.'/../../bootstrap/app.php';
+// Verify the real database identity on first use of every pgsql connection.
+Tests\Support\TestEnvironmentGuard::protectIsolated($app);
 $app->addAbsoluteCachePathPrefix($qaRoot);
 $app->loadEnvironmentFrom('__wave1_qa_no_environment_file__');
 $app->useStoragePath($qaRoot.'/storage');

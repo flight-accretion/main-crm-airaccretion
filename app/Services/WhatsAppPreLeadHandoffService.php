@@ -22,14 +22,16 @@ class WhatsAppPreLeadHandoffService
         array $data = [],
         string $reason = 'customer_requested_human',
         string $priority = 'P2',
-        ?string $summary = null
+        ?string $summary = null,
+        ?callable $guard = null
     ): ?Lead {
         return DB::transaction(function () use (
             $conversation,
             $data,
             $reason,
             $priority,
-            $summary
+            $summary,
+            $guard
         ) {
             $locked = WhatsAppConversation::query()
                 ->with('contact')
@@ -38,6 +40,12 @@ class WhatsAppPreLeadHandoffService
                 ->first();
 
             if (!$locked || !$locked->contact) {
+                return null;
+            }
+
+            // Optional precondition evaluated on the locked row (e.g. the
+            // inactivity deadline is rechecked atomically before handoff).
+            if ($guard !== null && !$guard($locked)) {
                 return null;
             }
 

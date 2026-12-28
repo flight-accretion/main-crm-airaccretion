@@ -1,0 +1,5 @@
+[
+  {"retailer_id": "sandbox-goa-yacht-classic", "name": "Classic Yacht Goa (synthetic)", "product_type": "Yacht", "crm_product": "Yacht in Goa", "mapping_notes": ["sandbox_fixture", "city:goa"], "price_minor": 1200000, "currency": "INR", "price_conflict": false},
+  {"retailer_id": "sandbox-goa-yacht-sunset", "name": "Sunset Cruise Yacht Goa (synthetic)", "product_type": "Yacht", "crm_product": "Yacht in Goa", "mapping_notes": ["sandbox_fixture", "city:goa"], "price_minor": 1500000, "currency": "INR", "price_conflict": false},
+  {"retailer_id": "sandbox-mumbai-yacht", "name": "Harbour Yacht Mumbai (synthetic)", "product_type": "Yacht", "crm_product": "Yacht in Mumbai", "mapping_notes": ["sandbox_fixture", "city:mumbai"], "price_minor": 1000000, "currency": "INR", "price_conflict": false}
+]

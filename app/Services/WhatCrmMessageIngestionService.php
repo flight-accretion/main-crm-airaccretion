@@ -14,6 +14,9 @@ use InvalidArgumentException;
 
 class WhatCrmMessageIngestionService
 {
+    /** A router handoff acknowledgement to send once the ingestion commits. */
+    private ?array $pendingAcknowledgement = null;
+
     public function __construct(
         private WhatCrmMessageNormalizer $normalizer,
         private WhatCrmAgentResolver $agentResolver,
@@ -62,7 +65,9 @@ class WhatCrmMessageIngestionService
             }
         }
 
-        return DB::transaction(function () use ($data) {
+        $this->pendingAcknowledgement = null;
+
+        $response = DB::transaction(function () use ($data) {
             if (!empty($data['provider_message_id'])) {
                 $duplicate = WhatsAppMessage::query()
                     ->where(
@@ -213,7 +218,8 @@ class WhatCrmMessageIngestionService
                     $routerResult = $this->deterministicRouter
                         ->route(
                             (string) $message->body,
-                            $this->aiState->get($conversation)
+                            $this->aiState->get($conversation),
+                            (string) $message->message_type
                         );
 
                     if (!empty($routerResult['updates'])) {
@@ -227,7 +233,13 @@ class WhatCrmMessageIngestionService
                         ($routerResult['handoff'] ?? false)
                         || $this->shouldFallbackToCrmLead($data)
                     ) {
-                        $this->handoffService->handoff(
+                        // Outgoing messages sent before the handoff in the same
+                        // second (whole-second timestamps) do not block the ack.
+                        $knownOutgoing = ($routerResult['handoff'] ?? false)
+                            ? app(WhatsAppAiReplyService::class)->outgoingMessageIdsThisSecond((string) $conversation->id)
+                            : [];
+
+                        $handedOff = $this->handoffService->handoff(
                             $conversation,
                             $data,
                             $routerResult['reason']
@@ -235,6 +247,18 @@ class WhatCrmMessageIngestionService
                             $routerResult['priority']
                                 ?? 'P2'
                         );
+
+                        // A deterministic handoff (urgent, cancellation, human,
+                        // discount, payment, catalog order) answers nothing: one
+                        // fixed acknowledgement goes out after this commits.
+                        if ($handedOff && ($routerResult['handoff'] ?? false)) {
+                            $this->pendingAcknowledgement = [
+                                'conversation_id' => (string) $conversation->id,
+                                'reason' => (string) ($routerResult['reason'] ?? 'customer_requested_human'),
+                                'text' => (string) $message->body,
+                                'known_outgoing' => $knownOutgoing,
+                            ];
+                        }
                     }
                 }
 
@@ -262,6 +286,30 @@ class WhatCrmMessageIngestionService
                 $aiBatch
             );
         });
+
+        $this->sendPendingAcknowledgement();
+
+        return $response;
+    }
+
+    /**
+     * After commit only, so the handoff is visible to the send gate; it can
+     * never fail or delay the stored inbound message.
+     */
+    private function sendPendingAcknowledgement(): void
+    {
+        $pending = $this->pendingAcknowledgement;
+        $this->pendingAcknowledgement = null;
+
+        if ($pending === null) {
+            return;
+        }
+
+        try {
+            app(WhatsAppAiReplyService::class)->sendHandoffAcknowledgement($pending['conversation_id'], $pending['reason'], $pending['text'], $pending['known_outgoing'] ?? []);
+        } catch (\Throwable $exception) {
+            Log::warning('whatsapp.ai.handoff_ack_failed', ['conversation_id' => $pending['conversation_id'], 'exception' => get_class($exception)]);
+        }
     }
 
     private function findOrCreateContact(array $data): WhatsAppContact
@@ -350,11 +398,30 @@ class WhatCrmMessageIngestionService
     private function markAiPreLead(
         WhatsAppConversation $conversation
     ): void {
+        $reEntry = $this->hasConversationColumn('conversation_owner')
+            && strtoupper((string) $conversation->conversation_owner) === 'HUMAN';
+
         $conversation->lead_id = null;
         $conversation->assigned_user_id = null;
 
         if ($this->hasConversationColumn('conversation_owner')) {
             $conversation->conversation_owner = 'AI';
+        }
+
+        if ($reEntry) {
+            // Controlled repeat-customer re-entry: reached only when no active
+            // lead exists for this phone (the previous enquiry is closed), so
+            // existing ownership rules already allow AI. Start a clean enquiry:
+            // previous handoff markers would block the inactivity handoff and
+            // previous memory would contaminate the new enquiry. Historical
+            // context stays available to the AI through the CRM lead history.
+            foreach (['human_handoff_at', 'handoff_reason', 'handoff_priority', 'human_summary', 'ai_followup_activity_version', 'ai_followup_sent_at'] as $column) {
+                if ($this->hasConversationColumn($column)) {
+                    $conversation->{$column} = null;
+                }
+            }
+
+            $this->aiState->reset($conversation);
         }
 
         $conversation->save();

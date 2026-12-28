@@ -131,53 +131,148 @@ class WebsiteCatalogDataService
         }
     }
 
-    private function serviceTypeIds(
-        Collection $products,
-        array $state
-    ): array {
-        $productId = trim((string) ($state['product_id'] ?? ''));
-        $productName = $this->normalize($state['product_name'] ?? null);
-        $messageText = $this->normalize(
-            $state['current_customer_message'] ?? null
-        );
+    /**
+     * Background-only catalog listing for deterministic knowledge and Meta
+     * Catalog mapping (never called per customer message). Same signed
+     * request as forProducts() with no query/city filter and a larger
+     * per-type limit. Whether the website honours the larger limit is
+     * reported back as `capped` so mapping coverage is never overstated.
+     */
+    public function catalogIndex(array $serviceTypeIds, int $limitPerType = 50): array
+    {
+        $serviceTypeIds = array_values(array_unique(array_filter(array_map('intval', $serviceTypeIds), fn ($id) => $id > 0)));
+        $url = $this->catalogUrl();
+        $secret = trim((string) config('services.website_catalog.notes_secret'));
 
-        $selectedProducts = $products
-            ->filter(function (Product $product) use (
-                $productId,
-                $productName,
-                $messageText
-            ) {
-                if ($productId !== ''
-                    && (string) $product->id === $productId
-                ) {
-                    return true;
-                }
+        if ($serviceTypeIds === [] || $url === '' || $secret === '') {
+            return ['status' => $serviceTypeIds === [] ? 'not_mapped' : 'unavailable', 'catalog' => []];
+        }
 
-                if ($productName !== '') {
-                    return str_contains(
-                        $this->normalize($product->product),
-                        $productName
-                    );
-                }
+        $body = json_encode([
+            'service_type_ids' => $serviceTypeIds,
+            'query' => null,
+            'city' => null,
+            'limit_per_type' => max(1, $limitPerType),
+            'similar_limit' => 0,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
-                if ($messageText !== '') {
-                    return $this->productMatchesMessage(
-                        $product->product,
-                        $messageText
-                    );
-                }
+        $timestamp = (string) time();
 
-                return false;
-            });
+        try {
+            $response = Http::timeout(20)
+                ->acceptJson()
+                ->withHeaders([
+                    'X-Accretion-Timestamp' => $timestamp,
+                    'X-Accretion-Signature' => hash_hmac('sha256', $timestamp.'.'.$body, $secret),
+                ])
+                ->withBody($body, 'application/json')
+                ->post($url);
 
-        return $selectedProducts
-            ->pluck('website_service_type_id')
-            ->filter(fn ($id) => (int) $id > 0)
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
+            $payload = $response->successful() ? $response->json() : null;
+
+            if (!is_array($payload) || !($payload['success'] ?? false)) {
+                return ['status' => 'unavailable', 'catalog' => [], 'http_status' => $response->status()];
+            }
+
+            return ['status' => 'ok', 'catalog' => $this->normalizeCatalog($payload['catalog'] ?? [])];
+        } catch (Throwable $exception) {
+            Log::warning('crm.website_catalog.index_unavailable', [
+                'service_type_ids' => $serviceTypeIds,
+                'exception' => get_class($exception),
+            ]);
+
+            return ['status' => 'unavailable', 'catalog' => []];
+        }
     }
+
+        public function resolveProducts(
+            Collection $products,
+            array $state
+        ): Collection {
+            $productId = trim(
+                (string) ($state['product_id'] ?? '')
+            );
+
+            $productName = $this->normalize(
+                $state['product_name'] ?? null
+            );
+
+            $messageText = $this->normalize(
+                $state['current_customer_message'] ?? null
+            );
+
+            $mappedProducts = $products
+                ->filter(fn (Product $product) =>
+                    (int) ($product->website_service_type_id ?? 0) > 0
+                )
+                ->values();
+
+            // First consider products explicitly mentioned
+            // in the customer's latest message.
+            if ($messageText !== '') {
+                $messageMatches = $mappedProducts
+                    ->filter(fn (Product $product) =>
+                        $this->productMatchesMessage(
+                            $product->product,
+                            $messageText
+                        )
+                    )
+                    ->values();
+
+                if ($messageMatches->isNotEmpty()) {
+                    return $messageMatches;
+                }
+            }
+
+            // Otherwise retain the current conversation product.
+            if ($productId !== '') {
+                $idMatches = $mappedProducts
+                    ->filter(fn (Product $product) =>
+                        (string) $product->id === $productId
+                    )
+                    ->values();
+
+                if ($idMatches->isNotEmpty()) {
+                    return $idMatches;
+                }
+            }
+
+            if ($productName !== '') {
+                $nameMatches = $mappedProducts
+                    ->filter(fn (Product $product) =>
+                        $this->normalize($product->product)
+                            === $productName
+                    )
+                    ->values();
+
+                if ($nameMatches->isNotEmpty()) {
+                    return $nameMatches;
+                }
+
+                return $mappedProducts
+                    ->filter(fn (Product $product) =>
+                        $this->productMatchesMessage(
+                            $product->product,
+                            $productName
+                        )
+                    )
+                    ->values();
+            }
+
+            return $mappedProducts->take(0);
+        }
+
+        private function serviceTypeIds(
+            Collection $products,
+            array $state
+        ): array {
+            return $this->resolveProducts($products, $state)
+                ->pluck('website_service_type_id')
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+        }
 
     private function productMatchesMessage(
         ?string $productName,

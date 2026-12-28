@@ -961,6 +961,26 @@ if ($isSuperAdmin) {
 
         // Load latest followup for each lead (single query)
         $leadIds = $leads->pluck('id')->toArray();
+        // Effective approved payments for manual repeat leads.
+// Limited to the current page to avoid per-row queries.
+$repeatEligiblePaymentLeadIds =
+    \App\Models\PaymentAuditTrail::query()
+        ->where(
+            'payment_audit_trail.payment_status',
+            \App\Models\PaymentAuditTrail::STATUS_APPROVED
+        )
+        ->where('payment_audit_trail.paid_amount', '>', 0)
+        ->join(
+            'lead_followups',
+            'payment_audit_trail.lead_followup_id',
+            '=',
+            'lead_followups.id'
+        )
+        ->whereIn('lead_followups.lead_id', $leadIds)
+        ->distinct()
+        ->pluck('lead_followups.lead_id')
+        ->map(fn ($id) => (string) $id)
+        ->all();
         $latestFollowups = LeadFollowup::whereIn('lead_id', $leadIds)
             ->select('id', 'lead_id', 'status', 'next_followup_date')
             ->orderBy('created_at', 'desc')
@@ -1018,6 +1038,7 @@ if ($isSuperAdmin) {
             'staff',
             'canFilterUnassignedLeads',
             'leadsWithApprovedPayments',
+            'repeatEligiblePaymentLeadIds',
             'latestFollowups',
             'displayedStatusFollowups',
             'isSuperAdmin',

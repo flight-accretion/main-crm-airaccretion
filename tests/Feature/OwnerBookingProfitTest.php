@@ -74,7 +74,7 @@ class OwnerBookingProfitTest extends TestCase
             $this->assertEquals(100000, $report['chargeable_amount']);
             $this->assertEquals(60000, $report['vendor_cost']);
             $this->assertEquals(40000, $report['profit_amount'], 'Booking Profit');
-            $this->assertEquals(35000, $report['total'], 'Sales Amount = 40,000 - 5,000 fees');
+            $this->assertEquals(95000, $report['total'], 'Sales Amount = 100,000 - 5,000 fees');
             $this->assertEquals(40.0, $report['profit_percentage'], 'Booking Profit Margin');
             $this->assertEquals($received, $report['received']);
 
@@ -125,7 +125,7 @@ class OwnerBookingProfitTest extends TestCase
         $f['legacy_processing_no_approval'] = $this->booking(10000, 2000, [[5000, '2026-10-09']]);
         $this->legacyRefund($f['legacy_processing_no_approval'], 3000, 1, null);
 
-        // Excluded.
+        // Excluded from the Owner eligible booking summary (rule E); they keep their shared Sales Amount.
         $f['approved_refund'] = $this->booking(10000, 4000, [[10000, '2026-10-07']], ['status' => 2]);
         $this->legacyRefund($f['approved_refund'], 6000, 0, 'approved');
         $f['completed_legacy'] = $this->booking(10000, 4000, [[10000, '2026-10-07']], ['status' => 2]);
@@ -167,11 +167,47 @@ class OwnerBookingProfitTest extends TestCase
         $this->assertEquals($vendor, $company['vendor_cost']);
         $this->assertSame(1, $company['cancellation_review_pending'], 'only the cancellation without a settlement');
 
+        // Shared Sales Summary keeps all 15 bookings (rule E never reduces Sales Amount).
+        // Shared rule (SalesAchievementService, no fees configured): an assessed settlement uses its
+        // cancellation charge; otherwise booking value less approved or effectively paid customer
+        // refunds (status 2, or status 0/1 approved). Pending, rejected and unapproved refunds do not
+        // reduce it (approved decision 2026-12-25).
+        $sales = [
+            'cancelled_no_refund' => 20000, 'cancelled_settlement' => 3000,
+            'pending_refund' => 10000,                // status 1, approval pending: not deducted
+            'rejected_refund' => 10000,               // status 1, approval rejected: not deducted
+            'zero_refund' => 5000, 'vendor_refund_only' => 9000,
+            'reversed_two_step_pending' => 2000, 'duplicate_linked' => 2000,
+            'legacy_unapproved_pending' => 10000,     // status 0, no approval: not deducted
+            'legacy_cancelled_refund' => 10000,       // status 3 cancelled refund: not deducted
+            'legacy_processing_no_approval' => 10000, // status 1 without approval: not deducted
+            // Rule E excluded, still in Sales Amount:
+            'approved_refund' => 4000,                // status 0, approved: 10,000 - 6,000
+            'completed_legacy' => 4000,               // status 2 refunded: 10,000 - 6,000
+            'completed_two_step' => 1000, 'reversed_with_approved_obligation' => 2000,
+        ];
+        $this->assertEquals(array_sum($sales), $company['total'], 'shared Sales Amount, all 15 bookings');
+        $this->assertEquals(102000, $company['total']);
+        $this->assertSame(count($sales), $company['sales_bookings']);
+        $row = collect($company['rows'])->firstWhere('key', 'product:'.$this->product);
+        $this->assertSame([15, 11], [$row['count'], $row['eligible_count']]);
+        $this->assertEquals(102000, $row['amount']);
+        $this->assertEquals(100.0, $row['share']);
+        $achievements = app(\App\Services\Sales\SalesAchievementService::class)
+            ->breakdownForFollowups(LeadFollowup::whereIn('lead_id', array_values($f))->get())
+            ->keyBy('lead_id');
+        foreach ($sales as $key => $amount) {
+            $this->assertEquals($amount, $achievements->get($f[$key])['amount'], $key.' shared Sales Amount');
+        }
+
         $report = $this->report('2026-10');
         $health = $this->health('2026-10');
         $this->assertEquals($chargeable - $vendor, $report['profit_amount']);
         $this->assertEquals($report['profit_amount'], $health['booking_profit'], 'headline = product Booking Profit');
         $this->assertSame($report['bookings'], $health['active_bookings'], 'headline = product Distinct Bookings');
+        $this->assertSame(11, $report['bookings']);
+        $this->assertSame(15, $report['sales_bookings']);
+        $this->assertEquals(102000, $report['total']);
         $this->assertSame(1, $health['booking_profit_review_pending']);
 
         // P0-03 evidence: the shared P&L deducts a pending refund that is still being processed;
@@ -189,7 +225,7 @@ class OwnerBookingProfitTest extends TestCase
         $this->booking(28000, 20000, [[7000, '2026-10-02']], ['service_details' => $details]);
         $normal = $this->report('2026-10');
         $this->assertEquals(8000, $normal['profit_amount']);
-        $this->assertEquals(5200, $normal['total'], '8,000 - 2,800');
+        $this->assertEquals(25200, $normal['total'], '28,000 - 2,800');
 
         // Cancelled with an assessed settlement: chargeable = 3,000 charge, vendor liability 1,000,
         // fees on the 3,000 charge = 300 (not 2,800 on the original 28,000).
@@ -201,7 +237,7 @@ class OwnerBookingProfitTest extends TestCase
         $this->assertSame(1, $report['bookings']);
         $this->assertEquals(3000, $report['chargeable_amount']);
         $this->assertEquals(2000, $report['profit_amount']);
-        $this->assertEquals(1700, $report['total'], '2,000 - 300 fees on the cancellation charge');
+        $this->assertEquals(2700, $report['total'], '3,000 - 300 fees on the cancellation charge');
         $this->assertEquals(66.67, $report['profit_percentage']);
         // Same fee ratio as the shared targets rule (SalesAmountCalculator::targetAchievementAmount).
         $this->assertEquals(2700, \App\Services\SalesAmountCalculator::targetAchievementAmount(
@@ -249,7 +285,7 @@ class OwnerBookingProfitTest extends TestCase
         $this->booking(0, 0, [[1000, '2026-10-02']], ['pricing_revision' => true]);
         $this->assertNull($this->report('2026-10')['profit_percentage']);
 
-        // Loss-making booking is not clamped; Sales Amount can be negative.
+        // Loss-making booking retains its negative Booking Profit and positive fee-adjusted sales.
         $loss = $this->booking(10000, 12000, [[2000, '2026-10-03']], [
             'service_details' => json_encode([['type' => 'service', 'final_amount' => 10000, 'fees_percent' => 10]]),
         ]);
@@ -271,8 +307,8 @@ class OwnerBookingProfitTest extends TestCase
         $this->assertEquals(33000, $report['vendor_cost']);
         $this->assertEquals(11000, $report['profit_amount']);
         $this->assertEquals(25.0, $report['profit_percentage']);
-        // Sales Amount: 0 + (-2,000 - 1,000 fees) + 5,000 + 5,000 + 3,000
-        $this->assertEquals(10000, $report['total']);
+        // Sales Amount: 0 + 9,000 + 5,000 + 25,000 + 4,000
+        $this->assertEquals(43000, $report['total']);
 
         $people = collect($this->service()->productSales(Carbon::parse('2026-10-01'), Carbon::parse('2026-10-31'), true)['people']);
         $lossRow = collect($people->firstWhere('id', $this->rep)['summary']['rows'])->firstWhere('key', 'product:'.$this->product);

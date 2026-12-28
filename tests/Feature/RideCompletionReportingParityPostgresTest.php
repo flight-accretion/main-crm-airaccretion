@@ -521,14 +521,14 @@ class RideCompletionReportingParityPostgresTest extends IsolatedWave2PostgresTes
         // CSV carries the same row as Excel.
         $salesCsv = $this->exportRow(route('admin.report.sales.export', ['year' => 2026, 'month' => 11, 'format' => 'csv']), $name);
         $observed['sales_report_csv'] = $salesCsv;
-        foreach (['Customer Received Amount', 'Customer Balance (Signed)', 'Total Customer Amount', 'Refund Amount', 'Sales Amount'] as $column) {
+        foreach (['Customer Received Amount', 'Customer Balance (Signed)', 'Total Customer Amount', 'Sales-Adjusted Refund Amount', 'Sales Amount'] as $column) {
             $this->assertSame(self::money((string) $sales[$column]), self::money((string) $salesCsv[$column]), 'Sales Report xlsx vs csv: '.$column);
         }
         foreach (['Paid Date', 'Booking Date'] as $column) {
             $this->assertSame(Carbon::parse((string) $sales[$column])->toDateString(), Carbon::parse((string) $salesCsv[$column])->toDateString(), 'Sales Report xlsx vs csv: '.$column);
         }
         $this->assertSame((string) $sales['Ride Status'], (string) $salesCsv['Ride Status'], 'Sales Report xlsx vs csv: Ride Status');
-        $this->assertSame(self::money($sales['Refund Amount']), self::money($screen['Legacy Processed Customer Refund Amount']), 'Sales Report refund');
+        $this->assertSame(self::money($sales['Sales-Adjusted Refund Amount']), self::money($screen['Sales-Adjusted Refund Amount']), 'Sales Report refund');
         $this->assertStringStartsWith('2026-11-18', (string) $sales['Service Date'], 'first segment is the service date');
 
         $rides = $this->exportRow(route('admin.rides.ride-status.export', ['from_date' => '2026-11-01', 'to_date' => '2026-11-30',

@@ -727,6 +727,9 @@ class WhatsAppAiReplyServiceTest extends TestCase
             $table->string('handoff_priority', 10)->nullable();
             $table->text('human_summary')->nullable();
             $table->unsignedInteger('activity_version')->default(0);
+            // Mirrors 2026_12_16_200000_add_ai_followup_tracking_to_whatsapp_ai_tables.
+            $table->timestamp('ai_followup_sent_at')->nullable();
+            $table->unsignedInteger('ai_followup_activity_version')->nullable();
             $table->unsignedInteger('unread_count')->default(0);
             $table->timestamps();
         });
@@ -777,6 +780,13 @@ class WhatsAppAiReplyServiceTest extends TestCase
             $table->string('detected_product')->nullable();
             $table->text('error')->nullable();
             $table->json('message_ids')->nullable();
+            // Mirrors 2026_12_15_182225 (delivery tracking) and 2026_12_16_200000 (batch_type).
+            $table->string('delivery_status', 30)->nullable();
+            $table->text('outbound_body')->nullable();
+            $table->timestamp('send_started_at')->nullable();
+            $table->timestamp('send_accepted_at')->nullable();
+            $table->string('provider_message_id', 255)->nullable();
+            $table->string('batch_type', 30)->default('reply');
             $table->timestamps();
         });
     }

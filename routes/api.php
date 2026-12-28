@@ -122,6 +122,22 @@ Route::post(
 ])
 ->name('api.operations.whatcrm.messages.store');
 
+// Meta WhatsApp Cloud API webhook for the Sales number (catalog delivery
+// statuses). Answers 404 unless META_WHATSAPP_WEBHOOK_ENABLED is approved.
+Route::get(
+    '/meta/whatsapp/webhook',
+    [\App\Http\Controllers\Api\MetaWhatsAppWebhookController::class, 'verify']
+)
+->middleware([\App\Http\Middleware\VerifyMetaWhatsAppWebhook::class, 'throttle:60,1'])
+->name('api.meta.whatsapp.webhook.verify');
+
+Route::post(
+    '/meta/whatsapp/webhook',
+    [\App\Http\Controllers\Api\MetaWhatsAppWebhookController::class, 'receive']
+)
+->middleware([\App\Http\Middleware\VerifyMetaWhatsAppWebhook::class, 'throttle:600,1'])
+->name('api.meta.whatsapp.webhook.receive');
+
 Route::post(
     '/call-summaries',
     [

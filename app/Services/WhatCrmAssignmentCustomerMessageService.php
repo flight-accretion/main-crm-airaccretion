@@ -107,6 +107,21 @@ class WhatCrmAssignmentCustomerMessageService
             return false;
         }
 
+        // Opt-out policy D3 (only when opt-out handling is enabled): the
+        // internal assignment stands; only the customer-facing notice is skipped.
+        $optOut = app(\App\Services\WhatsApp\WhatsAppOptOutService::class);
+
+        if (
+            $optOut->isPhoneOptedOut($customerNumber)
+            && \App\Services\WhatsApp\WhatsAppOptOutService::policy('suppress_assignment_notice')
+        ) {
+            \Illuminate\Support\Facades\Log::info('whatsapp.opt_out.assignment_notice_suppressed', [
+                'lead_id' => $lead->id,
+            ]);
+
+            return false;
+        }
+
         $renderedBody = $this->templateBody(
             $agentName,
             $agentNumber

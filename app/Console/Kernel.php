@@ -199,6 +199,64 @@ class Kernel extends ConsoleKernel
             )
         );
 
+        // Weekly incremental sales-technique learning (disabled by default).
+        if (filter_var(config('whatcrm.ai_sales_learning_enabled', false), FILTER_VALIDATE_BOOLEAN)) {
+            $schedule
+            ->command('ai:learn-sales-techniques')
+            ->weeklyOn(0, '03:30')
+            ->timezone('Asia/Kolkata')
+            ->withoutOverlapping(240)
+            ->when(fn () => \Illuminate\Support\Facades\Schema::hasTable('ai_knowledge_items'))
+            ->appendOutputTo(
+                storage_path(
+                    'logs/ai-sales-learning.log'
+                )
+            );
+        }
+
+        // Website knowledge synchronization for the WhatsApp AI. Runs hourly but
+        // only products that are due (refreshed about once a day) are processed,
+        // so large catalogues are not starved and failures retry within the hour.
+        // Only new/changed content is published; failures keep the last valid
+        // knowledge. A PostgreSQL advisory lock in the command prevents parallel
+        // runs across containers. Skipped until the ai_knowledge_* migration runs.
+        if (filter_var(config('whatcrm.ai_knowledge_sync_enabled', true), FILTER_VALIDATE_BOOLEAN)) {
+            $schedule
+            ->command('ai:sync-website-knowledge --limit=100')
+            ->hourlyAt(30)
+            ->timezone('Asia/Kolkata')
+            ->withoutOverlapping(120)
+            ->when(fn () => \Illuminate\Support\Facades\Schema::hasTable('ai_knowledge_items'))
+            ->appendOutputTo(
+                storage_path(
+                    'logs/ai-knowledge-sync.log'
+                )
+            );
+        }
+
+        // n8n website knowledge from the Google Drive staging folder (read-only,
+        // incremental). Disabled by default (AI_KNOWLEDGE_DRIVE_SYNC_ENABLED).
+        // The command also holds a PostgreSQL advisory lock across containers.
+        if (filter_var(config('ai_knowledge.drive.sync_enabled', false), FILTER_VALIDATE_BOOLEAN)) {
+            $schedule
+            ->command('ai:sync-drive-knowledge')
+            ->cron('*/'.max(5, min(59, (int) config('ai_knowledge.drive.poll_minutes', 15))).' * * * *')
+            ->withoutOverlapping(60)
+            ->when(fn () => \Illuminate\Support\Facades\Schema::hasTable('ai_knowledge_sync_runs'))
+            ->appendOutputTo(storage_path('logs/ai-drive-knowledge-sync.log'));
+        }
+
+        // Read-only Meta Catalog reference index. Disabled by default
+        // (META_CATALOG_SYNC_ENABLED).
+        if (filter_var(config('meta_catalog.sync_enabled', false), FILTER_VALIDATE_BOOLEAN)) {
+            $schedule
+            ->command('meta:sync-catalog')
+            ->cron('7 */'.max(1, min(23, intdiv(max(60, (int) config('meta_catalog.sync_interval_minutes', 60)), 60))).' * * *')
+            ->withoutOverlapping(60)
+            ->when(fn () => \Illuminate\Support\Facades\Schema::hasTable('meta_catalog_products'))
+            ->appendOutputTo(storage_path('logs/meta-catalog-sync.log'));
+        }
+
         $schedule
         ->command(
             'skyrack:sync-leads'

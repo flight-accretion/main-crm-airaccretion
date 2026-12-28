@@ -17,7 +17,9 @@ use Illuminate\Support\Facades\Schema;
  * - Value: the existing fee-deducted sales amount
  *   (SalesAmountCalculator::salesAmountForFollowup), the same basis as the
  *   incentive ledger. Fee rates and deduction rules are unchanged.
- * - Approved customer refunds reduce the value; an assessed cancellation
+ * - Approved or effectively paid customer refunds reduce the value
+ *   (LeadRefund::deductibleFromSalesAmount); pending, rejected and
+ *   unapproved refunds do not. A saved cancellation
  *   settlement replaces it with the fee-adjusted final cancellation charge
  *   (no double subtraction of the refund from that already-net charge).
  * - A cancelled booking without an assessed settlement keeps its value and
@@ -27,8 +29,7 @@ use Illuminate\Support\Facades\Schema;
  *   zero (SalesBookingCohortService::effectiveLeadIdsForPeriod).
  *
  * This own-achievement value is the incentive eligibility (slab) gate
- * (IncentiveEligibilityService). The incentive payout base itself remains
- * the TargetIncentiveService ledger. Booking Profit
+ * (IncentiveEligibilityService) and the value used for the incentive ledger. Booking Profit
  * (ProfitLossSummaryService) never applies this fee deduction.
  */
 class SalesAchievementService
@@ -128,19 +129,17 @@ class SalesAchievementService
         $leadIds = $allFollowups->pluck('lead_id')->unique()->values();
         $followupIdsByLead = $allFollowups->groupBy('lead_id')->map(fn ($rows) => $rows->pluck('id'));
 
-        $refundsByFollowup = LeadRefund::query()
-            ->whereIn('lead_followup_id', $followupIdsByLead->flatten()->unique())
-            ->whereIn('status', [1, 2])
-            ->select('lead_followup_id')
-            ->selectRaw('SUM(refund_amount) AS total_refund')
-            ->groupBy('lead_followup_id')
-            ->pluck('total_refund', 'lead_followup_id');
-
-        $cancellationCharges = Schema::hasTable('customer_refund_settlements')
-            ? \App\Models\CustomerRefundSettlement::query()
-                ->whereIn('lead_id', $leadIds)
-                ->pluck('cancellation_amount', 'lead_id')
+        $refundsByFollowup = Schema::hasTable('lead_refunds')
+            ? LeadRefund::query()
+                ->whereIn('lead_followup_id', $followupIdsByLead->flatten()->unique())
+                ->deductibleFromSalesAmount()
+                ->select('lead_followup_id')
+                ->selectRaw('SUM(refund_amount) AS total_refund')
+                ->groupBy('lead_followup_id')
+                ->pluck('total_refund', 'lead_followup_id')
             : collect();
+
+        $cancellationCharges = SalesAmountCalculator::cancellationChargesForLeads($leadIds);
 
         $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds);
 
@@ -170,6 +169,7 @@ class SalesAchievementService
                     (float) $refund,
                     $charge === null ? null : (float) $charge
                 ),
+                'cancellation_charge' => $charge === null ? null : (float) $charge,
                 'basis' => $charge !== null ? 'cancellation_settlement' : 'booking',
                 'pending_review' => $isCancelled && $charge === null,
             ];

@@ -28,6 +28,8 @@ class AppServiceProvider extends ServiceProvider
         // One instance per request / queue job, so the customer_payment_reversals
         // availability check runs once instead of once per payment query.
         $this->app->scoped(\App\Services\EffectiveCustomerPayments::class);
+        // WhatsApp AI Drive knowledge: read-only client, swappable in tests.
+        $this->app->bind(\App\Services\Knowledge\KnowledgeDriveClient::class, \App\Services\Knowledge\GoogleDriveKnowledgeClient::class);
         // Automation monitoring keeps per-process state (active runs, worker
         // identity, current business outcome); these must be singletons.
         foreach ([

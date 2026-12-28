@@ -495,6 +495,8 @@
     min-height: 70px;
     padding: 9px 10px;
     resize: vertical;
+    font-size: 12px;
+    font-weight: bold;
 }
 
 .crm-lead-workspace .lw-input:focus,
@@ -1202,7 +1204,8 @@
 .crm-lead-workspace .lw-followup-service-picker .select2-container { width: 100% !important; }
 .crm-lead-workspace .lead-workspace-services-editor .select2-selection--single,
 .crm-lead-workspace .lw-followup-service-picker .select2-selection--multiple { min-height: 40px; border-color: var(--lw-border); border-radius: 8px; }
-.crm-lead-workspace .lead-workspace-services-editor .select2-selection__rendered { padding-left: 10px; line-height: 38px; color: var(--lw-text); }
+.crm-lead-workspace .lead-workspace-services-editor .select2-selection__rendered { padding-left: 10px; line-height: 38px; color: var(--lw-text); font-size: 12px;
+    font-weight: bold; }
 .crm-lead-workspace .lead-workspace-services-editor .select2-selection__arrow { height: 38px; right: 8px; }
 .crm-lead-workspace .lead-workspace-services-editor .select2-selection__clear { position: absolute; top: 0; right: 32px; float: none; margin: 0; line-height: 38px; color: #7b8794; font-size: 21px; }
 .crm-lead-workspace .lw-followup-service-picker { margin: 0 0 13px; }
@@ -1228,6 +1231,69 @@
 .crm-lead-workspace .lead-workspace-chat #lead-chat-panel { overflow: hidden; border: 1px solid var(--lw-border); border-radius: 12px; box-shadow: 0 1px 2px rgba(15, 43, 70, .025); }
 .crm-lead-workspace .lead-workspace-chat #lead-chat-panel .box-header { min-height: auto; padding: 11px 13px; border-bottom: 1px solid var(--lw-border); background: #fbfcfd; }
 .crm-lead-workspace .lead-workspace-chat #lead-chat-messages { height: 320px !important; }
+
+.crm-lead-workspace #lead-chat-panel > .box-header { flex-wrap: wrap; }
+
+.crm-lead-workspace #lead-chat-messages .lead-chat-message-content {
+    min-width: 0;
+    max-width: 86%;
+    overflow-wrap: anywhere;
+}
+
+.crm-lead-workspace #lead-chat-messages .lead-chat-task-heading > :first-child { min-width: 0; }
+.crm-lead-workspace #lead-chat-messages .lead-chat-task-heading > .badge { flex-shrink: 0; }
+.crm-lead-workspace #lead-chat-messages .lead-chat-attachment-image { max-width: min(100%, 150px); object-fit: contain; }
+
+.crm-lead-workspace #lead-chat-dialog {
+    width: min(68rem, calc(100% - 2rem));
+    height: min(54rem, calc(100% - 2rem));
+    max-width: none;
+    max-height: none;
+    margin: auto;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 12px;
+    color: inherit;
+    background: var(--lw-surface);
+}
+
+.dark .crm-lead-workspace #lead-chat-panel > .box-header,
+.dark .crm-lead-workspace #lead-chat-dialog { background: rgb(var(--body-bg, 17 24 39)); }
+
+.crm-lead-workspace #lead-chat-dialog::backdrop { background: rgb(15 23 42 / .6); }
+html:has(#lead-chat-dialog:modal) { overflow: hidden; }
+
+.crm-lead-workspace #lead-chat-dialog[open] #lead-chat-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    margin: 0;
+}
+
+.crm-lead-workspace #lead-chat-dialog[open] #lead-chat-panel > .box-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.crm-lead-workspace #lead-chat-dialog[open] .box-body > :not(#lead-chat-messages) { flex-shrink: 0; }
+
+.crm-lead-workspace #lead-chat-dialog[open] #lead-chat-messages {
+    flex: 1 1 auto;
+    min-height: 8rem;
+    height: auto !important;
+}
+
+@media (max-width: 575px) {
+    .crm-lead-workspace #lead-chat-dialog {
+        width: calc(100% - 1rem);
+        height: calc(100% - 1rem);
+    }
+}
+
 .crm-lead-workspace .lead-workspace-history .box-body { padding: 13px; }
 .crm-lead-workspace .lead-workspace-history-summary { margin-bottom: 10px; }
 .crm-lead-workspace .lead-workspace-history-summary .lw-history-item { display: block; }
@@ -1340,3 +1406,81 @@
     font-weight: 700;
     line-height: 1.4;
 }
+
+
+/* Lead Workspace — Chat expand/collapse button */
+.crm-lead-workspace #lead-chat-expand {
+    background-color: var(--lw-navy);
+    border-color: var(--lw-navy);
+    color: #fff;
+}
+
+.crm-lead-workspace #lead-chat-expand:hover,
+.crm-lead-workspace #lead-chat-expand:focus-visible {
+    background-color: var(--lw-navy-2);
+    border-color: var(--lw-navy-2);
+    color: #fff;
+}
+
+/* Lead Workspace — centered equal-width footer buttons */
+.crm-lead-workspace .lead-workspace-add-followup
+.lw-followup-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    width: 100%;
+    max-width: 480px;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+.crm-lead-workspace .lead-workspace-add-followup
+.lw-followup-actions > button {
+    width: 100% !important;
+    min-width: 0;
+    flex: none;
+    justify-content: center;
+    text-align: center;
+}
+
+
+/* Expanded Chat — compact sender/receiver bubbles */
+.crm-lead-workspace
+#lead-chat-dialog[open]
+#lead-chat-messages
+.lead-chat-message-content {
+    width: max-content;
+    max-width: min(80%, 520px);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* Task cards and message content must wrap */
+.crm-lead-workspace
+#lead-chat-dialog[open]
+.lead-chat-task-card {
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: normal;
+}
+
+/* Keep task titles, badges and metadata readable */
+.crm-lead-workspace
+#lead-chat-dialog[open]
+.lead-chat-task-heading {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 8px;
+}
+
+/* Mobile responsive sizing */
+@media (max-width: 575px) {
+    .crm-lead-workspace
+    #lead-chat-dialog[open]
+    #lead-chat-messages
+    .lead-chat-message-content {
+        max-width: 92%;
+    }
+}
+

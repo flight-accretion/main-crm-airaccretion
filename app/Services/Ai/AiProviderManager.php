@@ -112,6 +112,57 @@ class AiProviderManager
     }
 
     /**
+     * Opt-in metadata variant (WhatsApp AI only). Providers that implement
+     * generateWithMetadata() receive the options (e.g. max_output_tokens) and
+     * report usage; every other provider falls back to the unchanged
+     * generate() call and usage is returned as unknown (null), never zero.
+     */
+    public function generateWithMetadata(
+        AiModelProfile $profile,
+        string $instructions,
+        string $input,
+        array $options = []
+    ): array {
+        if (!$profile->enabled) {
+            throw new RuntimeException(
+                'Selected AI Model Profile is inactive.'
+            );
+        }
+
+        $apiKey = $profile->apiKey();
+
+        if (!$apiKey) {
+            throw new RuntimeException(
+                'Selected AI Model Profile has no API key.'
+            );
+        }
+
+        $client = $this->client($profile->provider);
+
+        if (method_exists($client, 'generateWithMetadata')) {
+            return $this->protect(
+                $profile,
+                $apiKey,
+                fn () => $client->generateWithMetadata($profile->model, $apiKey, $instructions, $input, $options)
+            );
+        }
+
+        $text = $this->protect(
+            $profile,
+            $apiKey,
+            fn () => $client->generate($profile->model, $apiKey, $instructions, $input)
+        );
+
+        return [
+            'text' => $text,
+            'status' => null,
+            'incomplete_reason' => null,
+            'model' => $profile->model,
+            'usage' => ['input_tokens' => null, 'output_tokens' => null, 'total_tokens' => null, 'reported' => false],
+        ];
+    }
+
+    /**
      * Monitoring around every provider call: provider failures/recoveries
      * are always recorded; circuit ENFORCEMENT applies only when
      * automation_monitoring.circuit_breaker.enabled is true (default false).

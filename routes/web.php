@@ -49,6 +49,7 @@ use App\Http\Controllers\AiModelProfileController;
 use App\Http\Controllers\BookingEmailTemplateController;
 use App\Http\Controllers\LeadBookingConfirmationEmailController;
 use App\Http\Controllers\AiAgentController;
+use App\Http\Controllers\AiKnowledgeReviewController;
 use App\Http\Controllers\KpiDashboardController;
 use App\Http\Controllers\KpiOutreachController;
 use App\Http\Controllers\KpiManagementController;
@@ -730,6 +731,20 @@ Route::get(
             Route::delete('/team-memberships/{membership}', [KpiManagementController::class, 'deleteTeamMembership'])
                 ->whereUuid('membership')
                 ->name('admin.kpi.team-memberships.delete');
+        });
+
+    // WhatsApp AI knowledge review (Drive/n8n knowledge, Meta Catalog mapping).
+    Route::prefix('admin/ai-knowledge')
+        ->middleware('role:ADMIN_ROLES,OWNER_ROLES')
+        ->name('admin.ai-knowledge.')
+        ->group(function () {
+            Route::get('/', [AiKnowledgeReviewController::class, 'index'])->name('index');
+            Route::get('/items/{item}', [AiKnowledgeReviewController::class, 'show'])
+                ->whereUuid('item')
+                ->name('show');
+            Route::post('/items/{item}/decision', [AiKnowledgeReviewController::class, 'decide'])
+                ->whereUuid('item')
+                ->name('decide');
         });
 
     Route::prefix('admin/whatsapp')

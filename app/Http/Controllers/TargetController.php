@@ -455,6 +455,11 @@ class TargetController extends Controller
      */
     private function targetPayload(Target $target, bool $includeConfiguration): array
     {
+        // The persisted value is refreshed by the list page. Show/edit can also
+        // be opened directly after a cancellation assessment has changed sales.
+        $target->achieved_amount = app(\App\Services\Sales\SalesAchievementService::class)
+            ->amountForUsers([(string) $target->sales_executive_id], (int) $target->year, (int) $target->month);
+
         $payload = $target->only([
             'id', 'sales_executive_id', 'assigned_by', 'year', 'month', 'target_amount', 'achieved_amount',
             'description', 'status', 'incentive_enabled', 'incentive_multiplier', 'incentive_team_multiplier',

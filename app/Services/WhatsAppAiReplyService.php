@@ -13,6 +13,7 @@ use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -20,6 +21,15 @@ use RuntimeException;
 
 class WhatsAppAiReplyService
 {
+    /** Whether the message being answered made an explicit catalog choice (set in updateAiState). */
+    private bool $selectedThisTurn = false;
+
+    /** Set by catalogPlan() when an explicit resend request was refused. */
+    private bool $resendRefused = false;
+
+    /** Whether the provider confirmed the last catalog set reached the customer. */
+    private bool $resendPreviousConfirmed = false;
+
     public function __construct(
         private WhatsAppOpenAiClient $openAi,
         private WhatCrmOutboundMessageService $outbound,
@@ -56,6 +66,21 @@ class WhatsAppAiReplyService
             ];
         }
 
+        if (!$this->supportsDeliveryTracking()) {
+            // Fail closed: without delivery tracking duplicate-send protection
+            // cannot be guaranteed. Due batches are closed (no job retry loop);
+            // conversations fall to the inactivity handoff.
+            $this->skipDueBatchesWithoutDeliveryTracking();
+
+            return [
+                'processed' => 0,
+                'failed' => 0,
+                'skipped' => 'ai_delivery_tracking_missing',
+            ];
+        }
+
+        $this->recoverStaleProcessingBatches();
+
         $this->expireStalePendingBatches();
 
         $batches = WhatsAppAiReplyBatch::query()
@@ -76,14 +101,14 @@ class WhatsAppAiReplyService
             } catch (\Throwable $exception) {
                 $failed++;
 
-                WhatsAppAiReplyBatch::query()
-                    ->whereKey($batch->id)
-                    ->update([
-                        'status' => 'failed',
-                        'error' => \App\Support\SecretRedactor::message($exception),
-                        'processed_at' => now(),
-                        'updated_at' => now(),
-                    ]);
+                // WhatsAppAiReplyBatch::query()
+                //     ->whereKey($batch->id)
+                //     ->update([
+                //         'status' => 'failed',
+                //         'error' => \App\Support\SecretRedactor::message($exception),
+                //         'processed_at' => now(),
+                //         'updated_at' => now(),
+                //     ]);
 
                 Log::error(
                     'WhatsApp AI reply batch failed',
@@ -101,6 +126,21 @@ class WhatsAppAiReplyService
         ];
     }
 
+    /**
+     * Process one due batch.
+     *
+     * Concurrency model (multi-container safe, no cache lock relied on):
+     * - claimBatch() moves the batch pending -> processing with a conditional
+     *   UPDATE while holding the conversation row lock (SELECT ... FOR UPDATE),
+     *   so exactly one worker per conversation can hold a processing batch.
+     * - No database transaction is held across the AI network call.
+     * - claimSend() is the single linearization point for outbound delivery:
+     *   ownership, the global kill switch and batch state are rechecked under
+     *   the conversation row lock and the batch is marked "sending" in the
+     *   same transaction. Human takeover committed before that point blocks
+     *   the send; takeover after it cannot recall a message the provider has
+     *   already accepted (documented limitation).
+     */
     public function processBatch(
         string $batchId,
         ?WhatsAppAiAgentSetting $setting = null
@@ -111,31 +151,116 @@ class WhatsAppAiReplyService
             return false;
         }
 
-        $batch = WhatsAppAiReplyBatch::query()
-            ->whereKey($batchId)
-            ->where('status', 'pending')
-            ->first();
+        if (!$this->supportsDeliveryTracking()) {
+            $this->skipDueBatchesWithoutDeliveryTracking($batchId);
+
+            return false;
+        }
+
+        $batch = $this->claimBatch($batchId);
 
         if (!$batch) {
             return false;
         }
 
-        if ($this->isStaleBatch($batch)) {
-            $batch->update([
-                'status' => 'skipped',
-                'processed_at' => now(),
-                'error' => 'Skipped stale WhatsApp AI batch.',
-            ]);
+        try {
+            return $this->processClaimedBatch($batch, $setting);
+        } catch (\Throwable $exception) {
+            $batch->refresh();
 
-            return false;
+            // A send that was started but not confirmed is uncertain: never resend.
+            WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->where('status', 'processing')
+                ->update([
+                    'status' => 'failed',
+                    'delivery_status' => $batch->delivery_status === 'sending'
+                        ? 'uncertain'
+                        : $batch->delivery_status,
+                    'error' => \App\Support\SecretRedactor::message($exception),
+                    'processed_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+            throw $exception;
         }
+    }
 
-        $batch->update([
-            'status' => 'processing',
-            'locked_at' => now(),
-            'error' => null,
-        ]);
+    public function claimBatch(string $batchId): ?WhatsAppAiReplyBatch
+    {
+        return DB::transaction(function () use ($batchId) {
+            $candidate = WhatsAppAiReplyBatch::query()
+                ->whereKey($batchId)
+                ->where('status', 'pending')
+                ->where('process_after', '<=', now())
+                ->first();
 
+            if (!$candidate) {
+                return null;
+            }
+
+            $lockedConversation = WhatsAppConversation::query()
+                ->whereKey($candidate->conversation_id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$lockedConversation) {
+                return null;
+            }
+
+            $alreadyProcessing = WhatsAppAiReplyBatch::query()
+                ->where('conversation_id', $candidate->conversation_id)
+                ->where('status', 'processing')
+                ->exists();
+
+            if ($alreadyProcessing) {
+                return null;
+            }
+
+            $batch = WhatsAppAiReplyBatch::query()
+                ->whereKey($batchId)
+                ->where('status', 'pending')
+                ->where('process_after', '<=', now())
+                ->lockForUpdate()
+                ->first();
+
+            if (!$batch) {
+                return null;
+            }
+
+            if ($this->isStaleBatch($batch)) {
+                $batch->update([
+                    'status' => 'skipped',
+                    'processed_at' => now(),
+                    'error' => 'Skipped stale WhatsApp AI batch.',
+                ]);
+
+                return null;
+            }
+
+            $claimed = WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->where('status', 'pending')
+                ->where('process_after', '<=', now())
+                ->update([
+                    'status' => 'processing',
+                    'locked_at' => now(),
+                    'error' => null,
+                    'updated_at' => now(),
+                ]);
+
+            if ($claimed !== 1) {
+                return null;
+            }
+
+            return $batch->refresh();
+        }, 3);
+    }
+
+    private function processClaimedBatch(
+        WhatsAppAiReplyBatch $batch,
+        WhatsAppAiAgentSetting $setting
+    ): bool {
         $relations = [
             'contact',
             'lead.client',
@@ -153,9 +278,9 @@ class WhatsAppAiReplyService
             ->find($batch->conversation_id);
 
         if (!$conversation) {
-            throw new RuntimeException(
-                'WhatsApp conversation was not found.'
-            );
+            $this->closeBatch($batch, 'failed', 'WhatsApp conversation was not found.');
+
+            return false;
         }
 
         if (!$this->aiEligibility->canAiOwn($conversation)) {
@@ -164,9 +289,7 @@ class WhatsAppAiReplyService
             return false;
         }
 
-        $messages = $this->pendingIncomingMessages(
-            $conversation
-        );
+        $messages = $this->pendingIncomingMessages($conversation, $batch);
 
         if ($messages->isEmpty()) {
             $batch->update([
@@ -178,63 +301,58 @@ class WhatsAppAiReplyService
             return false;
         }
 
-        $contextMessages = $this->contextMessages(
-            $conversation,
-            $setting
+        // Customer opt-out (disabled by default): handled before any AI call,
+        // so an opt-out request never reaches the sales model.
+        $optOutResult = $this->handleOptOut($conversation, $messages, $batch);
+
+        if ($optOutResult !== null) {
+            return $optOutResult;
+        }
+
+        $contextMessages = $this->contextMessages($conversation, $setting, $messages);
+
+        try {
+            $aiResult = $this->openAi->generateReply(
+                $setting,
+                $conversation,
+                $messages,
+                Product::query()
+                    ->where('status', 1)
+                    ->orderBy('product')
+                    ->get(array_merge([
+                        'id',
+                        'product',
+                        'website_service_type_id',
+                        'is_private',
+                        'is_airambulance',
+                    ], app(\App\Services\WhatsApp\ProductServiceFamilyService::class)->selectColumns())),
+                $contextMessages
+            );
+        } catch (\Throwable $exception) {
+            app(\App\Services\WhatsApp\WhatsAppAiUsageRecorder::class)->record('reply', [
+                'usage' => ['reported' => false],
+                'outcome' => 'failed',
+            ], $batch->id, $conversation->id);
+
+            // AI unavailable: never lose the enquiry. Close the batch as failed
+            // and route the customer to the existing human workflow.
+            $this->closeBatch($batch, 'failed', \App\Support\SecretRedactor::message($exception));
+            $this->handoffWithoutReply($conversation, $messages, $batch, 'ai_processing_failed', 'P3', 'failed');
+
+            throw $exception;
+        }
+
+        app(\App\Services\WhatsApp\WhatsAppAiUsageRecorder::class)->record(
+            'reply',
+            (array) ($aiResult['_usage'] ?? ['usage' => ['reported' => false], 'outcome' => 'completed']),
+            $batch->id,
+            $conversation->id
         );
 
-        $aiResult = $this->openAi->generateReply(
-            $setting,
-            $conversation,
-            $messages,
-          Product::query()
-    ->where('status', 1)
-    ->orderBy('product')
-    ->get([
-        'id',
-        'product',
-        'website_service_type_id',
-        'is_private',
-        'is_airambulance',
-    ]),
-            $contextMessages
-        );
+        $batch->refresh();
 
-        $state = $this->updateAiState(
-            $conversation,
-            $aiResult
-        );
-
-        if ($this->shouldHandoff($state, $aiResult)) {
-            app(WhatsAppPreLeadHandoffService::class)
-                ->handoff(
-                    $conversation,
-                    $this->handoffData($conversation, $aiResult),
-                    $aiResult['needs_human_reason']
-                        ?: $this->handoffReason($state),
-                    $this->handoffPriority($state, $aiResult),
-                    $aiResult['reply']
-                );
-
-            WhatsAppMessage::query()
-                ->whereIn('id', $messages->pluck('id')->all())
-                ->update([
-                    'ai_reply_batch_id' => $batch->id,
-                    'ai_processed_at' => now(),
-                    'updated_at' => now(),
-                ]);
-
-            $batch->update([
-                'status' => 'handoff',
-                'processed_at' => now(),
-                'assigned_user_id' => null,
-                'detected_product' => $state['product_name']
-                    ?? ($aiResult['product'] ?? null),
-                'message_ids' => $messages->pluck('id')->values()->all(),
-                'error' => null,
-            ]);
-
-            return true;
+        if ($batch->status !== 'processing') {
+            return false;
         }
 
         $conversation->refresh();
@@ -245,50 +363,144 @@ class WhatsAppAiReplyService
             return false;
         }
 
-        $outboundResult = $this->outbound->sendText([
-            'number' =>
-                optional($conversation->contact)->normalized_phone
-                ?: optional($conversation->contact)->raw_phone,
-            'name' => optional($conversation->contact)->name,
-            'message' => $aiResult['reply'],
-            'chat_id' => $conversation->whatcrm_chat_id,
-            'agent_user_id' => null,
-            'assigned_agent_user_id' => null,
-            'assigned_agent' => null,
-        ]);
-       
-        if (
-            ($outboundResult['code'] ?? null)
-                === 'CUSTOMER_WINDOW_CLOSED'
-        ) {
-            $batch->update([
-                'status' => 'skipped',
-                'processed_at' => now(),
-                'error' => 'Customer 24-hour window closed before AI reply.',
-                'updated_at' => now(),
+        if (!($aiResult['output_valid'] ?? true)) {
+            return $this->handoffWithoutReply($conversation, $messages, $batch, 'ai_output_invalid', 'P3');
+        }
+
+        if (!data_get($aiResult, 'reply_guard.valid', true)) {
+            Log::warning('whatsapp.ai.reply_rejected', [
+                'batch_id' => $batch->id,
+                'conversation_id' => $conversation->id,
+                'reason' => data_get($aiResult, 'reply_guard.reason'),
             ]);
+
+            $this->updateAiState($conversation, $aiResult);
+
+            return $this->handoffWithoutReply(
+                $conversation,
+                $messages,
+                $batch,
+                'ai_reply_rejected_' . (data_get($aiResult, 'reply_guard.reason') ?: 'unknown'),
+                'P3'
+            );
+        }
+
+        $state = $this->updateAiState($conversation, $aiResult);
+
+        // An availability or budget question alone is not a handoff: the AI
+        // keeps the conversation (mandatory triggers keep priority).
+        $aiResult = $this->keepNonMandatoryHandoffWithAi($state, $aiResult, (string) optional($messages->last())->body, (string) $conversation->id);
+
+        if ($this->shouldHandoff($state, $aiResult)) {
+            // One canonical reason for both the state and the AI's own signal,
+            // so a booking/payment request is never treated as something else.
+            $reason = $this->canonicalHandoffReason($state, $aiResult);
+            $category = \App\Services\WhatsApp\WhatsAppSafeReplies::handoffCategory($reason);
+            $customerText = (string) optional($messages->last())->body;
+
+            // One closing reply before the handoff, through the same guarded
+            // send gate. Flag off (default): only for a CRM-qualified booking or
+            // payment, exactly as before. Flag on: every non-urgent handoff, with
+            // a fixed text when the AI has none. Urgent cases are handed over
+            // first (below).
+            $closingDue = $this->handoffAcknowledgementEnabled()
+                ? $category !== 'urgent'
+                : in_array($this->handoffReason($state), ['ready_to_book', 'ready_to_pay'], true);
+
+            if ($closingDue) {
+                $closing = trim((string) ($aiResult['reply'] ?? ''));
+                $delivery = $this->claimAndDeliver(
+                    $batch,
+                    $closing !== '' || !$this->handoffAcknowledgementEnabled() ? (string) ($aiResult['reply'] ?? '') : \App\Services\WhatsApp\WhatsAppSafeReplies::handoffAcknowledgement($reason, \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state))
+                );
+
+                if ($delivery === 'accepted') {
+                    $this->markAiResponseActivity($conversation);
+                }
+            }
+
+            $knownOutgoing = $category === 'urgent' ? $this->outgoingMessageIdsThisSecond((string) $conversation->id) : [];
+
+            app(WhatsAppPreLeadHandoffService::class)
+                ->handoff(
+                    $conversation,
+                    $this->handoffData($conversation, $aiResult),
+                    $reason,
+                    $this->handoffPriority($state, $aiResult, $reason),
+                    $this->handoffSummary($state, $reason, (string) ($aiResult['needs_human_reason'] ?? ''))
+                );
+
+            if ($category === 'urgent') {
+                $this->sendHandoffAcknowledgement((string) $conversation->id, $reason, $customerText, $knownOutgoing);
+            }
+
+            $this->markMessagesProcessed($messages, $batch);
+
+            WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->whereIn('status', ['processing'])
+                ->update([
+                    'status' => 'handoff',
+                    'processed_at' => now(),
+                    'assigned_user_id' => null,
+                    'detected_product' => $state['product_name'] ?? ($aiResult['product'] ?? null),
+                    'message_ids' => json_encode($messages->pluck('id')->values()->all()),
+                    'updated_at' => now(),
+                ]);
+
+            return true;
+        }
+
+        $latestText = (string) optional($messages->last())->body;
+        $this->resendRefused = false;
+        $this->resendPreviousConfirmed = false;
+        $plan = $this->catalogPlan($aiResult, $state, $conversation, $latestText);
+        $replyText = (string) $aiResult['reply'];
+
+        if ($plan === null && $this->resendRefused) {
+            // The AI's text may announce cards that will not follow: a fixed
+            // line pointing to the options already in the chat goes instead.
+            // "Shared above" only when the provider confirmed the last set;
+            // after an uncertain send the line claims no delivery.
+            $replyText = \App\Services\WhatsApp\WhatsAppSafeReplies::resendRefused(
+                \App\Services\WhatsApp\WhatsAppSafeReplies::language($latestText, $state),
+                $this->resendPreviousConfirmed
+            );
+        }
+
+        $delivery = $this->claimAndDeliver(
+            $batch,
+            $replyText,
+            null,
+            $plan
+        );
+
+        if ($delivery === 'blocked') {
+            $this->skipBatch($batch);
 
             return false;
         }
 
-        WhatsAppMessage::query()
-            ->whereIn('id', $messages->pluck('id')->all())
-            ->update([
-                'ai_reply_batch_id' => $batch->id,
-                'ai_processed_at' => now(),
-                'updated_at' => now(),
-            ]);
+        if ($delivery === 'uncertain') {
+            // The customer may or may not have received the reply. It is never
+            // resent; a human checks WhatsApp and continues the conversation.
+            $this->handoffWithoutReply($conversation, $messages, $batch, 'ai_delivery_uncertain', 'P2', 'failed');
+
+            return false;
+        }
+
+        if ($delivery !== 'accepted') {
+            return false;
+        }
+
+        $this->markMessagesProcessed($messages, $batch);
 
         $batch->update([
             'status' => 'sent',
             'processed_at' => now(),
-            'response_message_id' =>
-                $outboundResult['crm_message_id'] ?? null,
             'assigned_user_id' => null,
-            'detected_product' => $state['product_name']
-                ?? ($aiResult['product'] ?? null),
+            'detected_product' => $state['product_name'] ?? ($aiResult['product'] ?? null),
             'message_ids' => $messages->pluck('id')->values()->all(),
-            'error' => null,
         ]);
 
         $this->markAiResponseActivity($conversation);
@@ -296,11 +508,704 @@ class WhatsAppAiReplyService
         return true;
     }
 
+    /**
+     * Guarded outbound delivery shared by replies, closing replies and the
+     * inactivity follow-up.
+     *
+     * @return string accepted|blocked|not_sent|uncertain
+     */
+    public function claimAndDeliver(
+        WhatsAppAiReplyBatch $batch,
+        string $body,
+        ?int $expectedActivityVersion = null,
+        ?array $catalogPlan = null,
+        ?callable $sendPermitted = null
+    ): string {
+        if (!$this->claimSend($batch, $body, $expectedActivityVersion, $sendPermitted)) {
+            return 'blocked';
+        }
+
+        $conversation = WhatsAppConversation::query()
+            ->with('contact')
+            ->find($batch->conversation_id);
+
+        if ($catalogPlan !== null && $conversation) {
+            // Same claim, same logical reply: the AI text becomes the body of
+            // the native catalog message instead of a second message.
+            $catalogDelivery = $this->deliverCatalog($batch, $conversation, $body, $catalogPlan);
+
+            if ($catalogDelivery !== null) {
+                return $catalogDelivery;
+            }
+            // null: Meta definitely did not send it. Fall through to the
+            // normal text reply under the same claim (not a resend).
+            // Never claim cards that were not delivered: a reply presenting
+            // options names them in the text instead.
+            $fallbackBody = self::catalogTextFallbackBody($body, $catalogPlan['items']);
+
+            if ($fallbackBody !== $body) {
+                $body = $fallbackBody;
+                WhatsAppAiReplyBatch::query()->whereKey($batch->id)->update(['outbound_body' => $body, 'updated_at' => now()]);
+            }
+        }
+
+        try {
+            $outboundResult = $this->outbound->sendText([
+                'number' =>
+                    optional($conversation->contact)->normalized_phone
+                    ?: optional($conversation->contact)->raw_phone,
+                'name' => optional($conversation->contact)->name,
+                'message' => $body,
+                'chat_id' => $conversation->whatcrm_chat_id,
+                'conversation_id' => $conversation->id,
+                'agent_user_id' => null,
+                'assigned_agent_user_id' => null,
+                'assigned_agent' => null,
+            ]);
+        } catch (\Throwable $exception) {
+            // The request may or may not have reached the provider: never resend.
+            $this->closeBatch(
+                $batch,
+                'failed',
+                \App\Support\SecretRedactor::message($exception),
+                'uncertain'
+            );
+
+            return 'uncertain';
+        }
+
+        if (($outboundResult['code'] ?? null) === 'CUSTOMER_WINDOW_CLOSED') {
+            $this->closeBatch(
+                $batch,
+                'skipped',
+                'Customer 24-hour window closed before AI reply.',
+                'not_sent'
+            );
+
+            return 'not_sent';
+        }
+
+        if (
+            ($outboundResult['success'] ?? false) !== true
+            || (
+                empty($outboundResult['provider_message_id'])
+                && data_get($outboundResult, 'whatcrm_response.success') !== true
+            )
+        ) {
+            $this->closeBatch(
+                $batch,
+                'failed',
+                'WhatsApp provider acceptance could not be verified.',
+                'uncertain'
+            );
+
+            return 'uncertain';
+        }
+
+        WhatsAppAiReplyBatch::query()
+            ->whereKey($batch->id)
+            ->update([
+                'delivery_status' => 'accepted',
+                'provider_message_id' => $outboundResult['provider_message_id'] ?? null,
+                'response_message_id' => $outboundResult['crm_message_id'] ?? null,
+                'send_accepted_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->flagInFlightOverride($batch);
+
+        $batch->refresh();
+
+        return 'accepted';
+    }
+
+    /**
+     * Text fallback after a definitely rejected catalog message: if the reply
+     * presents options but names none of them, list the verified option names.
+     */
+    public static function catalogTextFallbackBody(string $body, $items): string
+    {
+        $names = collect($items)->pluck('name')->map(fn ($name) => trim((string) $name))->filter()->values();
+        $text = mb_strtolower($body);
+
+        if ($names->isEmpty() || !\App\Services\WhatsAppOpenAiClient::presentsOptions($body)
+            || $names->contains(fn ($name) => mb_strpos($text, mb_strtolower(explode(',', $name)[0])) !== false)) {
+            return $body;
+        }
+
+        return rtrim($body)."\n\n".$names->map(fn ($name) => '• '.$name)->implode("\n");
+    }
+
+    /**
+     * Native catalog delivery under an already-held send claim.
+     *
+     * @return string|null accepted|uncertain|not_sent, or null when Meta
+     *                     definitely did not send it and the text reply may go instead
+     */
+    private function deliverCatalog(
+        WhatsAppAiReplyBatch $batch,
+        WhatsAppConversation $conversation,
+        string $body,
+        array $catalogPlan
+    ): ?string {
+        $result = app(\App\Services\WhatsApp\MetaCloud\MetaCatalogMessageSender::class)
+            ->send($conversation, $catalogPlan['items'], $body);
+
+        $catalogColumns = [
+            'delivery_channel' => 'meta_catalog',
+            'catalog_message_type' => $result['message_type'],
+            'catalog_retailer_ids' => json_encode($catalogPlan['retailer_ids']),
+            'catalog_error_code' => $result['error_code'],
+            'updated_at' => now(),
+        ];
+
+        if ($result['outcome'] === 'accepted') {
+            WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->update($catalogColumns + [
+                    'catalog_delivery_status' => 'accepted',
+                    'delivery_status' => 'accepted',
+                    'provider_message_id' => $result['message_id'],
+                    'response_message_id' => $result['crm_message_id'],
+                    'send_accepted_at' => now(),
+                ]);
+
+            $this->flagInFlightOverride($batch);
+            $batch->refresh();
+
+            return 'accepted';
+        }
+
+        if ($result['outcome'] === 'uncertain') {
+            WhatsAppAiReplyBatch::query()->whereKey($batch->id)
+                ->update($catalogColumns + ['catalog_delivery_status' => 'uncertain']);
+            $this->closeBatch($batch, 'failed', 'Catalog message acceptance could not be verified ('.$result['error_code'].').', 'uncertain');
+
+            return 'uncertain';
+        }
+
+        if ($result['error_category'] === 'customer_window_closed') {
+            WhatsAppAiReplyBatch::query()->whereKey($batch->id)
+                ->update($catalogColumns + ['catalog_delivery_status' => 'rejected']);
+            $this->closeBatch($batch, 'skipped', 'Customer 24-hour window closed before AI reply.', 'not_sent');
+
+            return 'not_sent';
+        }
+
+        // Rejected by Meta or blocked before any request: nothing reached the
+        // customer, so the same reply goes out as normal text.
+        WhatsAppAiReplyBatch::query()->whereKey($batch->id)
+            ->update(array_merge($catalogColumns, [
+                'delivery_channel' => 'whatcrm_text',
+                'catalog_delivery_status' => 'rejected',
+            ]));
+
+        if ($result['error_category'] === 'token_invalid' || $result['error_category'] === 'permission_denied') {
+            Log::error('crm.whatsapp.catalog_send_credentials', [
+                'batch_id' => $batch->id,
+                'error_category' => $result['error_category'],
+            ]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Catalog items the backend authorizes for this reply, or null.
+     */
+    private function catalogPlan(array $aiResult, array $state, WhatsAppConversation $conversation, ?string $latestCustomerText = null): ?array
+    {
+        $selected = (array) ($aiResult['catalog_products'] ?? []);
+        $candidates = (array) ($aiResult['_catalog_candidates'] ?? []);
+
+        if (
+            $selected === []
+            && \App\Services\WhatsApp\MetaCloud\CatalogSelectionService::isExplicitResendRequest($latestCustomerText)
+            && Schema::hasTable('meta_catalog_products')
+        ) {
+            // The customer asked to see the options again but the AI returned
+            // no cards: the server resends the last set itself, under the same
+            // gap, daily cap, uncertainty and eligibility rules.
+            try {
+                $last = app(\App\Services\WhatsApp\MetaCloud\CatalogSelectionService::class)->lastSetForResend((string) $conversation->id);
+                [$selected, $candidates] = [$last['refs'], $last['map']];
+            } catch (\Throwable $exception) {
+                $selected = [];
+            }
+        }
+
+        if ($selected === [] || mb_strlen(trim((string) ($aiResult['reply'] ?? ''))) > \App\Services\WhatsApp\MetaCloud\CatalogMessageBuilder::MAX_BODY) {
+            return null;
+        }
+
+        if (data_get($aiResult, '_catalog_meta.excluded.budget_strict') === true) {
+            // Nothing fits a strict budget: no cards until the customer agrees
+            // to see options above it (the reply asks).
+            Log::info('crm.whatsapp.catalog_not_sent', [
+                'conversation_id' => $conversation->id,
+                'reason' => 'strict_budget_none_within',
+            ]);
+
+            return null;
+        }
+
+        try {
+            $selection = app(\App\Services\WhatsApp\MetaCloud\CatalogSelectionService::class)->resolve(
+                $selected,
+                $candidates,
+                $state,
+                (string) $conversation->id,
+                // Only the newest customer message can ask for a resend.
+                $latestCustomerText,
+                (array) ($aiResult['_catalog_locations'] ?? [])
+            );
+        } catch (\Throwable $exception) {
+            Log::warning('crm.whatsapp.catalog_selection_failed', [
+                'conversation_id' => $conversation->id,
+                'exception' => get_class($exception),
+            ]);
+
+            return null;
+        }
+
+        if ($selection['retailer_ids'] === []) {
+            if (
+                in_array($selection['reason'], ['resent_too_soon', 'previous_delivery_uncertain', 'resend_limit_reached', 'recently_sent'], true)
+                && \App\Services\WhatsApp\MetaCloud\CatalogSelectionService::isExplicitResendRequest($latestCustomerText)
+            ) {
+                $this->resendRefused = true;
+                $this->resendPreviousConfirmed = $this->lastCatalogDeliveryConfirmed((string) $conversation->id);
+            }
+
+            if (!in_array($selection['reason'], ['none_selected', 'sending_disabled'], true)) {
+                Log::info('crm.whatsapp.catalog_not_sent', [
+                    'conversation_id' => $conversation->id,
+                    'reason' => $selection['reason'],
+                ]);
+            }
+
+            return null;
+        }
+
+        return $selection;
+    }
+
+    /**
+     * Residual race boundary (documented, cannot be closed without provider
+     * recall): a human takeover or kill switch committed AFTER claimSend() but
+     * before the provider accepted the message. Detected here without locks so
+     * the human sees it in the batch record and logs; nothing is resent.
+     */
+    private function flagInFlightOverride(WhatsAppAiReplyBatch $batch): void
+    {
+        $owner = WhatsAppConversation::query()
+            ->whereKey($batch->conversation_id)
+            ->value('conversation_owner');
+        $killSwitch = !WhatsAppAiAgentSetting::active()->isReady();
+
+        if (strtoupper((string) $owner) !== 'HUMAN' && !$killSwitch) {
+            return;
+        }
+
+        $reason = $killSwitch ? 'kill switch' : 'human takeover';
+
+        WhatsAppAiReplyBatch::query()
+            ->whereKey($batch->id)
+            ->update([
+                'error' => 'In-flight AI message accepted by the provider after ' . $reason . ' (cannot be recalled).',
+                'updated_at' => now(),
+            ]);
+
+        Log::warning('whatsapp.ai.accepted_after_override', [
+            'batch_id' => $batch->id,
+            'conversation_id' => $batch->conversation_id,
+            'override' => $reason,
+        ]);
+    }
+
+    /**
+     * The send linearization point: everything that can forbid an AI message is
+     * rechecked under the conversation row lock, and the batch is marked
+     * "sending" in the same transaction. Returns false when the send must not
+     * happen (human ownership, kill switch, stale worker, new customer activity
+     * for a follow-up, or a delivery already attempted).
+     */
+    private function claimSend(
+        WhatsAppAiReplyBatch $batch,
+        string $body,
+        ?int $expectedActivityVersion = null,
+        ?callable $sendPermitted = null
+    ): bool {
+        return DB::transaction(function () use ($batch, $body, $expectedActivityVersion, $sendPermitted) {
+            $locked = WhatsAppConversation::query()
+                ->whereKey($batch->conversation_id)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$locked) {
+                return false;
+            }
+
+            if (!WhatsAppAiAgentSetting::active()->isReady()) {
+                return false;
+            }
+
+            // Ownership authority is conversation_owner + active lead (canAiOwn).
+            // human_handoff_at is NOT used: legacy re-entered conversations keep
+            // a stale value while legitimately AI-owned.
+            // The handoff acknowledgement replaces AI ownership with its own
+            // narrower check (see sendHandoffAcknowledgement); everything else
+            // in this gate still applies.
+            if ($sendPermitted !== null ? !$sendPermitted($locked) : !$this->aiEligibility->canAiOwn($locked)) {
+                return false;
+            }
+
+            // An opted-out customer receives no AI message of any kind: replies,
+            // follow-ups, catalog cards and acknowledgements, including batches
+            // queued before the opt-out. Checked under the conversation lock.
+            if (!app(\App\Services\WhatsApp\WhatsAppOptOutService::class)->allows(
+                $locked->contact_id ? (string) $locked->contact_id : null,
+                \App\Services\WhatsApp\WhatsAppOptOutService::PURPOSE_AI_SALES
+            )) {
+                return false;
+            }
+
+            if (
+                $expectedActivityVersion !== null
+                && (int) $locked->activity_version !== $expectedActivityVersion
+            ) {
+                return false;
+            }
+
+            return WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->where('status', 'processing')
+                ->whereNull('delivery_status')
+                ->update([
+                    'delivery_status' => 'sending',
+                    'outbound_body' => $body,
+                    'send_started_at' => now(),
+                    'updated_at' => now(),
+                ]) === 1;
+        }, 3);
+    }
+
+    /**
+     * @return bool|null null when the batch is not about opt-out
+     */
+    private function handleOptOut(WhatsAppConversation $conversation, Collection $messages, WhatsAppAiReplyBatch $batch): ?bool
+    {
+        $optOut = app(\App\Services\WhatsApp\WhatsAppOptOutService::class);
+
+        if (!$optOut->active() || !$conversation->contact_id) {
+            return null;
+        }
+
+        $contactId = (string) $conversation->contact_id;
+        $latest = $messages->last();
+
+        if ($optOut->isOptOutRequest((string) optional($latest)->body)) {
+            if ($optOut->isOptedOut($contactId)) {
+                // Repeated request: the single confirmation was already sent (D2).
+                $this->markMessagesProcessed($messages, $batch);
+                $this->closeBatch($batch, 'skipped', 'Customer already opted out.');
+
+                return false;
+            }
+
+            $delivery = 'disabled';
+
+            if (\App\Services\WhatsApp\WhatsAppOptOutService::policy('send_confirmation')) {
+                $delivery = $this->claimAndDeliver(
+                    $batch,
+                    \App\Services\WhatsApp\WhatsAppSafeReplies::optOutConfirmation(
+                        \App\Services\WhatsApp\WhatsAppSafeReplies::language((string) optional($latest)->body, $this->aiState->get($conversation))
+                    )
+                );
+            }
+
+            // Honoured even when the confirmation could not be delivered.
+            $optOut->recordOptOut($contactId, 'customer_message', optional($latest)->id ? (string) $latest->id : null);
+            $this->markMessagesProcessed($messages, $batch);
+
+            if ($delivery === 'accepted') {
+                $batch->update(['status' => 'sent', 'processed_at' => now(), 'message_ids' => $messages->pluck('id')->values()->all()]);
+                $this->markAiResponseActivity($conversation);
+            } else {
+                $this->closeBatch($batch, 'skipped', 'Customer opted out (confirmation: '.$delivery.').');
+            }
+
+            Log::info('whatsapp.ai.customer_opted_out', ['conversation_id' => $conversation->id, 'confirmation' => $delivery]);
+
+            return $delivery === 'accepted';
+        }
+
+        if ($optOut->isOptedOut($contactId)) {
+            // The customer wrote again after opting out: no AI selling. A human
+            // handles the message; the send gate also blocks any AI acknowledgement.
+            return $this->handoffWithoutReply($conversation, $messages, $batch, 'customer_opted_out', 'P3');
+        }
+
+        return null;
+    }
+
+    private function handoffWithoutReply(
+        WhatsAppConversation $conversation,
+        Collection $messages,
+        WhatsAppAiReplyBatch $batch,
+        string $reason,
+        string $priority,
+        string $finalStatus = 'handoff'
+    ): bool {
+        try {
+            $state = $this->aiState->get($conversation->fresh() ?: $conversation);
+            $knownOutgoing = $this->outgoingMessageIdsThisSecond((string) $conversation->id);
+
+            app(WhatsAppPreLeadHandoffService::class)->handoff(
+                $conversation,
+                [],
+                Str::limit($reason, 100, ''),
+                $priority,
+                $this->handoffSummary($state, $reason)
+            );
+
+            $this->markMessagesProcessed($messages, $batch);
+
+            // Never after a send that may have reached the customer.
+            $batch->refresh();
+
+            if (!str_contains($reason, 'uncertain') && $batch->delivery_status === null) {
+                $this->sendHandoffAcknowledgement(
+                    (string) $conversation->id,
+                    Str::limit($reason, 100, ''),
+                    (string) optional($messages->last())->body,
+                    $knownOutgoing
+                );
+            }
+        } catch (\Throwable $exception) {
+            Log::error('whatsapp.ai.handoff_failed', [
+                'batch_id' => $batch->id,
+                'conversation_id' => $conversation->id,
+                'reason' => $reason,
+                'error' => \App\Support\SecretRedactor::message($exception),
+            ]);
+        }
+
+        if ($finalStatus === 'handoff') {
+            $this->closeBatch($batch, 'handoff', null);
+        }
+
+        return $finalStatus === 'handoff';
+    }
+
+    private function markMessagesProcessed(Collection $messages, WhatsAppAiReplyBatch $batch): void
+    {
+        WhatsAppMessage::query()
+            ->whereIn('id', $messages->pluck('id')->all())
+            ->update([
+                'ai_reply_batch_id' => $batch->id,
+                'ai_processed_at' => now(),
+                'updated_at' => now(),
+            ]);
+    }
+
+    private function closeBatch(
+        WhatsAppAiReplyBatch $batch,
+        string $status,
+        ?string $error,
+        ?string $deliveryStatus = null
+    ): void {
+        $attributes = [
+            'status' => $status,
+            'processed_at' => now(),
+            'error' => $error,
+            'updated_at' => now(),
+        ];
+
+        if ($deliveryStatus !== null) {
+            $attributes['delivery_status'] = $deliveryStatus;
+        }
+
+        WhatsAppAiReplyBatch::query()
+            ->whereKey($batch->id)
+            ->where('status', 'processing')
+            ->update($attributes);
+
+        $batch->refresh();
+    }
+
+    /**
+     * Deterministic, zero-token handoff context for the human agent.
+     */
+    private function handoffSummary(array $state, string $reason, string $aiNote = ''): string
+    {
+        $route = trim(implode(' to ', array_filter([
+            $state['origin'] ?? null,
+            $state['destination'] ?? null,
+        ])));
+
+        $fields = [
+            'Handoff reason' => $reason,
+            'AI note' => trim($aiNote) !== '' && trim($aiNote) !== $reason ? $aiNote : null,
+            'Service' => $state['service'] ?? ($state['service_family'] ?? null),
+            'Product' => $state['product_name'] ?? null,
+            'City' => $state['city'] ?? null,
+            'Route' => $route !== '' ? $route : null,
+            'Date' => $state['date'] ?? ($state['date_or_urgency'] ?? null),
+            'Preferred time' => $state['departure_time'] ?? null,
+            'Passengers' => $state['passengers'] ?? null,
+            'Occasion' => $state['occasion'] ?? null,
+            'Budget' => $state['budget'] ?? null,
+            'Patient location' => $state['patient_location'] ?? null,
+            'Customer type' => $state['customer_type'] ?? null,
+            'Language' => $state['language'] ?? null,
+            'Buying stage' => $state['conversation_stage'] ?? null,
+            'Objection' => $state['main_objection'] ?? null,
+            'Recommended' => is_array($state['recommended_products'] ?? null)
+                ? implode(', ', $state['recommended_products'])
+                : null,
+            'Open question' => $state['unresolved_question'] ?? null,
+            'Selected catalog option' => data_get($state, 'catalog_selection.status') === 'selected'
+                ? data_get($state, 'catalog_selection.name') . ' (retailer ' . data_get($state, 'catalog_selection.retailer_id') . ')'
+                : null,
+            'Choice unclear between' => data_get($state, 'catalog_selection.status') === 'ambiguous'
+                ? implode(' / ', (array) data_get($state, 'catalog_selection.options', []))
+                : null,
+        ];
+
+        $lines = [];
+
+        foreach ($fields as $label => $value) {
+            if (is_scalar($value) && trim((string) $value) !== '') {
+                $lines[] = $label . ': ' . Str::limit(trim((string) $value), 200);
+            }
+        }
+
+        return implode(PHP_EOL, $lines);
+    }
+
+    private function skipDueBatchesWithoutDeliveryTracking(?string $batchId = null): void
+    {
+        WhatsAppAiReplyBatch::query()
+            ->when($batchId !== null, fn ($query) => $query->whereKey($batchId))
+            ->where('status', 'pending')
+            ->where('process_after', '<=', now())
+            ->update([
+                'status' => 'skipped',
+                'processed_at' => now(),
+                'error' => 'WhatsApp AI delivery tracking migration is not applied.',
+                'updated_at' => now(),
+            ]);
+    }
+
+    private function supportsDeliveryTracking(): bool
+    {
+        return Schema::hasTable('whatsapp_ai_reply_batches')
+            && Schema::hasColumn('whatsapp_ai_reply_batches', 'delivery_status')
+            && Schema::hasColumn('whatsapp_ai_reply_batches', 'outbound_body');
+    }
+
+    /**
+     * The customer's choice of a catalog option they were actually shown
+     * (CatalogChoiceResolver) becomes the selected product through the item's
+     * verified CRM mapping. A recommendation alone selects nothing; an
+     * ambiguous choice is kept for the AI to clarify and for the human handoff.
+     */
+    private function withConfirmedCatalogChoice(array $aiResult, WhatsAppConversation $conversation): array
+    {
+        if (!Schema::hasTable('meta_catalog_products')) {
+            return $aiResult;
+        }
+
+        $map = (array) ($aiResult['_catalog_candidates'] ?? []);
+        $ref = $aiResult['selected_catalog_option'] ?? null;
+        $aiItemId = is_string($ref) && isset($map[$ref]) ? (string) $map[$ref] : null;
+        $aiName = (string) (data_get($aiResult, 'extracted_fields.preferred_option') ?? ($aiResult['preferred_option'] ?? ''));
+
+        try {
+            $resolution = app(\App\Services\WhatsApp\MetaCloud\CatalogChoiceResolver::class)->resolve(
+                (string) $conversation->id,
+                $this->latestCustomerText($conversation),
+                $aiItemId,
+                $aiName !== '' ? $aiName : null
+            );
+            $product = $resolution['item']
+                ? Product::query()->whereKey($resolution['item']->product_id)->first()
+                : null;
+        } catch (\Throwable $exception) {
+            return $aiResult;
+        }
+
+        if (($resolution['offered'] ?? 0) === 0) {
+            // No catalog options were shown: nothing to resolve or override.
+            return $aiResult;
+        }
+
+        // Options were shown: the model's own choice fields are never trusted
+        // on their own.
+        unset($aiResult['preferred_option']);
+
+        if (is_array($aiResult['extracted_fields'] ?? null)) {
+            unset($aiResult['extracted_fields']['preferred_option']);
+        }
+
+        if ($resolution['status'] === 'ambiguous') {
+            $aiResult['catalog_selection'] = [
+                'status' => 'ambiguous',
+                'options' => array_slice($resolution['options'], 0, 5),
+                'at' => now()->toIso8601String(),
+            ];
+
+            return $aiResult;
+        }
+
+        if ($resolution['status'] !== 'selected' || !$product) {
+            return $aiResult;
+        }
+
+        $item = $resolution['item'];
+        $choice = [
+            'product_id' => (string) $product->id,
+            'product_name' => (string) $product->product,
+            'product' => (string) $product->product,
+            'preferred_option' => (string) $item->name,
+        ];
+
+        // extracted_fields are merged over top-level values by the state
+        // service, so the choice is written there too.
+        if (is_array($aiResult['extracted_fields'] ?? null)) {
+            $aiResult['extracted_fields'] = array_merge($aiResult['extracted_fields'], $choice);
+        }
+
+        return array_merge($aiResult, $choice, [
+            'catalog_selection' => [
+                'status' => 'selected',
+                'name' => (string) $item->name,
+                'retailer_id' => (string) $item->retailer_id,
+                'crm_product_id' => (string) $product->id,
+                'basis' => $resolution['basis'],
+                'at' => now()->toIso8601String(),
+            ],
+        ]);
+    }
+
+    private function latestCustomerText(WhatsAppConversation $conversation): string
+    {
+        return (string) WhatsAppMessage::query()
+            ->where('conversation_id', $conversation->id)
+            ->where('direction', 'incoming')
+            ->orderByDesc('message_at')
+            ->orderByDesc('created_at')
+            ->value('body');
+    }
+
     private function updateAiState(
         WhatsAppConversation $conversation,
         array $aiResult
     ): array {
-        $state = $this->aiState->merge($conversation, $aiResult);
+        $confirmed = $this->withConfirmedCatalogChoice($aiResult, $conversation);
+        $this->selectedThisTurn = data_get($confirmed, 'catalog_selection.status') === 'selected';
+        $state = $this->aiState->merge($conversation, $confirmed);
         $qualified = $this->requiredFields->isQualified($state);
 
         if (!$qualified) {
@@ -324,11 +1229,266 @@ class WhatsAppAiReplyService
         return $state;
     }
 
+    /**
+     * The newest catalog message of this conversation (last day) was accepted
+     * by the provider (accepted, sent, delivered or read). Uncertain, failed,
+     * rejected or none: false.
+     */
+    private function lastCatalogDeliveryConfirmed(string $conversationId): bool
+    {
+        try {
+            $status = WhatsAppAiReplyBatch::query()
+                ->where('conversation_id', $conversationId)
+                ->where('delivery_channel', 'meta_catalog')
+                ->whereNotNull('catalog_delivery_status')
+                ->where('send_started_at', '>=', now()->subDay())
+                ->orderByDesc('send_started_at')
+                ->value('catalog_delivery_status');
+        } catch (\Throwable $exception) {
+            return false;
+        }
+
+        return in_array($status, ['accepted', 'sent', 'delivered', 'read'], true);
+    }
+
+    /**
+     * Finding F: the AI asked for a person only because of an availability
+     * or budget question. The CRM cannot confirm availability and a budget is
+     * answered from the catalog, so the AI keeps the conversation. Never for
+     * a CRM-qualified booking or payment, an explicit selection, air
+     * ambulance, or any reason that maps to a mandatory category (urgent,
+     * booking, payment, discount, cancellation, complaint, human request).
+     */
+    private function keepNonMandatoryHandoffWithAi(array $state, array $aiResult, string $customerText, string $conversationId): array
+    {
+        $raw = mb_strtolower(trim((string) ($aiResult['needs_human_reason'] ?? '')));
+
+        if (
+            !($aiResult['needs_human'] ?? false)
+            || $raw === ''
+            || ($state['customer_ready_to_book'] ?? false)
+            || ($state['customer_ready_to_pay'] ?? false)
+            || ($aiResult['customer_ready_to_book'] ?? false)
+            || ($aiResult['customer_ready_to_pay'] ?? false)
+            || $this->selectedThisTurn
+            || ($state['service_family'] ?? null) === 'air_ambulance'
+        ) {
+            return $aiResult;
+        }
+
+        $reason = $this->canonicalHandoffReason($state, $aiResult);
+
+        if (\App\Services\WhatsApp\WhatsAppSafeReplies::handoffCategory($reason) !== 'general' || $reason === 'complaint') {
+            return $aiResult;
+        }
+
+        // A quote, charter or custom/corporate request still goes to a person.
+        if (preg_match('/quot|charter|\\bcustom(?!er)|corporate|group_?booking|bulk/u', $raw) === 1) {
+            return $aiResult;
+        }
+
+        $topic = match (true) {
+            (bool) preg_match('/availab|slot|seat|schedul|timing|weather/u', $raw) => 'availability',
+            (bool) preg_match('/budget|afford|expensive/u', $raw) => 'budget',
+            default => null,
+        };
+
+        if ($topic === null) {
+            return $aiResult;
+        }
+
+        $reply = trim((string) ($aiResult['reply'] ?? ''));
+
+        if ($reply === '' || \App\Services\WhatsApp\WhatsAppSafeReplies::announcesHandoff($reply)) {
+            // The draft was written as a handoff closing: a fixed reply that
+            // keeps helping goes instead.
+            $language = \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state);
+            $aiResult['reply'] = $topic === 'availability'
+                ? \App\Services\WhatsApp\WhatsAppSafeReplies::availabilityFallback($language, !empty($aiResult['catalog_products']))
+                : \App\Services\WhatsApp\WhatsAppSafeReplies::budgetKeepHelping($language);
+            $aiResult['catalog_products'] = $topic === 'availability' ? ($aiResult['catalog_products'] ?? []) : [];
+        }
+
+        Log::info('whatsapp.ai.handoff_kept_with_ai', [
+            'conversation_id' => $conversationId,
+            'topic' => $topic,
+        ]);
+
+        $aiResult['needs_human'] = false;
+        $aiResult['_handoff_kept'] = ['topic' => $topic, 'ai_reason' => mb_substr($raw, 0, 60)];
+        $aiResult['needs_human_reason'] = null;
+
+        return $aiResult;
+    }
+
     private function shouldHandoff(array $state, array $aiResult): bool
     {
         return (bool) ($aiResult['needs_human'] ?? false)
             || (bool) ($state['customer_ready_to_book'] ?? false)
             || (bool) ($state['customer_ready_to_pay'] ?? false);
+    }
+
+    /**
+     * The handoff reason recorded for the lead: the qualified state first,
+     * then the AI's own signal mapped to a canonical code (its free text is
+     * kept in the handoff summary as "AI note").
+     */
+    private function canonicalHandoffReason(array $state, array $aiResult): string
+    {
+        $stateReason = $this->handoffReason($state);
+
+        if ($stateReason !== 'ai_requested_handoff') {
+            return $stateReason;
+        }
+
+        $ai = mb_strtolower(trim((string) ($aiResult['needs_human_reason'] ?? '')));
+
+        if ($ai === '') {
+            return ($aiResult['customer_ready_to_pay'] ?? false) ? 'payment_intent'
+                : (($aiResult['customer_ready_to_book'] ?? false) || $this->selectedThisTurn ? 'booking_intent' : $stateReason);
+        }
+
+        if (preg_match('/^(?:ready_to_book|ready_to_pay|urgent_air_ambulance|urgent_medical_transport|catalog_order_intent|customer_requested_human|discount_approval_request|cancellation_request)$/', $ai) === 1) {
+            return $ai === 'ready_to_book' ? 'booking_intent' : ($ai === 'ready_to_pay' ? 'payment_intent' : $ai);
+        }
+
+        return match (true) {
+            (bool) preg_match('/\b(?:urgent|emergency|critical|icu|ventilator)\b/', $ai) => 'urgent_assistance',
+            (bool) preg_match('/\b(?:pay|payment|upi|invoice|advance)\b/', $ai) => 'payment_intent',
+            (bool) preg_match('/\b(?:book|booking|reserve|reservation|ready)\b/', $ai) => 'booking_intent',
+            (bool) preg_match('/\b(?:discount|offer|cheaper|negotiat\w*|best price)\b/', $ai) => 'discount_approval_request',
+            (bool) preg_match('/\b(?:cancel\w*|refund)\b/', $ai) => 'cancellation_request',
+            (bool) preg_match('/\b(?:complain\w*|unhappy|angry)\b/', $ai) => 'complaint',
+            (bool) preg_match('/\b(?:human|agent|person|executive|call me|callback)\b/', $ai) => 'customer_requested_human',
+            (bool) preg_match('/^[a-z][a-z_]{2,60}$/', $ai) && $ai !== 'ai_requested_handoff' => $ai,
+            default => $this->selectedThisTurn ? 'booking_intent' : 'ai_requested_handoff',
+        };
+    }
+
+    private function handoffAcknowledgementEnabled(): bool
+    {
+        return filter_var(config('whatcrm.ai_handoff_ack_enabled', false), FILTER_VALIDATE_BOOLEAN);
+    }
+
+    /**
+     * Outgoing messages already stored in the current second. Message and
+     * handoff timestamps have whole-second precision, so a reply sent just
+     * before a handoff can carry the handoff's second; capture these before
+     * handing off and pass them to sendHandoffAcknowledgement.
+     */
+    public function outgoingMessageIdsThisSecond(string $conversationId): array
+    {
+        return WhatsAppMessage::query()
+            ->where('conversation_id', $conversationId)
+            ->where('direction', 'outgoing')
+            ->where('created_at', '>=', now()->startOfSecond())
+            ->pluck('id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
+    }
+
+    /**
+     * One fixed acknowledgement right after a handoff that sent the customer
+     * nothing: urgent cases (handoff first), deterministic router handoffs and
+     * AI failures. It goes through the normal send gate (kill switch, 24-hour
+     * window, provider acceptance) with ownership replaced by a narrower rule:
+     * the conversation was just handed to a person, no outgoing message
+     * (human reply, assignment template, earlier acknowledgement) exists since
+     * the handoff, and none is in flight. Never retried.
+     *
+     * $knownOutgoingIds: outgoing messages stored before the handoff in the
+     * same second (see outgoingMessageIdsThisSecond); they are not a reply
+     * written after the handoff.
+     *
+     * @return string accepted|blocked|not_sent|uncertain|disabled|skipped
+     */
+    public function sendHandoffAcknowledgement(string $conversationId, string $reason, string $customerText = '', array $knownOutgoingIds = []): string
+    {
+        if (
+            !$this->handoffAcknowledgementEnabled()
+            || !$this->supportsDeliveryTracking()
+            || !Schema::hasColumn('whatsapp_ai_reply_batches', 'batch_type')
+            || !Schema::hasColumn('whatsapp_conversations', 'human_handoff_at')
+        ) {
+            return 'disabled';
+        }
+
+        try {
+            $knownOutgoingIds = array_values(array_filter(array_map('strval', $knownOutgoingIds)));
+
+            $permitted = function (WhatsAppConversation $locked) use ($knownOutgoingIds): bool {
+                if (strtoupper((string) $locked->conversation_owner) !== 'HUMAN' || !$locked->human_handoff_at) {
+                    return false;
+                }
+
+                $since = \Illuminate\Support\Carbon::parse($locked->human_handoff_at);
+
+                if ($since->lt(now()->subMinutes(10))) {
+                    return false;
+                }
+
+                $outgoingSince = WhatsAppMessage::query()
+                    ->where('conversation_id', $locked->id)
+                    ->where('direction', 'outgoing')
+                    ->where('created_at', '>=', $since)
+                    ->when($knownOutgoingIds !== [], fn ($query) => $query->whereNotIn('id', $knownOutgoingIds))
+                    ->exists();
+
+                $acknowledged = WhatsAppAiReplyBatch::query()
+                    ->where('conversation_id', $locked->id)
+                    ->where('batch_type', 'handoff_ack')
+                    ->whereNotNull('delivery_status')
+                    ->where('created_at', '>=', $since)
+                    ->exists();
+
+                return !$outgoingSince && !$acknowledged;
+            };
+
+            $batch = DB::transaction(function () use ($conversationId, $permitted) {
+                $locked = WhatsAppConversation::query()->whereKey($conversationId)->lockForUpdate()->first();
+
+                if (!$locked || !$permitted($locked)) {
+                    return null;
+                }
+
+                return WhatsAppAiReplyBatch::create([
+                    'conversation_id' => $locked->id,
+                    'status' => 'processing',
+                    'batch_type' => 'handoff_ack',
+                    'process_after' => now(),
+                    'locked_at' => now(),
+                    'message_ids' => [],
+                ]);
+            }, 3);
+
+            if (!$batch) {
+                return 'skipped';
+            }
+
+            $conversation = WhatsAppConversation::query()->find($conversationId);
+            $state = $conversation ? $this->aiState->get($conversation) : [];
+            $text = \App\Services\WhatsApp\WhatsAppSafeReplies::handoffAcknowledgement(
+                $reason,
+                \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state)
+            );
+
+            $delivery = $this->claimAndDeliver($batch, $text, null, null, $permitted);
+
+            if ($delivery === 'accepted') {
+                $this->closeBatch($batch, 'sent', null);
+            } elseif ($delivery === 'blocked') {
+                $this->closeBatch($batch, 'skipped', 'Handoff acknowledgement not permitted.');
+            }
+
+            return $delivery;
+        } catch (\Throwable $exception) {
+            Log::warning('whatsapp.ai.handoff_ack_failed', [
+                'conversation_id' => $conversationId,
+                'exception' => get_class($exception),
+            ]);
+
+            return 'skipped';
+        }
     }
 
     private function handoffReason(array $state): string
@@ -344,13 +1504,19 @@ class WhatsAppAiReplyService
         return 'ai_requested_handoff';
     }
 
-    private function handoffPriority(array $state, array $aiResult): string
+    private function handoffPriority(array $state, array $aiResult, ?string $reason = null): string
     {
         if (
             ($state['customer_ready_to_pay'] ?? false)
             || ($state['customer_ready_to_book'] ?? false)
+            || \App\Services\WhatsApp\WhatsAppSafeReplies::handoffCategory((string) $reason) === 'urgent'
         ) {
             return 'P1';
+        }
+
+        // Booking/payment intent before every detail is known.
+        if (in_array($reason, ['booking_intent', 'payment_intent'], true)) {
+            return 'P2';
         }
 
         if (($aiResult['needs_human_reason'] ?? null) === 'customer_requested_human') {
@@ -398,6 +1564,117 @@ class WhatsAppAiReplyService
         ]);
     }
 
+
+
+private function recoverStaleProcessingBatches(): void
+{
+    $cutoff = now()->subMinutes(
+        max(
+            5,
+            (int) config(
+                'whatcrm.ai_processing_stale_minutes',
+                30
+            )
+        )
+    );
+
+    $batches = WhatsAppAiReplyBatch::query()
+        ->where('status', 'processing')
+        ->where('locked_at', '<', $cutoff)
+        ->orderBy('locked_at')
+        ->limit(100)
+        ->get();
+
+    foreach ($batches as $candidate) {
+        $lock = Cache::lock(
+            'whatsapp-ai-batch:' . $candidate->id,
+            3600
+        );
+
+        if (!$lock->get()) {
+            continue;
+        }
+
+        try {
+            DB::transaction(function () use (
+                $candidate,
+                $cutoff
+            ) {
+                $conversation = WhatsAppConversation::query()
+                    ->whereKey($candidate->conversation_id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$conversation) {
+                    return;
+                }
+
+                $batch = WhatsAppAiReplyBatch::query()
+                    ->whereKey($candidate->id)
+                    ->where('status', 'processing')
+                    ->where('locked_at', '<', $cutoff)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$batch) {
+                    return;
+                }
+
+                if ($batch->delivery_status === 'accepted') {
+                    WhatsAppMessage::query()
+                        ->where(
+                            'conversation_id',
+                            $batch->conversation_id
+                        )
+                        ->whereIn(
+                            'id',
+                            $batch->message_ids ?: []
+                        )
+                        ->where('direction', 'incoming')
+                        ->whereNull('ai_processed_at')
+                        ->update([
+                            'ai_reply_batch_id' => $batch->id,
+                            'ai_processed_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+
+                    $batch->update([
+                        'status' => 'sent',
+                        'processed_at' => now(),
+                        'error' => null,
+                    ]);
+
+                    return;
+                }
+
+                $batch->update([
+                    'status' => 'failed',
+                    'delivery_status' =>
+                        $batch->delivery_status === 'not_sent'
+                            ? 'not_sent'
+                            : 'uncertain',
+                    'processed_at' => now(),
+                    'error' =>
+                        'Interrupted AI processing. Manual review required. Automatic resend disabled.',
+                ]);
+
+                Log::warning(
+                    'WhatsApp AI interrupted batch recovered',
+                    [
+                        'batch_id' => $batch->id,
+                        'conversation_id' =>
+                            $batch->conversation_id,
+                        'delivery_status' =>
+                            $batch->delivery_status,
+                    ]
+                );
+            }, 3);
+        } finally {
+            $lock->release();
+        }
+    }
+}
+
     private function expireStalePendingBatches(): void
     {
         $cutoff = now()->subMinutes(
@@ -443,49 +1720,83 @@ class WhatsAppAiReplyService
             $conversation->last_ai_message_at = now();
         }
 
-        if (
-            Schema::hasTable('whatsapp_conversations')
-            && Schema::hasColumn('whatsapp_conversations', 'last_conversation_activity_at')
-        ) {
-            $conversation->last_conversation_activity_at = now();
-        }
-
-        if (
-            Schema::hasTable('whatsapp_conversations')
-            && Schema::hasColumn('whatsapp_conversations', 'activity_version')
-        ) {
-            $conversation->activity_version =
-                (int) $conversation->activity_version + 1;
-        }
+        // Deliberately NOT touching last_conversation_activity_at or
+        // activity_version: the inactivity deadline measures meaningful
+        // customer activity only, so AI output must never reset it.
 
         $conversation->save();
     }
 
-    private function pendingIncomingMessages(
-        WhatsAppConversation $conversation
-    ): Collection {
-        return WhatsAppMessage::query()
-            ->where('conversation_id', $conversation->id)
-            ->where('direction', 'incoming')
-            ->whereNull('ai_processed_at')
-            ->orderBy('message_at')
-            ->orderBy('created_at')
-            ->get();
+   
+private function pendingIncomingMessages(
+    WhatsAppConversation $conversation,
+    WhatsAppAiReplyBatch $batch
+): Collection {
+    $messageIds = array_values(
+        array_unique(
+            array_filter(
+                array_map(
+                    'strval',
+                    $batch->message_ids ?: []
+                )
+            )
+        )
+    );
+
+    if (empty($messageIds)) {
+        return collect();
     }
 
-    private function contextMessages(
-        WhatsAppConversation $conversation,
-        WhatsAppAiAgentSetting $setting
-    ): Collection {
-        return WhatsAppMessage::query()
-            ->where('conversation_id', $conversation->id)
-            ->orderByDesc('message_at')
-            ->orderByDesc('created_at')
-            ->limit($setting->contextMessageLimit())
-            ->get()
-            ->reverse()
-            ->values();
+    return WhatsAppMessage::query()
+        ->where('conversation_id', $conversation->id)
+        ->whereIn('id', $messageIds)
+        ->where('direction', 'incoming')
+        ->whereNull('ai_processed_at')
+        ->orderBy('message_at')
+        ->orderBy('created_at')
+        ->orderBy('id')
+        ->get();
+}
+
+  
+private function contextMessages(
+    WhatsAppConversation $conversation,
+    WhatsAppAiAgentSetting $setting,
+    Collection $messages
+): Collection {
+    $cutoff = $messages->max('created_at');
+
+    // The configured limit covers the whole window sent to the model, new
+    // messages included (original semantics), so prior context gets the rest.
+    $windowLimit = min(
+        $setting->contextMessageLimit(),
+        max(1, (int) config('whatcrm.ai_context_max_messages', 30))
+    );
+    $priorLimit = $windowLimit - $messages->count();
+
+    if (!$cutoff || $priorLimit <= 0) {
+        return collect();
     }
+
+    return WhatsAppMessage::query()
+        ->where('conversation_id', $conversation->id)
+        ->where('created_at', '<=', $cutoff)
+        ->whereNotIn('id', $messages->pluck('id')->all())
+        ->where(function ($query) {
+            $query->where('direction', 'outgoing')
+                ->orWhere(function ($incoming) {
+                    $incoming->where('direction', 'incoming')
+                        ->whereNotNull('ai_processed_at');
+                });
+        })
+        ->orderByDesc('message_at')
+        ->orderByDesc('created_at')
+        ->orderByDesc('id')
+        ->limit($priorLimit)
+        ->get()
+        ->reverse()
+        ->values();
+}
 
     private function applyProductAssignment(
         WhatsAppConversation $conversation,

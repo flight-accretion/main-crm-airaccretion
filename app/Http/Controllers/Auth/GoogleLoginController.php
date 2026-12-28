@@ -268,6 +268,13 @@ class GoogleLoginController extends Controller
             );
 
 
+            // Same as UserController::login(): Owner always lands on the
+            // Owner dashboard, never on a previously intended URL.
+            if ($user->userType?->user_type === UserType::OWNER) {
+                return redirect($path)
+                    ->with('success', 'Login successful');
+            }
+
             return redirect()
                 ->intended(
                     $path
@@ -313,6 +320,12 @@ class GoogleLoginController extends Controller
         if ($userType === UserType::HR) {
 
             return 'admin/hr';
+
+        }
+
+        if ($userType === UserType::OWNER) {
+
+            return route('admin.owner.dashboard');
 
         }
 

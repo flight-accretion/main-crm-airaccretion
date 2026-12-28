@@ -361,10 +361,11 @@ class FinancialProtectionPostgresTest extends IsolatedWave2PostgresTestCase
         $accountsOctober = $accounts->cashForMonth(\Carbon\Carbon::parse('2026-10-01'));
         $accountsNovember = $accounts->cashForMonth(\Carbon\Carbon::parse('2026-11-01'));
         $owner = app(\App\Services\Owner\OwnerDashboardService::class);
-        $dailySales = new \ReflectionMethod($owner, 'dailySales');
-        $dailySales->setAccessible(true);
+        $salesChart = new \ReflectionMethod($owner, 'salesChart');
+        $salesChart->setAccessible(true);
         $day = now()->startOfDay();
-        $ownerBefore = $dailySales->invoke($owner, $day->copy(), $day->copy(), null);
+        $period = ['start' => $day, 'last_day' => $day, 'months' => 1];
+        $ownerBefore = $salesChart->invoke($owner, $period)['company'];
         try {
             DB::transaction(function () use ($payments, $reference) {
                 app(\App\Services\CustomerPaymentReversalService::class)->reverse($payments[1]->id, auth()->user(), 'Forced transaction rollback check', $reference);
@@ -382,7 +383,8 @@ class FinancialProtectionPostgresTest extends IsolatedWave2PostgresTestCase
         $accountsAfter = $accounts->cashForMonth(\Carbon\Carbon::parse('2026-11-01'));
         $this->assertEquals($accountsNovember['collected'] - 3000, $accountsAfter['collected']);
         $this->assertEquals($accountsNovember['net'] - 3000, $accountsAfter['net']);
-        $this->assertEquals([$ownerBefore[0] - 3000], $dailySales->invoke($owner, $day->copy(), $day->copy(), null));
+        // The receipt correction belongs to November cash. Sales remains in the October booking cohort.
+        $this->assertEquals($ownerBefore, $salesChart->invoke($owner, $period)['company']);
         try {
             (require database_path('migrations/2026_11_21_120000_create_customer_payment_reversals.php'))->down();
             $this->fail('Rollback must not discard an existing reversal ledger.');
@@ -496,11 +498,17 @@ class FinancialProtectionPostgresTest extends IsolatedWave2PostgresTestCase
                     base_path('tests/Support/financial_reversal_worker.php'), $schema, $ids[1], $actor], base_path());
                 $process->setTimeout(40); $process->start(); $processes[] = $process;
             }
-            $waiters = 0; $deadline = microtime(true) + 15;
+            // Hold the lock until both workers are blocked on it. Booting two
+            // Laravel workers can take longer than 15 s on a loaded machine, so
+            // wait for the observed state instead of a fixed interval: up to
+            // just under the workers' own 40 s timeout, or until one exits
+            // (then it cannot be waiting and the assertion below reports it).
+            $waiters = 0; $deadline = microtime(true) + 35;
             do {
                 $race->select('SELECT pg_stat_clear_snapshot()');
                 $waiters = (int) $race->selectOne("select count(*) as n from pg_stat_activity where application_name='financial-reversal-worker' and wait_event_type='Lock'")->n;
                 if ($waiters >= 2) break;
+                if (collect($processes)->contains(fn ($process) => !$process->isRunning())) break;
                 usleep(50000);
             } while (microtime(true) < $deadline);
             $race->commit();

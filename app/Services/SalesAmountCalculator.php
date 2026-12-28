@@ -2,10 +2,13 @@
 
 namespace App\Services;
 
+use App\Models\CustomerRefundSettlement;
 use App\Models\ExtraService;
 use App\Models\LeadFollowup;
 use App\Models\Service;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class SalesAmountCalculator
@@ -49,9 +52,31 @@ class SalesAmountCalculator
         return max(0, round($serviceAmount - $discountAmount, 2));
     }
 
-    public static function salesAmountForFollowup(LeadFollowup $followup, float $refundAmount = 0): float
+    /**
+     * Saved assessments are authoritative per booking, including a zero charge.
+     * The settlement remains authoritative across subsequent refund decisions
+     * and historical ride-status restoration.
+     */
+    public static function cancellationChargesForLeads(Collection $leadIds): Collection
     {
-        // $grossTotal = max(0, (float) ($followup->total_amount ?? 0));
+        if ($leadIds->isEmpty() || !Schema::hasTable('customer_refund_settlements')) {
+            return collect();
+        }
+
+        return CustomerRefundSettlement::query()
+            ->whereIn('lead_id', $leadIds)
+            ->pluck('cancellation_amount', 'lead_id');
+    }
+
+    public static function salesAmountForFollowup(
+        LeadFollowup $followup,
+        float $refundAmount = 0,
+        ?float $cancellationCharge = null
+    ): float {
+        if ($cancellationCharge !== null) {
+            return self::netAmountForFollowup($followup, max(0, round($cancellationCharge, 2)));
+        }
+
         $grossTotal = self::grossTotalForFollowup($followup);
         if ($grossTotal <= 0) {
             return 0.0;
@@ -74,13 +99,7 @@ class SalesAmountCalculator
         float $approvedRefunds = 0,
         ?float $cancellationCharge = null
     ): float {
-        if ($cancellationCharge !== null) {
-            $charge = max(0, round($cancellationCharge, 2));
-
-            return $charge > 0 ? self::netAmountForFollowup($followup, $charge) : 0.0;
-        }
-
-        return self::salesAmountForFollowup($followup, $approvedRefunds);
+        return self::salesAmountForFollowup($followup, $approvedRefunds, $cancellationCharge);
     }
 
     public static function netAmountForFollowup(LeadFollowup $followup, ?float $grossTotal = null): float

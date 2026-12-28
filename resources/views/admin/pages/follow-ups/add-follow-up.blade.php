@@ -7,7 +7,7 @@
             ? route('admin.operations.followups.store', $operationCase)
             : (isset($lead) ? route('admin.leads.follow-up.store', $lead->id) : route('admin.clients.follow-up.store', $client->id));
     @endphp
-    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v2={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
+    <link rel="stylesheet" href="{{ asset('assets/admin/css/crm/leads/lead-workspace.css') }}?v3={{ filemtime(public_path('assets/admin/css/crm/leads/lead-workspace.css')) }}">
     <!-- Page Header -->
     <div class="block justify-between page-header md:flex">
         <div class="flex items-center gap-3 flex-wrap">
@@ -186,7 +186,7 @@
                         Client Details
                     </div>
                     <div class="ms-2">
-                        <button type="button" class="ti-btn ti-btn-sm ti-btn-light lead-workspace-edit-link"
+                        <button type="button" class="ti-btn lw-btn--primary ti-btn-sm ti-btn-light lead-workspace-edit-link"
                             data-workspace-editor="client-details-editor">Edit Client</button>
                     </div>
                 </div>
@@ -267,7 +267,7 @@
             <div class="box lw-card lw-section">
                 <div class="box-header lw-section-head justify-between">
                     <div class="box-title">Travel Details</div>
-                    <button type="button" class="lw-btn lw-btn--small" data-workspace-editor="travel-details-editor">Edit Travel</button>
+                    <button type="button" class="lw-btn lw-btn--primary lw-btn--small" data-workspace-editor="travel-details-editor">Edit Travel</button>
                 </div>
                 <div class="box-body lw-section-body">
                     <div class="lw-summary-grid">
@@ -346,7 +346,7 @@
         </div>
     @endforeach
 </div>
-                    <button type="button" class="lw-btn lw-btn--small lw-add-travel" data-workspace-editor="travel-details-editor">+ Add Travel Segment</button>
+                    <button type="button" class="lw-btn lw-btn--primary lw-btn--small lw-add-travel" data-workspace-editor="travel-details-editor">+ Add Travel Segment</button>
                 </div>
             </div>
             @unless($operationsMode)
@@ -423,7 +423,7 @@
                     @if(($isSalesUser ?? false) && ($hasApprovedPayment ?? false))
                         <span class="lw-field-help">Product and Service are read-only after payment approval.</span>
                     @else
-                        <button type="button" class="lw-btn lw-btn--small" data-workspace-editor="services-details-editor">Edit Services</button>
+                        <button type="button" class="lw-btn lw-btn--primary lw-btn--small" data-workspace-editor="services-details-editor">Edit Services</button>
                     @endif
                 </div>
                 <div class="lw-section-body lw-product-summary">
@@ -448,15 +448,29 @@
                         <section class="mt-4 pt-4 border-t border-defaultborder">
                             <h3 class="font-semibold" style="font-size: 18px;">Extra Services</h3>
                             <p class="lw-field-help">Manage additional services for this booking</p>
-                            @forelse($workspaceExtras->whereIn('id', $extraSelection) as $extra)
-                                <div>{{ $extra->extra_service }}</div>
-                            @empty
-                                <p>No extra services added yet.</p>
-                            @endforelse
+                           <div class="mt-3" style="width: 100%;">
+                        <div class="lw-info">
+                            <small>EXTRA SERVICES</small>
+
+                            <ul class="mt-2 space-y-1"
+                                style="list-style-type: disc; list-style-position: inside; padding-left: 0; margin-left: 0;">
+
+                                @forelse($workspaceExtras->whereIn('id', $extraSelection) as $extra)
+                                    <li class="font-semibold text-gray-800 dark:text-white">
+                                        {{ $extra->extra_service }}
+                                    </li>
+                                @empty
+                                    <li class="text-gray-500 dark:text-gray-400">
+                                        Not selected
+                                    </li>
+                                @endforelse
+                            </ul>
+                        </div>
+                    </div>
                             @if($savedExtraQuote)
                                 <p>Current booking quote: ₹{{ number_format($savedExtraQuote['total_amount'], 2) }}</p>
                             @endif
-                            <button type="button" class="lw-btn lw-btn--small" data-workspace-editor="workspace-extra-editor" aria-controls="workspace-extra-editor">{{ empty($extraSelection) ? '+ Add Extra Service' : 'Add/Edit Extra Services' }}</button>
+                            <button type="button" class="lw-btn lw-btn--primary lw-btn--small" data-workspace-editor="workspace-extra-editor" aria-controls="workspace-extra-editor">{{ empty($extraSelection) ? '+ Add Extra Service' : 'Add/Edit Extra Services' }}</button>
                             <div id="workspace-extra-editor" class="lw-edit-panel">
                                 <h4 id="workspace-extra-title" class="font-semibold" style="font-size: 18px;">Add/Edit Extra Services</h4>
                                 <form id="workspace-extra-form" method="POST" action="{{ route('admin.leads.extra-services.update', $lead) }}">
@@ -559,23 +573,31 @@
                             </div>
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label for="number_of_passengers" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Number OF Passengers</label>
-                                <input type="number" min="1" name="number_of_passengers" id="number_of_passengers" form="followup-form"
-                                    class="ti-form-input rounded-sm form-control-sm" value="{{ old('number_of_passengers', $clientInfo['passengers'] === 'N/A' ? '' : $clientInfo['passengers']) }}"
-                                    {{ $operationsMode ? 'disabled' : '' }}>
-                                @error('number_of_passengers')
-                                    <p class="text-danger mt-1">{{ $message }}</p>
-                                @enderror
+                               <input type="hidden"
+                                name="number_of_passengers"
+                                id="number_of_passengers"
+                                form="followup-form"
+                                value="{{ old('number_of_passengers', $clientInfo['passengers'] === 'N/A' ? '' : $clientInfo['passengers']) }}"
+                                {{ $operationsMode ? 'disabled' : '' }}>
+
+                            <p class="text-gray-800 dark:text-white">
+                                {{ $clientInfo['passengers'] ?? 'N/A' }}
+                            </p>
                             </div>
                             <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                                 <label for="occasion" class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Occasion</label>
-                                <input type="text" name="occasion" id="occasion" form="followup-form"
-                                    class="ti-form-input rounded-sm form-control-sm" value="{{ old('occasion', $clientInfo['occasion'] === 'N/A' ? '' : $clientInfo['occasion']) }}"
-                                    {{ $operationsMode ? 'disabled' : '' }}>
-                                @error('occasion')
-                                    <p class="text-danger mt-1">{{ $message }}</p>
-                                @enderror
+                                <input type="hidden"
+                                name="occasion"
+                                id="occasion"
+                                form="followup-form"
+                                value="{{ old('occasion', $clientInfo['occasion'] === 'N/A' ? '' : $clientInfo['occasion']) }}"
+                                {{ $operationsMode ? 'disabled' : '' }}>
+
+                            <p class="text-gray-800 dark:text-white">
+                                {{ $clientInfo['occasion'] ?: 'N/A' }}
+                            </p>
                             </div>
-                            <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
+                            <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12" style="display: none;">
                                 <label for="services"
                                     class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Services</label>
                                 <select class="ti-form-select rounded-sm !py-2 !px-3" name="services[]" id="services" form="followup-form"

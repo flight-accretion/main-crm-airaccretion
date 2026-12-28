@@ -1113,6 +1113,15 @@
                             </li>
                         @endif
 
+                        @if ($userType === UserType::SUPER_ADMIN || $canAccess($userType, $adminRoles))
+                            <li class="slide {{ Route::is('admin.ai-knowledge.*') ? 'active' : '' }}">
+                                <a href="{{ route('admin.ai-knowledge.index') }}" class="side-menu__item">
+                                    <i class="ri-book-open-line side-menu__icon"></i>
+                                    <span class="side-menu__label">AI Knowledge Review</span>
+                                </a>
+                            </li>
+                        @endif
+
                         @if ($userType === UserType::SUPER_ADMIN)
                             <li class="slide {{ Route::is('admin.booking-email-template.*') ? 'active' : '' }}">
                                 <a href="{{ route('admin.booking-email-template.edit') }}" class="side-menu__item">

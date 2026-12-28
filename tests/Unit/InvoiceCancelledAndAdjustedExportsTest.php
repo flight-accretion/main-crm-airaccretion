@@ -47,6 +47,7 @@ class InvoiceCancelledAndAdjustedExportsTest extends TestCase
             $app['config']->set('database.default', 'sqlite');
             $app['config']->set('database.connections', ['sqlite' => $connection]);
         });
+        \Tests\Support\TestEnvironmentGuard::protectStandard($app);
         $app->make(Kernel::class)->bootstrap();
 
         return $app;

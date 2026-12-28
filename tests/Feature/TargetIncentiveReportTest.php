@@ -76,7 +76,9 @@ class TargetIncentiveReportTest extends LeadListFixtureTestCase
         DB::table('lead_followups')->insert(['id'=>$followup,'lead_id'=>$id,'status'=>$status,'total_amount'=>$gross,
             'service_ids'=>'[]','extra_service_ids'=>'[]','service_details'=>json_encode([['final_amount'=>$gross,'fees_percent'=>$fee]]),'created_at'=>'2026-11-02']);
         foreach ([1,2] as $payment) DB::table('payment_audit_trail')->insert(['id'=>(string)Str::uuid(),'lead_followup_id'=>$followup,'payment_status'=>1,'paid_amount'=>$gross/2,'paid_date'=>$paid]);
-        if ($refund) DB::table('lead_refunds')->insert(['id'=>(string)Str::uuid(),'lead_followup_id'=>$followup,'refund_amount'=>$refund,'status'=>1]);
+        // A completed (status 2) refund: the approved rule deducts only approved or effectively
+        // paid refunds from Sales Amount; an unapproved status 1 refund would not reduce it.
+        if ($refund) DB::table('lead_refunds')->insert(['id'=>(string)Str::uuid(),'lead_followup_id'=>$followup,'refund_amount'=>$refund,'status'=>2]);
         return $id;
     }
 

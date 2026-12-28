@@ -603,9 +603,15 @@ class WhatCrmMessageIngestionServiceTest extends TestCase
         );
     }
 
-    public function test_ai_buffer_default_queues_reply_after_four_seconds(): void
+    /**
+     * FIX-14: the approved buffer is a 2-second rolling window (capped at 10
+     * seconds from the first message). The legacy 4-second setting default is
+     * not used by the buffer and must not come back.
+     */
+    public function test_ai_buffer_default_queues_reply_after_two_seconds(): void
     {
         $this->createReadyAiSetting();
+        DB::table('whatsapp_ai_agent_settings')->update(['buffer_seconds' => 4]);
 
         $result = app(WhatCrmMessageIngestionService::class)
             ->process([
@@ -627,8 +633,13 @@ class WhatCrmMessageIngestionServiceTest extends TestCase
             ->value('process_after');
 
         $this->assertSame(
-            now()->addSeconds(4)->format('Y-m-d H:i:s'),
+            now()->addSeconds(2)->format('Y-m-d H:i:s'),
             Carbon::parse($processAfter)->format('Y-m-d H:i:s')
+        );
+        $this->assertNotSame(
+            now()->addSeconds(4)->format('Y-m-d H:i:s'),
+            Carbon::parse($processAfter)->format('Y-m-d H:i:s'),
+            'The legacy 4-second buffer must not be restored.'
         );
     }
 

@@ -96,7 +96,8 @@ class WhatsAppOpenAiClientTest extends TestCase
                 'instructions'
             );
 
-            return str_contains($instructions, '919876543210')
+            // FIX-07: the customer's phone number is never sent to the AI provider.
+            return !str_contains($instructions, '9876543210')
                 && str_contains(
                     $instructions,
                     'Current CRM date/time: 24 August 2026 03:45 PM'
@@ -186,8 +187,9 @@ class WhatsAppOpenAiClientTest extends TestCase
                 )
                 && str_contains(
                     $instructions,
-                    'Customer number: 918765432100.'
+                    'Customer number: Withheld for privacy.'
                 )
+                && !str_contains($instructions, '8765432100')
                 && !str_contains($instructions, '{{CRM_CURRENT_DATETIME_IST}}')
                 && !str_contains($instructions, '{{CRM_CURRENT_DATE_IST}}')
                 && !str_contains($instructions, '{{CRM_CURRENT_TIME_IST}}')
@@ -363,7 +365,10 @@ class WhatsAppOpenAiClientTest extends TestCase
                 'instructions'
             );
 
-            return str_contains($instructions, 'Customer: Rahul Sharma / 919876543210')
+            // FIX-07: phone withheld from the provider. FIX-14: the spreadsheet price is
+            // no longer an AI pricing source (only verified website catalog prices are).
+            return str_contains($instructions, 'Customer: Rahul Sharma / Withheld for privacy')
+                && !str_contains($instructions, '9876543210')
                 && str_contains($instructions, 'Status: Active')
                 && str_contains($instructions, 'Previous service: Yacht Rental')
                 && str_contains($instructions, 'Last booking: 30-Aug-2026')
@@ -374,7 +379,9 @@ class WhatsAppOpenAiClientTest extends TestCase
                 && str_contains($instructions, 'Products: Yacht Rental')
                 && str_contains($instructions, 'Yacht Rental | id: product-yacht')
                 && str_contains($instructions, 'Goa')
-                && str_contains($instructions, 'Yacht Rental | Goa | 2 hours | INR 35000 | Per ride')
+                && str_contains($instructions, 'Pricing: Not provided by CRM')
+                && !str_contains($instructions, 'INR 35000')
+                && !str_contains($instructions, '35000')
                 && str_contains($instructions, 'Availability: Not provided by CRM')
                 && str_contains($instructions, 'Product link: Not provided by CRM')
                 && str_contains($instructions, 'Selling facts: Not provided by CRM')

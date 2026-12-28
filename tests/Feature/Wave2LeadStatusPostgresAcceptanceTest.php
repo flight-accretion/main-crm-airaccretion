@@ -77,6 +77,30 @@ class Wave2LeadStatusPostgresAcceptanceTest extends IsolatedWave2PostgresTestCas
         $this->postJson(route('admin.leads.follow-up.store', $completed), $this->payload(1))->assertUnprocessable();
     }
 
+    public function test_only_an_actual_super_admin_changes_a_completed_ride_status_and_only_with_a_reason(): void
+    {
+        $superAdmin = $this->actor(UserType::SUPER_ADMIN);
+        $completed = $this->booking($superAdmin, LeadFollowup::STATUS_RIDE_COMPLETED);
+        $url = route('admin.leads.follow-up.store', $completed);
+
+        $this->actingAs($superAdmin)->postJson($url, array_replace($this->payload(1), ['notes' => '']))
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'A reason is required to change the status of a completed ride.');
+        $this->assertSame(LeadFollowup::STATUS_RIDE_COMPLETED, (int) $completed->leadFollowups()->latest('created_at')->latest('id')->value('status'));
+
+        $this->postJson($url, array_replace($this->payload(1), ['notes' => 'Ride marked completed by mistake']))->assertOk();
+        $this->assertSame(1, (int) $completed->leadFollowups()->latest('created_at')->latest('id')->value('status'));
+
+        $owner = $this->actor(UserType::OWNER);
+        $ownerCompleted = $this->booking($owner, LeadFollowup::STATUS_RIDE_COMPLETED);
+        $this->actingAs($owner)->postJson(route('admin.leads.follow-up.store', $ownerCompleted), $this->payload(1))
+            ->assertUnprocessable();
+        $this->assertSame(
+            LeadFollowup::FOLLOWUP_ONLY_STATUSES,
+            app(\App\Services\LeadStatusTransitionService::class)->allowedManualStatuses($ownerCompleted->fresh(), $owner)
+        );
+    }
+
     public function test_today_filter_narrows_latest_eligible_activity_without_resurrecting_closed_history(): void
     {
         $sales = $this->actor(UserType::SALES_EXECUTIVE);

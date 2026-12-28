@@ -909,6 +909,7 @@ private function assertProfitLossRepresentativeAllowed(
             $allExtraServices = ExtraService::all()->keyBy('id');
             $allProducts = Product::all()->keyBy('id');
             $leadIds = $allSalesData->pluck('lead_id')->filter()->unique()->values();
+            $cancellationCharges = SalesAmountCalculator::cancellationChargesForLeads($leadIds);
             $followupIdsByLead = \App\Models\LeadFollowup::whereIn('lead_id', $leadIds)
                 ->get(['id', 'lead_id'])
                 ->groupBy('lead_id')
@@ -918,10 +919,13 @@ private function assertProfitLossRepresentativeAllowed(
                 ->where('payment_status', PaymentAuditTrail::STATUS_APPROVED)
                 ->get()
                 ->groupBy('lead_followup_id');
-            $refundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIds)
-                ->whereIn('status', [1, 2])
+            // Only approved or effectively paid refunds reduce Sales Amount (shared rule); the
+            // Sales-Adjusted Refund Amount column shows exactly these refunds (approved 2026-12-25).
+            $deductibleRefundsByFollowup = \App\Models\LeadRefund::whereIn('lead_followup_id', $allFollowupIds)
+                ->deductibleFromSalesAmount()
                 ->get(['lead_followup_id', 'refund_amount'])
-                ->groupBy('lead_followup_id');
+                ->groupBy('lead_followup_id')
+                ->map(fn ($items) => (float) $items->sum('refund_amount'));
             $managerAssignments = \App\Models\SalesExecutiveAssignment::with('manager')
                 ->whereIn('sales_executive_id', $allSalesData->pluck('enquiry.representative_user_id')->filter()->unique())
                 ->where('status', 1)
@@ -937,7 +941,7 @@ private function assertProfitLossRepresentativeAllowed(
           ::latestPricingSnapshotsForLeads($leadIds);
 
             // Process sales data
-            $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $refundsByFollowup, $managerAssignments, $pricingSnapshots) {
+            $salesData = $allSalesData->groupBy('lead_id')->map(function ($group) use ($allServices, $allExtraServices, $allProducts, $statusArray, $filterMonth, $filterYear, $followupIdsByLead, $paymentsByFollowup, $deductibleRefundsByFollowup, $managerAssignments, $pricingSnapshots, $cancellationCharges) {
                 $latest = $group->sortByDesc('created_at')->first();
                 $bookingDate = $latest->created_at;
                 if ($latest->isHistoricalRideRestoration()) {
@@ -965,17 +969,16 @@ private function assertProfitLossRepresentativeAllowed(
 
                 $totalReceived = $approvedPayments->sum('paid_amount');
                 $pendingAmount = $totalAmount - $totalReceived;
+                $deductibleRefund = $allFollowupIdsForLead
+                    ->sum(fn ($followupId) => (float) $deductibleRefundsByFollowup->get($followupId, 0));
 
-                // Get processed/completed refund amounts for this lead
-                $refundAmount = $allFollowupIdsForLead
-                    ->flatMap(fn($followupId) => $refundsByFollowup->get($followupId, collect()))
-                    ->sum('refund_amount');
-
-                // Sales Amount = Total Amount minus service fees and processed refunds.
+                // A saved assessment replaces the booking basis before the fee deduction.
+                $charge = $cancellationCharges->get($latest->lead_id);
                 $salesAmount = SalesAmountCalculator::salesAmountForFollowup(
-                $pricingFollowup,
-                (float) $refundAmount
-               );
+                    $pricingFollowup,
+                    (float) $deductibleRefund,
+                    $charge === null ? null : (float) $charge
+                );
 
                 // Get approved payments scoped to the filtered month/year
                 // so paid_date shown matches the selected filter period
@@ -1080,7 +1083,7 @@ private function assertProfitLossRepresentativeAllowed(
                     'received_amount' => $totalReceived,
                     'pending_amount' => $pendingAmount,
                     'total_amount' => $totalAmount,
-                    'refund_amount' => $refundAmount,
+                    'refund_amount' => (float) $deductibleRefund,
                     'sales_amount' => $salesAmount,
                     'sales_person_name' => $salesPersonName,
                     'product_name' => implode(', ', $productNames) ?: 'N/A',
@@ -1461,10 +1464,7 @@ private function assertProfitLossRepresentativeAllowed(
                     'xlsx'
                 );
 
-            $filters =
-                $request->except(
-                    'format'
-                );
+            $filters = $request->all();
 
             if (
                 $response =
@@ -2150,7 +2150,7 @@ private function assertProfitLossRepresentativeAllowed(
             }
 
             $format = $request->get('format', 'xlsx');
-            $filters = $request->except('format');
+            $filters = $request->all();
 
             if (!empty($filters['representative_user_id'])) {
                 if (!in_array($request->user()?->userType?->user_type, \App\Models\UserType::ACCOUNTS_ROLES, true)) $this->abortIfRepresentativeOutsideScope($filters['representative_user_id']);
@@ -2197,7 +2197,7 @@ private function assertProfitLossRepresentativeAllowed(
             }
 
             $format = $request->get('format', 'xlsx');
-            $filters = $request->except('format');
+            $filters = $request->all();
 
             if (!in_array($request->user()?->userType?->user_type, \App\Models\UserType::ACCOUNTS_ROLES, true)) $this->abortIfRepresentativeOutsideScope($representative_id);
 

@@ -11,6 +11,7 @@ use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 class WhatsAppAiRuntimeDataService
 {
@@ -40,6 +41,14 @@ class WhatsAppAiRuntimeDataService
 ) {
 }
 
+    /** Structured Website Catalog response of the last build() (guard grounding). */
+    private array $lastWebsiteCatalogData = ['status' => 'not_built', 'catalog' => [], 'similar_services' => []];
+
+    public function lastWebsiteCatalogData(): array
+    {
+        return $this->lastWebsiteCatalogData;
+    }
+
     public function build(
         WhatsAppConversation $conversation,
         Collection $messages,
@@ -66,11 +75,11 @@ class WhatsAppAiRuntimeDataService
         ]);
         $previousService = $this->previousService($lead, $products);
         $cityOrRoute = $this->cityOrRoute($ride);
-        $websiteProductAiNotes =
-    $this->websiteProductAiNotes(
-        $lead,
-        $products
-    );
+    //     $websiteProductAiNotes =
+    // $this->websiteProductAiNotes(
+    //     $lead,
+    //     $products
+    // );
         $lastBookingDate = $this->lastBookingDate(
             $lead,
             $followup,
@@ -85,22 +94,38 @@ class WhatsAppAiRuntimeDataService
             $lead,
             $followup
         );
+        
         $state = $this->aiState->get($conversation);
+
         $currentCustomerMessage =
             $this->currentCustomerMessage($messages);
+
+        $knowledgeState = array_merge(
+            $state,
+            [
+                'current_customer_message' =>
+                    $currentCustomerMessage !== self::NOT_PROVIDED
+                        ? $currentCustomerMessage
+                        : null,
+            ]
+        );
+
+        $websiteProductAiNotes =
+            $this->websiteProductAiNotes(
+                $lead,
+                $products,
+                $knowledgeState
+            );
+
         $websiteCatalogData =
             $this->websiteCatalog->forProducts(
                 $products,
-                array_merge(
-                    $state,
-                    [
-                        'current_customer_message' =>
-                            $currentCustomerMessage !== self::NOT_PROVIDED
-                                ? $currentCustomerMessage
-                                : null,
-                    ]
-                )
+                $knowledgeState
             );
+        $this->lastWebsiteCatalogData = is_array($websiteCatalogData)
+            ? $websiteCatalogData
+            : ['status' => 'unavailable', 'catalog' => [], 'similar_services' => []];
+
         $aiMissingFields =
             $this->requiredFields->missing($state);
         $missingFields =
@@ -127,8 +152,9 @@ class WhatsAppAiRuntimeDataService
                 $currentIst->format('d-M-Y'),
             'CRM_CURRENT_TIME_IST' =>
                 $currentIst->format('h:i A') . ' IST',
+            // Data minimisation: the phone number is not needed for selling.
             'CRM_CUSTOMER_NUMBER' =>
-                $customerNumber ?: self::NOT_PROVIDED,
+                \App\Services\WhatsApp\WhatsAppAiPrivacyRedactor::WITHHELD,
             'CRM_CUSTOMER_NAME' =>
                 $customerName ?: self::NOT_PROVIDED,
             'CRM_LEAD_STATUS' =>
@@ -141,7 +167,7 @@ class WhatsAppAiRuntimeDataService
                 json_encode($leadState, JSON_UNESCAPED_SLASHES),
             'CRM_AI_STATE' =>
                 json_encode(
-                    $state,
+                    $this->stateForPrompt($state),
                     JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
                 ),
             'CRM_REQUIRED_FIELDS' =>
@@ -196,8 +222,8 @@ class WhatsAppAiRuntimeDataService
              $websiteProductAiNotes,
             'CRM_SERVICE_LOCATIONS' =>
                 $this->serviceLocations($cityOrRoute),
-            'CRM_PRICING_DATA' =>
-                $this->pricingSheet->pricingData(),
+           'CRM_PRICING_DATA' =>
+    self::NOT_PROVIDED,
             'CRM_AVAILABILITY_DATA' =>
                 $this->configuredString('availability_data'),
             'CRM_PRODUCT_LINK' =>
@@ -207,7 +233,7 @@ class WhatsAppAiRuntimeDataService
             'CRM_CONVERSATION_HISTORY' =>
                 $this->messageLines($contextMessages ?: collect()),
             'CRM_CURRENT_CUSTOMER_MESSAGE' =>
-                $currentCustomerMessage,
+                \App\Services\WhatsApp\WhatsAppAiPrivacyRedactor::redact($currentCustomerMessage),
         ];
 
         return array_map(
@@ -465,7 +491,6 @@ class WhatsAppAiRuntimeDataService
     ): array {
         return [
             'customer_name' => $customerName,
-            'phone' => $customerNumber,
             'product' => $previousService,
             'city_or_route' => $cityOrRoute,
             'date' => $lastBookingDate,
@@ -510,7 +535,7 @@ class WhatsAppAiRuntimeDataService
 
         return empty($notes)
             ? self::NOT_PROVIDED
-            : implode(' | ', $notes);
+            : \App\Services\WhatsApp\WhatsAppAiPrivacyRedactor::redact(implode(' | ', $notes));
     }
 
     private function agentNumber(?User $user): string
@@ -562,73 +587,64 @@ class WhatsAppAiRuntimeDataService
             ->implode(PHP_EOL);
     }
 
+   
     private function websiteProductAiNotes(
-    ?Lead $lead,
-    Collection $products
-): string {
-    /*
-    |--------------------------------------------------------------------------
-    | No Lead
-    |--------------------------------------------------------------------------
-    |
-    | AI Notes should only be fetched when we know which CRM Product
-    | belongs to the current lead.
-    |
-    */
+        ?Lead $lead,
+        Collection $products,
+        array $state = []
+    ): string {
+    // Resolve knowledge from the current conversation,
+    // including customers who do not yet have a CRM lead.
+    $selectedProducts =
+        $this->websiteCatalog->resolveProducts(
+            $products,
+            $state
+        );
 
-    if (!$lead) {
-        return self::NOT_PROVIDED;
-    }
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | Selected CRM Product IDs
-    |--------------------------------------------------------------------------
-    */
-
-    $productIds =
-        array_map(
+    // Preserve existing lead-based knowledge as a fallback
+    // when the current conversation has no resolved product.
+    if ($selectedProducts->isEmpty() && $lead) {
+        $productIds = array_map(
             'strval',
             $lead->product_ids_array ?? []
         );
 
-
-    if (empty($productIds)) {
-        return self::NOT_PROVIDED;
+        $selectedProducts = $products
+            ->filter(function (Product $product) use ($productIds) {
+                return in_array(
+                    (string) $product->id,
+                    $productIds,
+                    true
+                ) && (int) (
+                    $product->website_service_type_id ?? 0
+                ) > 0;
+            })
+            ->values();
     }
 
+    // Verified Drive knowledge: needs ai_knowledge.retrieval.enabled and
+    // ai_knowledge.drive.consumption_enabled (both off by default).
+    // Disabled: this block is skipped and the output is exactly as before.
+    $retrieval = null;
 
-    /*
-    |--------------------------------------------------------------------------
-    | Get only Products attached to this Lead
-    |--------------------------------------------------------------------------
-    */
-
-    $selectedProducts =
-        $products
-            ->filter(
-                function (
-                    Product $product
-                ) use (
-                    $productIds
-                ) {
-                    return in_array(
-                        (string) $product->id,
-                        $productIds,
-                        true
-                    );
-                }
-            )
-            ->values();
-
+    if (
+        filter_var(config('ai_knowledge.retrieval.enabled', false), FILTER_VALIDATE_BOOLEAN)
+        && filter_var(config('ai_knowledge.drive.consumption_enabled', false), FILTER_VALIDATE_BOOLEAN)
+    ) {
+        $retrieval = app(\App\Services\Knowledge\KnowledgeRetrievalService::class)
+            ->retrieve($selectedProducts, $state);
+    }
 
     if ($selectedProducts->isEmpty()) {
-        return self::NOT_PROVIDED;
+        return $retrieval['text'] ?? self::NOT_PROVIDED;
     }
 
 
     $blocks = [];
+
+    if (!empty($retrieval['text'])) {
+        $blocks[] = $retrieval['text'];
+    }
 
 
     /*
@@ -657,12 +673,13 @@ class WhatsAppAiRuntimeDataService
         }
 
 
-        $result =
-            $this
-                ->websiteAiNotes
-                ->forProduct(
-                    $product
-                );
+        // Prefer published, validated knowledge (last valid version survives a
+        // website outage); fall back to the live website API as before.
+        $published = $this->publishedKnowledgeLocations($product);
+
+        $result = $published !== null
+            ? ['status' => 'ok', 'locations' => $published]
+            : $this->websiteAiNotes->forProduct($product);
 
 
         if (
@@ -677,6 +694,20 @@ class WhatsAppAiRuntimeDataService
             $result['locations'] ?? []
             as $location
         ) {
+
+            // Precedence: fresh Drive knowledge for this service type and
+            // location replaces the Website API note (only when retrieval ran).
+            if (
+                $retrieval !== null
+                && !empty($location['location_id'])
+                && in_array(
+                    $websiteServiceTypeId . ':' . (int) $location['location_id'],
+                    $retrieval['covered_locations'],
+                    true
+                )
+            ) {
+                continue;
+            }
 
             $note =
                 trim(
@@ -762,6 +793,54 @@ class WhatsAppAiRuntimeDataService
     );
 }
 
+    /**
+     * Published website knowledge for a product, or null when none is
+     * available or it is older than whatcrm.ai_knowledge_max_age_hours
+     * (stale knowledge is never presented as current).
+     */
+    private function publishedKnowledgeLocations(Product $product): ?array
+    {
+        // Runtime control, independent of the daily sync: when consumption is
+        // disabled, published knowledge is ignored and the existing live
+        // Website API notes are used (history is kept for rollback).
+        if (!filter_var(config('whatcrm.ai_knowledge_consumption_enabled', true), FILTER_VALIDATE_BOOLEAN)) {
+            return null;
+        }
+
+        try {
+            if (!Schema::hasTable('ai_knowledge_items')) {
+                return null;
+            }
+
+            $items = \App\Models\AiKnowledgeItem::query()
+                ->where('product_id', $product->id)
+                ->where('knowledge_type', 'location')
+                ->published()
+                ->where(
+                    'verified_at',
+                    '>=',
+                    now()->subHours(max(1, (int) config('whatcrm.ai_knowledge_max_age_hours', 72)))
+                )
+                ->orderBy('city')
+                ->orderBy('title')
+                ->limit(20)
+                ->get(['city', 'content', 'metadata', 'website_location_id']);
+        } catch (\Throwable $exception) {
+            return null;
+        }
+
+        if ($items->isEmpty()) {
+            return null;
+        }
+
+        return $items->map(fn ($item) => [
+            'name' => (string) data_get($item->metadata, 'location_name', ''),
+            'city' => (string) ($item->city ?? ''),
+            'ai_note' => (string) $item->content,
+            'location_id' => $item->website_location_id,
+        ])->all();
+    }
+
     private function serviceLocations(?string $cityOrRoute): string
     {
         return $cityOrRoute ?: self::NOT_PROVIDED;
@@ -832,7 +911,7 @@ class WhatsAppAiRuntimeDataService
                     $date,
                     strtoupper((string) $message->direction),
                     trim((string) $message->body) !== ''
-                        ? trim((string) $message->body)
+                        ? \App\Services\WhatsApp\WhatsAppAiPrivacyRedactor::redact(trim((string) $message->body))
                         : '[' . ($message->message_type ?: 'message') . ']'
                 );
             })
@@ -850,5 +929,17 @@ class WhatsAppAiRuntimeDataService
             ->filter()
             ->values()
             ->implode(PHP_EOL) ?: self::NOT_PROVIDED;
+    }
+
+    /**
+     * The AI state as the model sees it: catalog retailer IDs stay backend-only.
+     */
+    private function stateForPrompt(array $state): array
+    {
+        if (is_array($state['catalog_selection'] ?? null)) {
+            unset($state['catalog_selection']['retailer_id'], $state['catalog_selection']['crm_product_id']);
+        }
+
+        return $state;
     }
 }

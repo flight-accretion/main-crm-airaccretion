@@ -32,10 +32,9 @@ class HistoricPerformanceService
             $asOf = $date->isSameMonth(now()) ? now() : $date->copy()->endOfMonth();
             $hasMonthlyAssignment = $assignments->flatten(1)->contains(fn ($a) => Carbon::parse($a->effective_from)->lte($asOf) && (!$a->effective_to || Carbon::parse($a->effective_to)->endOfDay()->gte($asOf)));
             $needsLedger = $monthTargets->isNotEmpty() || $hasMonthlyAssignment;
-            $amounts = $needsLedger ? collect(Cache::remember('historic-net-sales:v1:' . $period, 300, function () use ($date) {
-                return $this->sales->ledger($date->year, $date->month)->groupBy('owner')
-                    ->map(fn ($sales) => round($sales->sum('amount'), 2))->all();
-            })) : collect();
+            // Sales can change in a completed month as soon as an assessment is saved.
+            $amounts = $needsLedger ? $this->sales->ledger($date->year, $date->month)->groupBy('owner')
+                ->map(fn ($sales) => round($sales->sum('amount'), 2)) : collect();
             foreach ($employees as $employee) {
                 $allTargets = $targets->get($employee->id, collect());
                 $exact = $allTargets->first(fn ($t) => $t->year === $date->year && $t->month === $date->month);
@@ -51,7 +50,8 @@ class HistoricPerformanceService
                     $resolved = ['actual_value'=>$actual, 'target_value'=>$effectiveAmount,
                         'achievement_percent'=>$effectiveAmount > 0 ? $actual / $effectiveAmount * 100 : 0,
                         'evidence'=>['target_amount'=>$effectiveAmount,'achieved_amount'=>$actual,'remaining_amount'=>max(0,$effectiveAmount-$actual)]];
-                    $key = 'historic-kpi:v1:' . $employee->id . ':' . $period;
+                    $key = 'historic-kpi:v2:' . $employee->id . ':' . $period . ':'
+                        . round($actual * 100) . ':' . round($effectiveAmount * 100);
                     $kpi = Cache::remember($key, 300, function () use ($employee, $asOf, $date, $resolved) {
                         $result = $this->dashboard->forUser($employee, $asOf, $date->copy()->startOfMonth(), $resolved);
                         return array_intersect_key($result, array_flip(['configured','overall_score','weighted_raw_score']));

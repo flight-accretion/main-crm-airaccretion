@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
@@ -32,6 +33,32 @@ class LeadRefund extends Model
     protected static function booted(): void
     {
         static::creating(fn (self $refund) => \App\Support\RefundApproval::markPendingOnCreate($refund));
+    }
+
+    /**
+     * Customer refunds that reduce the shared Sales Amount: approved or
+     * effectively paid (same criterion as Owner rule E):
+     * - status 2 (refunded / completed), or
+     * - status 0/1 with an approved decision, where approval is tracked.
+     * Pending, rejected and unapproved refunds do not reduce it; status 1
+     * alone only records that refund details were saved. Refunds linked to a
+     * cancellation settlement are never added on top of its charge (the
+     * settlement charge replaces the booking basis).
+     */
+    public function scopeDeductibleFromSalesAmount(Builder $query): Builder
+    {
+        $hasApproval = \App\Support\RefundApproval::available($query->getModel()->getTable());
+
+        return $query->where(function (Builder $refunds) use ($hasApproval) {
+            $refunds->where('status', 2);
+
+            if ($hasApproval) {
+                $refunds->orWhere(function (Builder $approved) {
+                    $approved->whereIn('status', [0, 1])
+                        ->where('approval_status', \App\Support\RefundApproval::APPROVED);
+                });
+            }
+        });
     }
 
     protected $casts = [

@@ -319,7 +319,12 @@ class Wave1QueuePostgresAcceptanceTest extends TestCase
             $filteredCustomer = $this->get('/admin/refunds?'.http_build_query([
                 'name' => $name, 'refund_date' => $refund->refund_date->toDateString(),
             ]))->assertOk();
-            $this->assertSame([$refund->id], collect($filteredCustomer->viewData('refundsData'))->pluck('refund_id')->all());
+            // Approved rule: rejected customer refunds are not actionable, so the
+            // default pending tab must not list them even when filtered by name.
+            $this->assertSame(
+                $approval === \App\Support\RefundApproval::REJECTED ? [] : [$refund->id],
+                collect($filteredCustomer->viewData('refundsData'))->pluck('refund_id')->all()
+            );
             $filteredVendor = $this->get('/admin/operations/vendor-refunds?'.http_build_query([
                 'customer' => $name, 'from_service_date' => $refund->refund_date->toDateString(),
                 'to_service_date' => $refund->refund_date->toDateString(),

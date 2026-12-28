@@ -2,6 +2,9 @@
 
 return [
     'debug_flow_logs' => env('CRM_DEBUG_FLOW_LOGS', false),
+    // Website product upsert: refuse to create a second CRM Product whose name
+    // only differs in case, punctuation, word order or filler words.
+    'website_product_near_duplicate_guard' => filter_var(env('CRM_WEBSITE_PRODUCT_NEAR_DUPLICATE_GUARD', true), FILTER_VALIDATE_BOOLEAN),
     'max_report_rows' => (int) env('CRM_MAX_REPORT_ROWS', 500),
     'master_cache_ttl' => (int) env('CRM_MASTER_CACHE_TTL', 900),
     'debug_logs' => filter_var(env('CRM_DEBUG_LOGS', false), FILTER_VALIDATE_BOOLEAN),

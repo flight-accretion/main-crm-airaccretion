@@ -20,6 +20,14 @@ class SalesBookingCohortService
         Carbon $to,
         ?array $representativeIds = null
     ): Collection {
+        return $this->firstApprovedDatesForPeriod($from, $to, $representativeIds)->keys();
+    }
+
+    private function firstApprovedDatesForPeriod(
+        Carbon $from,
+        Carbon $to,
+        ?array $representativeIds = null
+    ): Collection {
         $from = $from->copy()->startOfDay();
 
         // Exclusive upper bound prevents missing payments
@@ -48,8 +56,9 @@ class SalesBookingCohortService
             ->groupBy('lf.lead_id')
             ->havingRaw('MIN(pat.paid_date) >= ?', [$from])
             ->havingRaw('MIN(pat.paid_date) < ?', [$toExclusive])
-            ->pluck('lf.lead_id')
-            ->values();
+            ->select('lf.lead_id')
+            ->selectRaw('MIN(pat.paid_date) AS first_paid_date')
+            ->pluck('first_paid_date', 'lead_id');
     }
 
     /**
@@ -64,15 +73,24 @@ class SalesBookingCohortService
      *   booking contributes nothing; a surviving later installment keeps the
      *   original month even when the first installment was reversed.
      *
-     * Historical consumers (P&L, Product Analytics, Sales Report) keep using
-     * leadIdsForPeriod and are intentionally unaffected.
+     * P&L and Sales Report retain their existing historical cohort selection.
      */
     public function effectiveLeadIdsForPeriod(
         Carbon $from,
         Carbon $to,
         ?array $representativeIds = null
     ): Collection {
-        $cohort = $this->leadIdsForPeriod($from, $to, $representativeIds);
+        return $this->effectiveFirstApprovedDatesForPeriod($from, $to, $representativeIds)->keys();
+    }
+
+    /** Original first-approved payment date for each currently eligible booking. */
+    public function effectiveFirstApprovedDatesForPeriod(
+        Carbon $from,
+        Carbon $to,
+        ?array $representativeIds = null
+    ): Collection {
+        $dates = $this->firstApprovedDatesForPeriod($from, $to, $representativeIds);
+        $cohort = $dates->keys();
 
         if ($cohort->isEmpty()) {
             return $cohort;
@@ -100,6 +118,6 @@ class SalesBookingCohortService
         $effective = $effective->map(fn ($id) => (string) $id)->flip();
 
         // Preserve the cohort's own ordering and id values.
-        return $cohort->filter(fn ($id) => $effective->has((string) $id))->values();
+        return $dates->filter(fn ($date, $id) => $effective->has((string) $id));
     }
 }

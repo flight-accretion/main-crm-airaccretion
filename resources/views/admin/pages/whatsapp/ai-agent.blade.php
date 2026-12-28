@@ -2143,6 +2143,19 @@
 
                         </small>
 
+                        <small class="text-gray-500 block mt-1" data-ai-agent-prompt-contract>
+
+                            WhatsApp Sales Agent: write only the business
+                            instructions here. The CRM adds automatically, for
+                            every reply: CRM runtime data, conversation state,
+                            website knowledge, matched catalog options, the
+                            structured JSON response contract and its safety
+                            rules ({{ \App\Services\WhatsApp\WhatsAppAiSalesPrompt::safeguardsVersion() }}).
+                            Those cannot be edited here and always apply; no
+                            JSON, IDs or placeholders are needed.
+
+                        </small>
+
                     </div>
 
 

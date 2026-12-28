@@ -3,6 +3,7 @@
 namespace Tests;
 
 use Illuminate\Contracts\Console\Kernel;
+use Tests\Support\TestEnvironmentGuard;
 
 trait CreatesApplication
 {
@@ -14,6 +15,8 @@ trait CreatesApplication
     public function createApplication()
     {
         $app = require __DIR__.'/../bootstrap/app.php';
+
+        TestEnvironmentGuard::protectStandard($app);
 
         $app->make(Kernel::class)->bootstrap();
 

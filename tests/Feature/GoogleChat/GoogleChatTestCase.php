@@ -34,6 +34,7 @@ abstract class GoogleChatTestCase extends TestCase
             $app->afterBootstrapping(LoadConfiguration::class, function ($app) use ($qa, $pg, $schema) {
                 $qa['configure']($app, $pg, $schema);
             });
+            \Tests\Support\TestEnvironmentGuard::protectIsolated($app);
         } else {
             $app->afterBootstrapping(LoadConfiguration::class, function ($app) {
                 $app['config']->set('database.default', 'chat_test');
@@ -46,6 +47,7 @@ abstract class GoogleChatTestCase extends TestCase
                 $app['config']->set('queue.default', 'sync');
                 $app['config']->set('session.driver', 'array');
             });
+            \Tests\Support\TestEnvironmentGuard::protectStandard($app);
         }
         $app->make(Kernel::class)->bootstrap();
         return $app;

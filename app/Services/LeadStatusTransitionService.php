@@ -300,18 +300,41 @@ public function statusForIncomingActivity(Lead $lead): int
     ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
     ->exists();
 
+// Only an actual Super Admin may change a completed ride's business status.
+// authorizationRole() also maps Owner to Super Admin; Owner stays unchanged.
+$isActualSuperAdmin = $user->userType?->user_type === UserType::SUPER_ADMIN;
+
 if (
     $hasCompletedRide
+    && !$isActualSuperAdmin
     && !in_array(
         $toStatus,
         LeadFollowup::FOLLOWUP_ONLY_STATUSES,
         true
     )
 ) {
-            throw ValidationException::withMessages([
-                'status' => 'A completed ride cannot change business status through a follow-up.',
-            ]);
-        }
+    throw ValidationException::withMessages([
+        'status' => 'A completed ride cannot change business status through a follow-up.',
+    ]);
+}
+
+// Require a reason for Super Admin business-status
+// corrections after a completed ride.
+if (
+    $hasCompletedRide
+    && $isActualSuperAdmin
+    && !in_array(
+        $toStatus,
+        LeadFollowup::FOLLOWUP_ONLY_STATUSES,
+        true
+    )
+    && trim((string) $note) === ''
+) {
+    throw ValidationException::withMessages([
+        'notes' => 'A reason is required to change the status of a completed ride.',
+    ]);
+}
+
 
         if ($isSales && !in_array($toStatus, $this->allowedSalesStatuses($lead), true)) {
             throw ValidationException::withMessages([
@@ -344,8 +367,15 @@ if (
 
         // Super Admin and Owner can complete or restore rides.
         // Currently completed rides remain terminal.
+      
         if ($role === UserType::SUPER_ADMIN) {
+            // Super Admin retains all manual status options,
+            // including after historical Ride Completed.
+            if ($user->userType?->user_type === UserType::SUPER_ADMIN) {
+                return array_keys(LeadFollowup::statusLabels());
+            }
 
+            // Owner (authorised as Super Admin): unchanged from before.
             $hasCompletedRide = $lead->leadFollowups()
                 ->where('status', LeadFollowup::STATUS_RIDE_COMPLETED)
                 ->exists();
@@ -365,6 +395,7 @@ if (
 
             return array_keys(LeadFollowup::statusLabels());
         }
+
 
     // Existing Sales permissions unchanged.
     if (in_array($role, UserType::SALES_ROLES, true)) {

@@ -179,6 +179,27 @@ class WebsiteCatalogProductSyncService
 
                 if (!$product) {
 
+                    /*
+                     * A name that differs from an existing CRM Product only
+                     * in case, punctuation, word order or filler words
+                     * ("Yacht Goa" / "Yacht in Goa") is never created as a
+                     * second Product: manual mapping is required instead.
+                     */
+                    $similar =
+                        $this->nearDuplicateProduct(
+                            $name
+                        );
+
+                    if ($similar) {
+                        throw new DomainException(
+                            'CRM Product "'
+                            . $similar->product
+                            . '" looks like the same service as Website Service Type "'
+                            . $name
+                            . '". Manual mapping is required.'
+                        );
+                    }
+
                     $product =
                         new Product();
 
@@ -295,5 +316,41 @@ class WebsiteCatalogProductSyncService
                 ];
             }
         );
+    }
+
+    /**
+     * Existing Product whose normalized name equals $name (lower case,
+     * punctuation removed, filler words dropped, word order ignored).
+     * Disabled with CRM_WEBSITE_PRODUCT_NEAR_DUPLICATE_GUARD=false.
+     */
+    public function nearDuplicateProduct(string $name): ?Product
+    {
+        if (!filter_var(config('crm.website_product_near_duplicate_guard', true), FILTER_VALIDATE_BOOLEAN)) {
+            return null;
+        }
+
+        $key = self::nameKey($name);
+
+        if ($key === '') {
+            return null;
+        }
+
+        foreach (Product::query()->get(['id', 'product', 'website_service_type_id']) as $candidate) {
+            if (self::nameKey((string) $candidate->product) === $key) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    public static function nameKey(string $name): string
+    {
+        $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($name)) ?: [];
+        $words = array_filter($words, fn ($word) => $word !== '' && !in_array($word, ['in', 'the', 'by', 'at', 'to', 'from', 'and', 'of', 'a', 'an', 'for'], true));
+        $words = array_unique($words);
+        sort($words);
+
+        return implode(' ', $words);
     }
 }

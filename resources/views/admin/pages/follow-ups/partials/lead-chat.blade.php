@@ -40,7 +40,7 @@
 
         <div>
 
-            <h5 class="box-title mb-0">
+            <h5 id="lead-chat-title" class="box-title mb-0">
                 Sales ↔ Operations Chat
             </h5>
 
@@ -67,6 +67,17 @@
             >
                 <span id="lead-chat-pinned-count">0</span>
                 Pinned
+            </button>
+
+            <button
+                type="button"
+                id="lead-chat-expand"
+                class="ti-btn ti-btn-sm ti-btn-light !mb-0"
+                aria-controls="lead-chat-dialog"
+                aria-expanded="false"
+                style="width: auto;"
+            >
+                Expand chat
             </button>
 
         </div>
@@ -393,6 +404,7 @@
 
 </div>
 
+<dialog id="lead-chat-dialog" aria-labelledby="lead-chat-title"></dialog>
 
 <script>
 (function () {
@@ -429,6 +441,34 @@
         document.getElementById(
             'lead-chat-messages'
         );
+
+    const dialog = document.getElementById('lead-chat-dialog');
+    const expandButton = document.getElementById('lead-chat-expand');
+
+    function setChatExpanded(expanded)
+    {
+        const scrollTop = messagesEl.scrollTop;
+        const atBottom = messagesEl.scrollHeight - messagesEl.clientHeight - scrollTop < 2;
+
+        if (expanded) {
+            dialog.append(root);
+            dialog.showModal();
+        } else {
+            dialog.before(root);
+            dialog.close();
+        }
+
+        expandButton.setAttribute('aria-expanded', String(expanded));
+        expandButton.textContent = expanded ? 'Collapse chat' : 'Expand chat';
+        expandButton.focus({ preventScroll: true });
+        messagesEl.scrollTop = atBottom ? messagesEl.scrollHeight : scrollTop;
+    }
+
+    expandButton.addEventListener('click', () => setChatExpanded(!dialog.open));
+    dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        setChatExpanded(false);
+    });
 
     const input =
         document.getElementById(
@@ -1051,6 +1091,7 @@
                                                 src="${escapeHtml(file.url)}"
                                                 alt="${escapeHtml(file.name)}"
                                                 class="
+                                                    lead-chat-attachment-image
                                                     max-w-[150px]
                                                     max-h-[150px]
                                                     rounded
@@ -1151,6 +1192,7 @@
                 <div
                     class="
                         flex
+                        lead-chat-task-heading
                         justify-between
                         items-start
                         gap-3
@@ -1537,11 +1579,12 @@
                                 data-message-id="${escapeHtml(message.id)}"
                             >
 
-                                <div class="max-w-[86%]">
+                                <div class="lead-chat-message-content">
 
                                     <div
                                         class="
                                             flex
+                                            flex-wrap
                                             items-center
                                             gap-2
                                             mb-1

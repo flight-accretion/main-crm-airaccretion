@@ -37,6 +37,14 @@ class WhatCrmMessageNormalizer
             ?? ($payload['message']['text']['body'] ?? null)
             ?? ($payload['messageObject']['text']['body'] ?? null);
 
+        // Catalog cart/order submissions carry no text body: describe them
+        // (buying intent only, never a confirmed booking or payment).
+        $order = $payload['order'] ?? ($payload['messageObject']['order'] ?? null);
+
+        if (($body === null || $body === '') && is_array($order)) {
+            $body = app(\App\Services\WhatsApp\MetaCloud\CatalogOrderSummary::class)->fromOrder($order);
+        }
+
         $customerName =
             $payload['customer_name']
             ?? $payload['name']

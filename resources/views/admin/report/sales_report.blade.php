@@ -236,7 +236,7 @@
                 <th data-priority="5">Customer Received Amount</th>
                 <th data-priority="6">Customer Balance (Signed)</th>
                 <th data-priority="7">Total Customer Amount</th>
-                <th data-priority="8">Legacy Processed Customer Refund Amount</th>
+                <th data-priority="8" title="Approved or refunded customer refunds deducted from Sales Amount; pending, rejected and unapproved refunds are excluded">Sales-Adjusted Refund Amount</th>
                 <th data-priority="9">Sales Amount</th>
                 <th data-priority="10">Sales Person</th>
                 <th data-priority="11">Product Name</th>

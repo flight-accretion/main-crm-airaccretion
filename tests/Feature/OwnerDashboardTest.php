@@ -14,6 +14,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Laravel\Socialite\Facades\Socialite;
+use Laravel\Socialite\Two\GoogleProvider;
+use Laravel\Socialite\Two\User as GoogleUser;
+use Mockery;
 use Tests\TestCase;
 
 class OwnerDashboardTest extends TestCase
@@ -70,6 +74,83 @@ class OwnerDashboardTest extends TestCase
             'email' => $owner->email,
             'password' => 'owner-password',
         ])->assertRedirect(route('admin.owner.dashboard'));
+    }
+
+    public function test_owner_google_callback_redirects_to_owner_dashboard_even_with_intended_url(): void
+    {
+        $owner = $this->makeUser('Google Owner', UserType::OWNER);
+
+        $this->fakeGoogleUser($owner->email);
+        $this->get(route('google.callback'))
+            ->assertRedirect(route('admin.owner.dashboard'));
+        $this->assertAuthenticatedAs($owner);
+
+        auth()->logout();
+        $this->fakeGoogleUser(strtoupper($owner->email));
+        $this->withSession(['url.intended' => url('/admin/rides/upcoming-ride')])
+            ->get(route('google.callback'))
+            ->assertRedirect(route('admin.owner.dashboard'));
+        $this->assertAuthenticatedAs($owner);
+    }
+
+    public function test_google_callback_keeps_other_role_destinations_and_intended_url(): void
+    {
+        $cases = [
+            ['Google Sales', UserType::SALES_EXECUTIVE, '/sales-dashboard'],
+            ['Google Admin', UserType::ADMIN, '/admin/rides/upcoming-ride'],
+            ['Google Hr', UserType::HR, '/admin/hr'],
+        ];
+
+        foreach ($cases as [$name, $role, $path]) {
+            $user = $this->makeUser($name, $role);
+            $this->fakeGoogleUser($user->email);
+            $this->get(route('google.callback'))->assertRedirect(url($path));
+            $this->assertAuthenticatedAs($user);
+            auth()->logout();
+        }
+
+        $sales = User::where('email', 'google-sales@example.test')->firstOrFail();
+        $this->fakeGoogleUser($sales->email);
+        $this->withSession(['url.intended' => url('/admin/upcoming-follow-up')])
+            ->get(route('google.callback'))
+            ->assertRedirect(url('/admin/upcoming-follow-up'));
+    }
+
+    public function test_google_callback_rejects_unknown_inactive_and_unverified_accounts(): void
+    {
+        $inactive = $this->makeUser('Inactive Owner', UserType::OWNER);
+        $inactive->forceFill(['status' => 0])->save();
+        $owner = $this->makeUser('Unverified Owner', UserType::OWNER);
+
+        foreach ([
+            ['nobody@example.test', true],
+            [$inactive->email, true],
+            [$owner->email, false],
+        ] as [$email, $verified]) {
+            $this->fakeGoogleUser($email, $verified);
+            $this->get(route('google.callback'))
+                ->assertRedirect(route('login'))
+                ->assertSessionHasErrors('email');
+            $this->assertGuest();
+        }
+    }
+
+    public function test_google_redirect_sends_authenticated_owner_to_dashboard_and_guest_to_google(): void
+    {
+        $this->actingAs($this->makeUser('Signed In Owner', UserType::OWNER))
+            ->get(route('google.login'))
+            ->assertRedirect(route('admin.owner.dashboard'));
+
+        auth()->logout();
+        $provider = Mockery::mock(GoogleProvider::class);
+        $provider->shouldReceive('scopes')->once()->with(['openid', 'profile', 'email'])->andReturnSelf();
+        $provider->shouldReceive('with')->once()->with(['prompt' => 'select_account'])->andReturnSelf();
+        $provider->shouldReceive('redirect')->once()->andReturn(redirect('https://accounts.google.com/o/oauth2/auth'));
+        $this->swapGoogleProvider($provider);
+
+        $this->get(route('google.login'))
+            ->assertRedirect('https://accounts.google.com/o/oauth2/auth');
+        $this->assertGuest();
     }
 
     public function test_sales_executive_gets_403(): void
@@ -952,6 +1033,25 @@ class OwnerDashboardTest extends TestCase
     /* Helpers                                                             */
     /* ------------------------------------------------------------------ */
 
+    private function fakeGoogleUser(string $email, bool $verified = true): void
+    {
+        $googleUser = (new GoogleUser())
+            ->setRaw(['email' => $email, 'email_verified' => $verified])
+            ->map(['email' => $email]);
+
+        $provider = Mockery::mock(GoogleProvider::class);
+        $provider->shouldReceive('user')->andReturn($googleUser);
+        $this->swapGoogleProvider($provider);
+    }
+
+    private function swapGoogleProvider($provider): void
+    {
+        // A fresh factory per call, so successive fakes do not stack.
+        $factory = Mockery::mock(\Laravel\Socialite\Contracts\Factory::class);
+        $factory->shouldReceive('driver')->with('google')->andReturn($provider);
+        Socialite::swap($factory);
+    }
+
     private function makeUser(string $name, string $role): User
     {
         $typeId = DB::table('user_types')->where('user_type', $role)->value('id');
@@ -1477,6 +1577,82 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
             ->assertSessionHasErrors('to_month');
     }
 
+    public function test_average_booking_value_uses_final_chargeable_amount_per_eligible_booking(): void
+    {
+        $this->stubHeavyCollaborators();
+        $owner = $this->makeUser('Average Owner', UserType::OWNER);
+        $rep = $this->makeUser('Average Rep', UserType::SALES_EXECUTIVE);
+        $product = (string) Str::uuid();
+        DB::table('products')->insert(['id' => $product, 'product' => 'Average Flight']);
+
+        // Booking A: 35,000 chargeable, 10% fees -> Sales Amount 31,500, rule E eligible.
+        // Booking B: 15,000 chargeable, no fees  -> Sales Amount 15,000, rule E eligible.
+        // Booking C: 20,000 with a refunded (status 2) 6,000 customer refund -> shared Sales Amount
+        //            14,000, but excluded from the Owner eligible booking summary (rule E).
+        foreach ([[35000, 10, 20000, 0], [15000, 0, 9000, 0], [20000, 0, 5000, 6000]] as [$total, $fees, $vendor, $refund]) {
+            $lead = (string) Str::uuid();
+            $followup = (string) Str::uuid();
+            DB::table('leads')->insert([
+                'id' => $lead, 'representative_user_id' => $rep->id,
+                'product_ids' => json_encode([$product]), 'created_at' => '2026-08-01 00:00:00',
+            ]);
+            DB::table('lead_followups')->insert([
+                'id' => $followup, 'lead_id' => $lead, 'status' => 4, 'received_amount' => 5000,
+                'total_amount' => $total, 'created_at' => '2026-08-10 12:00:00',
+                'service_details' => json_encode([['type' => 'service', 'final_amount' => $total, 'fees_percent' => $fees]]),
+            ]);
+            DB::table('payment_audit_trail')->insert([
+                'id' => (string) Str::uuid(), 'lead_followup_id' => $followup,
+                'payment_status' => 1, 'paid_amount' => 5000, 'paid_date' => '2026-08-10 10:00:00',
+            ]);
+            DB::table('lead_vendor_payments')->insert([
+                'id' => (string) Str::uuid(), 'lead_id' => $lead, 'total_vendor_service_amount' => $vendor,
+            ]);
+            if ($refund > 0) {
+                DB::table('lead_refunds')->insert([
+                    'id' => (string) Str::uuid(), 'lead_followup_id' => $followup,
+                    'refund_amount' => $refund, 'status' => 2,
+                ]);
+            }
+        }
+
+        $this->actingAs($owner);
+        $expected = [
+            // Shared Sales Summary: all three bookings.
+            'total' => 60500, 'sales_bookings' => 3,
+            // Owner Eligible Booking Summary (rule E): bookings A and B.
+            'bookings' => 2, 'chargeable_amount' => 50000, 'vendor_cost' => 29000, 'profit_amount' => 21000,
+            'received' => 10000,
+        ];
+        foreach ([
+            ['scope' => 'company'],
+            ['scope' => 'people', 'person_id' => $rep->id],
+            ['scope' => 'company', 'product' => 'product:'.$product],
+        ] as $filters) {
+            $query = array_merge(['month' => '2026-08'], $filters);
+            $this->getJson(route('admin.owner.sales-by-product.data', $query))->assertOk()
+                ->assertJson(['report' => $expected + ['rows' => [['count' => 3, 'eligible_count' => 2, 'amount' => 60500, 'share' => 100]]]]);
+
+            $html = $this->get(route('admin.owner.sales-by-product', $query))->assertOk()->getContent();
+            $this->assertMatchesRegularExpression(
+                '/data-average-booking-value>\s*&#8377;25,000\.00\s*</',
+                $html,
+                'Average Booking Value = 50,000 eligible chargeable / 2 eligible bookings'
+            );
+            $this->assertStringNotContainsString('23,250.00', $html, 'not Sales Amount / bookings');
+            $this->assertMatchesRegularExpression('/Eligible Distinct Bookings<\/span>\s*<strong data-eligible-bookings>\s*2\s*</', $html);
+            $this->assertStringContainsString('<th>Sales Bookings</th>', $html);
+        }
+
+        // The dashboard headline and its product card read the same populations as the details page.
+        $dashboard = $this->get(route('admin.owner.dashboard', ['month' => '2026-08']))->assertOk();
+        $this->assertSame(2, $dashboard->viewData('health')['active_bookings']);
+        $this->assertEquals(21000, $dashboard->viewData('health')['booking_profit']);
+        $this->assertEquals(60500, $dashboard->viewData('productReport')['total']);
+        $this->assertSame(2, $dashboard->viewData('productReport')['bookings']);
+        $this->assertSame(3, $dashboard->viewData('productReport')['sales_bookings']);
+    }
+
     public function test_paid_product_analytics_reconciles_dashboard_details_and_team_scopes(): void
     {
         $this->stubHeavyCollaborators();
@@ -1506,9 +1682,9 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
 
         $this->actingAs($owner);
         // Approved Owner rules: Booking Profit = chargeable 35,000 - vendor 25,000 (independent of the
-        // 10,000 collected); Sales Amount = Booking Profit - fees (none configured); margin on chargeable.
+        // 10,000 collected); Sales Amount = booking value less fees (none configured); margin on chargeable.
         $expected = [
-            'total' => 10000, 'bookings' => 1, 'received' => 10000, 'vendor_cost' => 25000,
+            'total' => 35000, 'bookings' => 1, 'received' => 10000, 'vendor_cost' => 25000,
             'profit_amount' => 10000, 'profit_percentage' => 28.57, 'chargeable_amount' => 35000,
             'total_leads' => 1, 'booking_percentage' => 100,
         ];
@@ -1535,7 +1711,8 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
                 ->assertOk()->assertJson(['report' => $expected]);
             $this->get(route('admin.owner.dashboard', $params))->assertOk()
                 ->assertViewHas('productReport', fn ($report) => array_intersect_key($report, $expected) == $expected)
-                ->assertViewHas('health', fn ($health) => $health['booking_profit'] == 10000);
+                ->assertViewHas('health', fn ($health) => $health['booking_profit'] == 10000)
+                ->assertViewHas('salesChart', fn ($chart) => array_sum($chart['company']) == 35000);
             $this->get($json->json('details_url'))->assertOk()
                 ->assertViewHas('report', fn ($report) => array_intersect_key($report, $expected) == $expected)
                 ->assertSee('Profit Amount')->assertSee('10,000.00')->assertSee('28.57%');
@@ -1593,7 +1770,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
         DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 27000]);
         $this->getJson(route('admin.owner.sales-by-product.data', $base))
             ->assertOk()->assertJson([
-                'report' => ['total' => 8000, 'bookings' => 1, 'received' => 10000,
+                'report' => ['total' => 35000, 'bookings' => 1, 'received' => 10000,
                     'vendor_cost' => 27000, 'profit_amount' => 8000, 'profit_percentage' => 22.86],
             ]);
         DB::table('lead_vendor_payments')->where('lead_id', $lead)->update(['total_vendor_service_amount' => 25000]);
@@ -1604,7 +1781,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
             'payment_status' => 1, 'paid_amount' => 25000, 'paid_date' => '2026-09-01 00:00:00',
         ]);
         $this->getJson(route('admin.owner.sales-by-product.data', $base))
-            ->assertOk()->assertJson(['report' => ['total' => 10000, 'profit_amount' => 10000, 'bookings' => 1, 'received' => 35000]]);
+            ->assertOk()->assertJson(['report' => ['total' => 35000, 'profit_amount' => 10000, 'bookings' => 1, 'received' => 35000]]);
         $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-09']))
             ->assertOk()->assertJson(['report' => ['bookings' => 0, 'received' => 0]]);
 
@@ -1651,7 +1828,7 @@ public function test_product_analytics_rejects_invalid_custom_period(): void
         $this->getJson(route('admin.owner.sales-by-product.data', ['month' => '2026-08']))
             ->assertOk()->assertJson([
                 // Cancelled with an effective payment and no customer refund now counts (rule E).
-                'report' => ['total' => 20000, 'bookings' => 3, 'total_leads' => 1, 'booking_percentage' => 300],
+                'report' => ['total' => 45000, 'bookings' => 3, 'total_leads' => 1, 'booking_percentage' => 300],
             ]);
         $this->getJson(route('admin.owner.sales-by-product.data', [
             'month' => '2026-08', 'scope' => 'people', 'person_id' => 'unassigned', 'product' => 'multiple',

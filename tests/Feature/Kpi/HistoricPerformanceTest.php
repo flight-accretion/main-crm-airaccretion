@@ -82,6 +82,27 @@ class HistoricPerformanceTest extends KpiFeatureTestCase
         $this->assertSame(77.0, (float) $target->fresh()->achieved_amount);
     }
 
+    public function test_historical_sales_read_latest_ledger_without_waiting_for_cache_expiry(): void
+    {
+        $target = Target::create(['id' => 'historic-refresh', 'sales_executive_id' => $this->employee->id,
+            'year' => 2026, 'month' => 7, 'target_amount' => 20000, 'achieved_amount' => 20000, 'status' => 'active']);
+        $ledger = new class($this->employee->id) extends \App\Services\TargetIncentiveService {
+            public float $amount = 20000;
+            public function __construct(private string $owner) {}
+            public function ledger(int $year, int $month): \Illuminate\Support\Collection
+            {
+                return collect([['owner' => $this->owner, 'amount' => $this->amount, 'products' => []]]);
+            }
+        };
+        app()->instance(\App\Services\TargetIncentiveService::class, $ledger);
+        $month = Carbon::parse('2026-07-01');
+        $rows = fn () => app(HistoricPerformanceService::class)->rows(collect([$this->employee]), $month, $month);
+        $this->assertEquals(20000, $rows()->first()['achieved']);
+        $ledger->amount = 3000;
+        $this->assertEquals(3000, $rows()->first()['achieved']);
+        $this->assertEquals(20000, $target->fresh()->achieved_amount);
+    }
+
     public function test_period_sales_refresh_after_payment_approval_and_exclude_other_dates(): void
     {
         $lead = $this->createLeadFor($this->employee);

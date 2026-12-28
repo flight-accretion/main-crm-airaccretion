@@ -236,84 +236,87 @@ class OwnerDashboardService
     /* ------------------------------------------------------------------ */
 
    
-        private function salesChart(array $period): array
-        {
-            $start = $period['start']->copy();
-            $end = $period['last_day']->copy();
-
-            // Do not include dates beyond today.
-            if ($end->gt(today())) {
-                $end = today();
-            }
-
-            // A Custom range of several months is charted per month so the
-            // query count stays proportional to the months, not the days.
-            if ($period['months'] > 1) {
-                return $this->monthlySalesChart($start, $end);
-            }
-
-            $managers = $this->salesManagers();
-
-            // Sales managers can own leads as well as manage teams.
-            // Preserve existing manager/individual ownership scopes.
-            $people = $this->salesPeople();
-
-            $managerSeries = [];
-
-            foreach ($managers as $manager) {
-                $managerSeries[] = [
-                    'name' => $manager->name,
-                    'data' => $this->dailySales(
-                        $start,
-                        $end,
-                        $this->teamRepIds($manager)
-                    ),
-                ];
-            }
-
-            $personSeries = [];
-
-            foreach ($people as $person) {
-                $personSeries[$person['id']] = [
-                    'name' => $person['name'],
-                    'data' => $this->dailySales(
-                        $start,
-                        $end,
-                        [$person['id']]
-                    ),
-                ];
-            }
-
-            return [
-                'days' => $this->dayRange($start, $end),
-                'company' => $this->dailySales($start, $end, null),
-                'managers' => $managerSeries,
-                'people' => $personSeries,
-                'people_options' => $people,
-            ];
+    private function salesChart(array $period): array
+    {
+        $start = $period['start']->copy();
+        $end = $period['last_day']->copy();
+        if ($end->gt(today())) {
+            $end = today();
         }
+
+        $monthly = $period['months'] > 1;
+        $keyFormat = $monthly ? 'Y-m' : 'Y-m-d';
+        $labelFormat = $monthly ? 'M Y' : 'd M';
+        $buckets = [];
+        for ($date = $start->copy(); $date->lte($end); $monthly ? $date->addMonthNoOverflow() : $date->addDay()) {
+            $buckets[$date->format($keyFormat)] = $date->format($labelFormat);
+        }
+
+        // Value each booking once, then reuse the grouped amounts for every
+        // company, manager and salesperson series.
+        $dates = $buckets === [] ? collect() : app(SalesBookingCohortService::class)
+            ->effectiveFirstApprovedDatesForPeriod($start, $end);
+        $amounts = [];
+        foreach ($dates->keys()->chunk(250) as $leadIds) {
+            $owners = Lead::whereIn('id', $leadIds)->pluck('representative_user_id', 'id');
+            $followups = LeadFollowup::whereIn('lead_id', $leadIds)->get();
+            $achievements = app(\App\Services\Sales\SalesAchievementService::class)
+                ->breakdownForFollowups($followups);
+            foreach ($achievements as $achievement) {
+                $leadId = $achievement['lead_id'];
+                $key = Carbon::parse($dates->get($leadId))->format($keyFormat);
+                $owner = (string) $owners->get($leadId);
+                $amounts[$key][$owner] = ($amounts[$key][$owner] ?? 0.0) + $achievement['amount'];
+            }
+        }
+
+        $series = function (?array $repIds) use ($buckets, $amounts): array {
+            $selectedOwners = $repIds === null ? null : array_fill_keys($repIds, true);
+            return array_map(function ($key) use ($amounts, $selectedOwners) {
+                $values = $amounts[$key] ?? [];
+                if ($selectedOwners !== null) {
+                    $values = array_intersect_key($values, $selectedOwners);
+                }
+                return round(array_sum($values), 2);
+            }, array_keys($buckets));
+        };
+
+        $people = $this->salesPeople();
+        return [
+            'days' => array_values($buckets),
+            'company' => $series(null),
+            'managers' => array_map(fn ($manager) => [
+                'name' => $manager->name,
+                'data' => $series($this->teamRepIds($manager)),
+            ], $this->salesManagers()),
+            'people' => collect($people)->mapWithKeys(fn ($person) => [
+                $person['id'] => ['name' => $person['name'], 'data' => $series([$person['id']])],
+            ])->all(),
+            'people_options' => $people,
+        ];
+    }
 
 
 /**
  * Booking sales per product, company-wide and per salesperson, for bookings
  * first paid in the period (first approved payment cohort, counted once).
  *
- * $analytics = true is the Owner dataset (approved Owner rules A-E):
- * - eligible: a surviving effective approved customer payment and no
- *   approved or effectively paid positive customer refund
- *   (ownerRefundPositions());
- * - chargeable_amount: the latest pricing (revisions preserved), or the
- *   assessed cancellation charge when a settlement exists. Eligible bookings
- *   carry no effective customer refund, so pending/rejected refunds never
- *   reduce it;
- * - Booking Profit = chargeable_amount - adjusted vendor cost;
- * - amount (Sales Amount) = Booking Profit - applicable fees, with the fees
- *   taken from SalesAmountCalculator on chargeable_amount (never on profit).
- * Everything is bulk loaded; no per-booking aggregate queries.
+ * Two separate populations are kept in each summary and product row:
  *
- * $analytics = false keeps the historical behaviour: amount is the
- * fee-adjusted achieved sales (SalesAchievementService) and the financial
- * figures come from ProfitLossSummaryService::forFollowup().
+ * Shared Sales Summary - every booking of the effective cohort:
+ * - total / row amount: shared Sales Amount (SalesAchievementService:
+ *   final chargeable customer amount less applicable fees, no vendor cost),
+ *   identical to Sales Report, Targets, Incentives and KPI exports;
+ * - sales_bookings / row count: bookings carrying that Sales Amount.
+ *
+ * Owner Eligible Booking Summary ($analytics = true, approved Owner rule E,
+ * ownerRefundPositions()): bookings without an approved or effectively paid
+ * positive customer refund:
+ * - bookings / row eligible_count: eligible distinct bookings;
+ * - chargeable_amount, vendor_cost, received, cancellation_review_pending;
+ * - Booking Profit = chargeable_amount - vendor_cost (ownerBookingProfit()).
+ *
+ * Rule E never reduces the shared Sales Amount.
  */
 public function productSales(
     Carbon $month,
@@ -329,10 +332,11 @@ public function productSales(
         : $month->copy()->endOfMonth();
 
     $leadIds = app(SalesBookingCohortService::class)
-        ->leadIdsForPeriod($from, $to);
+        ->effectiveLeadIdsForPeriod($from, $to);
 
     $empty = [
         'total' => 0.0,
+        'sales_bookings' => 0,
         'bookings' => 0,
         'received' => 0.0,
         'vendor_cost' => 0.0,
@@ -357,31 +361,18 @@ public function productSales(
         ->orderByDesc('id')
         ->get();
 
-    $refundPositions = [];
+    $followupsByLead = $allFollowups->groupBy('lead_id');
 
-    if ($analytics) {
-        $refundPositions = $this->ownerRefundPositions(
+    // Approved Owner rule E decides eligibility for the Owner booking
+    // summary only; excluded bookings keep their shared Sales Amount.
+    $ruleEExcluded = $analytics
+        ? $this->ownerRefundExcludedLeadIds($this->ownerRefundPositions(
             $leadIds,
             $allFollowups->mapWithKeys(fn ($followup) => [
                 (string) $followup->id => (string) $followup->lead_id,
             ])
-        );
-
-        $excludedLeadIds = $this->ownerRefundExcludedLeadIds($refundPositions);
-
-        $leadIds = $leadIds
-            ->reject(fn ($id) => $excludedLeadIds->contains((string) $id))
-            ->values();
-
-        if ($leadIds->isEmpty()) {
-            return [
-                'company' => $empty,
-                'people' => [],
-            ];
-        }
-    }
-
-    $followupsByLead = $allFollowups->groupBy('lead_id');
+        ))->flip()
+        : collect();
 
     // Match the latest eligible financial follow-up
     // selection already used by ProfitLossSummaryService.
@@ -397,13 +388,9 @@ public function productSales(
     $latestStatuses = $followupsByLead
         ->map(fn ($rows) => (int) $rows->first()->status);
 
-    $achievements = collect();
-
-    if (!$analytics) {
-        $achievements = app(\App\Services\Sales\SalesAchievementService::class)
-            ->breakdownForFollowups($allFollowups)
-            ->keyBy('lead_id');
-    }
+    $achievements = app(\App\Services\Sales\SalesAchievementService::class)
+        ->breakdownForFollowups($allFollowups)
+        ->keyBy('lead_id');
 
     $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds->all());
 
@@ -445,14 +432,12 @@ public function productSales(
         float $received,
         float $vendorCost,
         float $chargeableAmount,
-        bool $reviewPending
+        bool $reviewPending,
+        bool $eligible
     ): void {
+        // Shared Sales Summary: every cohort booking.
         $summary['total'] += $amount;
-        $summary['bookings']++;
-        $summary['received'] += $received;
-        $summary['vendor_cost'] += $vendorCost;
-        $summary['chargeable_amount'] += $chargeableAmount;
-        $summary['cancellation_review_pending'] += $reviewPending ? 1 : 0;
+        $summary['sales_bookings']++;
 
         if (!isset($summary['rows'][$key])) {
             $summary['rows'][$key] = [
@@ -460,6 +445,7 @@ public function productSales(
                 'product' => $label,
                 'count' => 0,
                 'amount' => 0.0,
+                'eligible_count' => 0,
                 'received' => 0.0,
                 'vendor_cost' => 0.0,
                 'chargeable_amount' => 0.0,
@@ -468,6 +454,19 @@ public function productSales(
 
         $summary['rows'][$key]['count']++;
         $summary['rows'][$key]['amount'] += $amount;
+
+        // Owner Eligible Booking Summary: rule E bookings only.
+        if (!$eligible) {
+            return;
+        }
+
+        $summary['bookings']++;
+        $summary['received'] += $received;
+        $summary['vendor_cost'] += $vendorCost;
+        $summary['chargeable_amount'] += $chargeableAmount;
+        $summary['cancellation_review_pending'] += $reviewPending ? 1 : 0;
+
+        $summary['rows'][$key]['eligible_count']++;
         $summary['rows'][$key]['received'] += $received;
         $summary['rows'][$key]['vendor_cost'] += $vendorCost;
         $summary['rows'][$key]['chargeable_amount'] += $chargeableAmount;
@@ -492,7 +491,7 @@ public function productSales(
             [$vendorCost] = $this->profitLoss->vendorFinancials($lead->leadVendorPayments);
             $vendorCost = round($vendorCost, 2);
 
-            $charge = $refundPositions[(string) $lead->id]['cancellation_charge'] ?? null;
+            $charge = $achievements->get((string) $lead->id)['cancellation_charge'] ?? null;
 
             // Same booking amount as ProfitLossSummaryService (its zero-total
             // snapshot fallback cannot apply: $pricing already is the latest
@@ -500,20 +499,6 @@ public function productSales(
             $chargeableAmount = $charge !== null
                 ? max(0.0, round($charge, 2))
                 : round(max(0.0, (float) ($pricing->total_amount ?? 0)), 2);
-
-            $bookingProfit = round($chargeableAmount - $vendorCost, 2);
-
-            // Existing fee rules (Option A): fee ratio applied to the
-            // customer booking value, as targetAchievementAmount() does.
-            $applicableFees = $chargeableAmount > 0
-                ? max(0.0, round(
-                    $chargeableAmount
-                        - \App\Services\SalesAmountCalculator::netAmountForFollowup($pricing, $chargeableAmount),
-                    2
-                ))
-                : 0.0;
-
-            $amount = round($bookingProfit - $applicableFees, 2);
 
             $reviewPending = $charge === null
                 && $latestStatuses->get($lead->id) === LeadFollowup::STATUS_CANCELLED;
@@ -528,10 +513,9 @@ public function productSales(
             $chargeableAmount = (float) $financial['chargeable_revenue'];
             $reviewPending = !empty($financial['cancellation_review_pending']);
 
-            // Achieved sales: the same fee-adjusted, count-once amount used by
-            // Targets, Sales dashboards and notifications (SalesAchievementService).
-            $amount = (float) ($achievements->get((string) $lead->id)['amount'] ?? 0);
         }
+
+        $amount = (float) ($achievements->get((string) $lead->id)['amount'] ?? 0);
 
         $ids = array_values(array_unique(array_map(
             'strval',
@@ -550,6 +534,8 @@ public function productSales(
             $label = 'Product not assigned';
         }
 
+        $eligible = !$ruleEExcluded->has((string) $lead->id);
+
         $addBooking(
             $company,
             $key,
@@ -558,7 +544,8 @@ public function productSales(
             $received,
             $vendorCost,
             $chargeableAmount,
-            $reviewPending
+            $reviewPending,
+            $eligible
         );
 
         $repId = (string) ($lead->representative_user_id ?? '');
@@ -576,7 +563,8 @@ public function productSales(
             $received,
             $vendorCost,
             $chargeableAmount,
-            $reviewPending
+            $reviewPending,
+            $eligible
         );
     }
 
@@ -764,7 +752,6 @@ private function ownerRefundExcludedLeadIds(array $positions): Collection
         ->values();
 }
 
-
 public function filteredProductSales(
     Carbon $month,
     array $filters = [],
@@ -917,6 +904,7 @@ public function filteredProductSales(
             'product' => $row['product'],
             'count' => 0,
             'amount' => 0.0,
+            'eligible_count' => 0,
             'received' => 0.0,
             'vendor_cost' => 0.0,
             'chargeable_amount' => 0.0,
@@ -925,6 +913,7 @@ public function filteredProductSales(
 
             $rows[$key]['count'] += $row['count'];
             $rows[$key]['amount'] += $row['amount'];
+            $rows[$key]['eligible_count'] += (int) ($row['eligible_count'] ?? 0);
 
         $rows[$key]['received'] +=
             (float) ($row['received'] ?? 0);
@@ -960,14 +949,20 @@ public function filteredProductSales(
         array_column($rows, 'amount')
     ), 2);
 
-    $bookings = array_sum(
+    // Shared Sales Summary count vs Owner rule E eligible distinct bookings.
+    $salesBookings = array_sum(
         array_column($rows, 'count')
+    );
+
+    $bookings = array_sum(
+        array_column($rows, 'eligible_count')
     );
 
     // Preserve existing company-level calculations.
     if ($scope === 'company' && !$productKey) {
         $rows = $source['company']['rows'];
         $total = $source['company']['total'];
+        $salesBookings = $source['company']['sales_bookings'];
         $bookings = $source['company']['bookings'];
     }
 
@@ -1037,7 +1032,11 @@ $bookingPercentage = $totalLeads > 0
 
    
 return [
+    // Shared Sales Summary.
     'total' => $total,
+    'sales_bookings' => $salesBookings,
+
+    // Owner Eligible Booking Summary (rule E).
     'bookings' => $bookings,
 
     'received' => $receivedTotal,
@@ -1151,62 +1150,6 @@ private function productAnalyticsLeadCount(
 
     return $count;
 }
-
-    /**
-     * Same series as salesChart, bucketed per calendar month over [start, end].
-     */
-    private function monthlySalesChart(Carbon $start, Carbon $end): array
-    {
-        $buckets = [];
-        for ($month = $start->copy()->startOfMonth(); $month->lte($end); $month->addMonthNoOverflow()) {
-            $next = $month->copy()->addMonthNoOverflow();
-            $buckets[] = [$month->copy(), $next->gt($end) ? $end->copy()->addDay() : $next];
-        }
-
-        $series = function (?array $repIds) use ($buckets): array {
-            return array_map(
-                fn ($bucket) => app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($bucket[0], $bucket[1], $repIds),
-                $buckets
-            );
-        };
-
-        $people = $this->salesPeople();
-
-        return [
-            'days' => array_map(fn ($bucket) => $bucket[0]->format('M Y'), $buckets),
-            'company' => $series(null),
-            'managers' => array_map(fn ($manager) => [
-                'name' => $manager->name,
-                'data' => $series($this->teamRepIds($manager)),
-            ], $this->salesManagers()),
-            'people' => collect($people)->mapWithKeys(fn ($person) => [
-                $person['id'] => ['name' => $person['name'], 'data' => $series([$person['id']])],
-            ])->all(),
-            'people_options' => $people,
-        ];
-    }
-
-    private function dayRange(Carbon $start, Carbon $end): array
-    {
-        $days = [];
-        for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
-            $days[] = $day->format('d M');
-        }
-        return $days;
-    }
-
-    /**
-     * Daily approved booking value attributed by lead owner.
-     * Uses the payment_audit_trail → lead_followups → leads chain, summed by paid_date.
-     */
-    private function dailySales(Carbon $start, Carbon $end, ?array $repIds): array
-    {
-        $series = [];
-        for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
-            $series[] = app(\App\Services\EffectiveCustomerPayments::class)->cashForPeriod($day, $day->copy()->addDay(), $repIds);
-        }
-        return $series;
-    }
 
     private function salesManagers(): array
     {

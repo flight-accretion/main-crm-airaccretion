@@ -21,7 +21,17 @@
             $latest = $latestFollowups[$enquiry->id] ?? null;
             $status = $latest ? $latest->status : null;
             $displayedStatus = ($displayedStatusFollowups[$enquiry->id] ?? null)?->status;
-            $canCreateManualRepeatLead = \App\Models\LeadFollowup::allowsManualRepeatLeadCreation($status);
+            $canCreateManualRepeatLead =
+            \App\Models\Lead::isManualRepeatLeadEligible(
+                $displayedStatus !== null
+                    ? (int) $displayedStatus
+                    : null,
+                in_array(
+                    (string) $enquiry->id,
+                    $repeatEligiblePaymentLeadIds ?? [],
+                    true
+                )
+            );
             $isOverdue = $latest && $latest->next_followup_date && $latest->next_followup_date->lt(now()->startOfDay()) && in_array((int) $status, \App\Models\LeadFollowup::TODAY_FOLLOWUP_MISSED_OPEN_STATUSES, true);
             $score = $enquiry->latestAiScore;
             $temperature = $score && $score->status === 'completed' ? $score->displayTemperature($leadAiScoringSetting) : null;

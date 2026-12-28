@@ -159,7 +159,17 @@ class Wave2PostgresAcceptanceTest extends TestCase
                 ->assertJsonPath('outstanding_balance', 35000 - $approvedReceipts)->assertJsonPath('extra_service_ids', [$new->id]);
         }
         $workspace = $this->get(route('admin.leads.follow-up.create', $lead))->assertOk();
-        $workspace->assertSee('id="workspace-extra-editor" class="lw-edit-panel"', false)->assertDontSee('workspace-extra-dialog')->assertDontSee('showModal()')->assertSee('QA new')->assertSee('35,000.00')->assertDontSee('extra-services-help');
+        $workspace->assertSee('id="workspace-extra-editor" class="lw-edit-panel"', false)->assertDontSee('workspace-extra-dialog')->assertSee('QA new')->assertSee('35,000.00')->assertDontSee('extra-services-help');
+        // The Extra Services editor stays an inline panel (never a modal); the
+        // separate Expand Chat dialog legitimately uses showModal() elsewhere.
+        $extraEditor = $this->extraServicesEditorMarkup($workspace->getContent());
+        $this->assertStringContainsString('workspace-extra-form', $extraEditor);
+        $this->assertStringContainsString("editor.classList.remove('is-open')", $extraEditor);
+        $this->assertStringNotContainsString('showModal()', $extraEditor);
+        $this->assertStringNotContainsString('<dialog', $extraEditor);
+        $workspace->assertSee('id="lead-chat-expand"', false)
+            ->assertSee('<dialog id="lead-chat-dialog"', false)
+            ->assertSee('dialog.showModal();', false);
         $unrelated = $actor->replicate();
         $unrelated->forceFill(['id' => (string) Str::uuid(), 'email' => Str::uuid().'@wave1.invalid'])->saveQuietly();
         $this->actingAs($unrelated)->putJson($url, $payload)->assertForbidden();
@@ -207,6 +217,17 @@ class Wave2PostgresAcceptanceTest extends TestCase
             $this->assertSame($financialBefore[$index], $model->fresh()->getAttributes());
         }
         $this->assertSame($paymentBefore, $payment->fresh()->getAttributes());
+    }
+
+    /** Markup from the inline Extra Services editor up to the end of its own script. */
+    private function extraServicesEditorMarkup(string $html): string
+    {
+        $start = strpos($html, 'id="workspace-extra-editor"');
+        $this->assertNotFalse($start, 'Extra Services editor not rendered.');
+        $end = strpos($html, '</script>', $start);
+        $this->assertNotFalse($end, 'Extra Services editor script not rendered.');
+
+        return substr($html, $start, $end - $start);
     }
 
     public function extraServiceSalesRoles(): array

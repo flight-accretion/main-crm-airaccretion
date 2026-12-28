@@ -463,8 +463,7 @@
                                         <td>{{ $dt($incident->first_failed_at) }}</td>
                                         <td>{{ $dt($incident->last_failed_at) }}</td>
                                         <td>{{ number_format($incident->failure_count) }}</td>
-                                        <td><span class="k-tag {{ $tone($incident->status) }}"
-                                                data-incident-status="{{ $incident->status }}">{{ $incident->status === 'resolved' ? 'Resolved manually' : ucfirst($incident->status) }}</span>
+                                        <td><span class="k-tag {{ $tone($incident->status) }}" data-incident-status="{{ $incident->status }}">{{ $incident->status === 'resolved' ? 'Resolved manually' : ucfirst($incident->status) }}</span>
                                         </td>
                                         <td>{{ $dt($incident->recovered_at ?? $incident->resolved_at) }}</td>
                                         <td class="ah-reason">{{ $safeText($incident->last_error, 160) }}</td>

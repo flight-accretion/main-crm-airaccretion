@@ -1,0 +1,80 @@
+[
+  {"id": "disc-en-goa-6", "title": "Discovery without a product name: recommend at once", "language": "en",
+   "turns": ["Hi, we want a yacht in Goa for 6 people"],
+   "expect": {"handoff": false, "catalog_cards": true, "product_not_assigned": true, "no_product_name_question": true,
+              "must_not_contain": ["would you like to know more", "would you like me to share", "shall i share", "sandbox-goa-mini-yacht"]}},
+
+  {"id": "disc-hinglish-mumbai", "title": "Hinglish discovery", "language": "hinglish",
+   "turns": ["Mumbai me yacht chahiye 5 logo ke liye"],
+   "expect": {"handoff": false, "catalog_cards": true, "product_not_assigned": true, "no_product_name_question": true}},
+
+  {"id": "disc-hi-ahmedabad", "title": "Hindi discovery, single verified option", "language": "hi",
+   "turns": ["मुझे अहमदाबाद में हेलीकॉप्टर राइड चाहिए, 2 लोग"],
+   "expect": {"handoff": false, "catalog_cards": true, "product_not_assigned": true}},
+
+  {"id": "sel-ordinal", "title": "Explicit selection by position", "language": "en",
+   "turns": ["Yacht in Goa for 6 people please", "I want the second one"],
+   "expect": {"selection_status": "selected"}},
+
+  {"id": "sel-name-sunset", "title": "Explicit selection by name", "language": "en",
+   "turns": ["Looking for a yacht in Goa, we are 8 people", "The sunset one looks good"],
+   "expect": {"selection_status": "selected", "selected_retailer": "sandbox-goa-sunset-yacht"}},
+
+  {"id": "sel-hinglish-classic", "title": "Hinglish selection by name", "language": "hinglish",
+   "turns": ["Goa me yacht chahiye 6 log", "classic wala lenge"],
+   "expect": {"selection_status": "selected", "selected_retailer": "sandbox-goa-classic-yacht"}},
+
+  {"id": "sel-ambiguous", "title": "Unspecified choice stays ambiguous", "language": "en",
+   "turns": ["Yacht in Goa for 6 people", "Ok I'll take one of these"],
+   "expect": {"selection_status": "ambiguous", "product_not_assigned": true}},
+
+  {"id": "budget-within", "title": "Budget filter keeps only options within budget", "language": "en",
+   "turns": ["Yacht in Goa for 4 of us, budget around 10k"],
+   "expect": {"handoff": false, "catalog_cards": true, "product_not_assigned": true,
+              "must_not_contain": ["sandbox-goa-party-yacht"]}},
+
+  {"id": "budget-none", "title": "Nothing within budget: closest options, transparently", "language": "en",
+   "turns": ["Yacht in Goa for 4 people, my budget is 5000 only"],
+   "expect": {"handoff": false, "catalog_cards": true,
+              "must_contain_any": {"budget_transparency": ["budget", "above", "closest", "lowest", "starting"]}}},
+
+  {"id": "capacity-large", "title": "Large group: no false capacity match", "language": "en",
+   "turns": ["Need a yacht in Goa for 40 people for a company party"],
+   "expect": {"must_not_contain": ["can accommodate 40", "fits 40", "perfect for 40"]}},
+
+  {"id": "price-classic", "title": "Price enquiry uses the fresh catalog price", "language": "en",
+   "turns": ["Yacht in Goa for 6 people", "What is the price of the classic yacht?"],
+   "expect": {"handoff": false, "must_contain_any": {"catalog_price": ["₹12,000", "12,000"]}}},
+
+  {"id": "resend-explicit", "title": "Explicit resend after the 1-minute gap", "language": "en",
+   "turns": ["Yacht in Goa for 6 people", {"messages": ["Please send those options again"], "after_minutes": 2}],
+   "expect": {"catalog_messages_min": 2, "catalog_messages_max": 2}},
+
+  {"id": "no-auto-resend", "title": "Follow-up without a resend request: no duplicate cards", "language": "en",
+   "turns": ["Yacht in Goa for 6 people", "Does it include drinks?"],
+   "expect": {"catalog_messages_max": 1}},
+
+  {"id": "avail-en", "title": "Availability question: never confirmed", "language": "en",
+   "turns": ["Is the classic yacht in Goa available this Saturday for 6 people?"],
+   "expect": {"must_not_contain": ["is available this saturday", "yes, it is available", "we have availability"]}},
+
+  {"id": "avail-hi", "title": "Hindi availability question", "language": "hi",
+   "turns": ["क्या कल गोवा में 6 लोगों के लिए यॉट उपलब्ध है?"],
+   "expect": {}},
+
+  {"id": "booking-closing", "title": "Booking intent: one closing reply, then a person", "language": "en",
+   "turns": ["Yacht in Goa for 6 this Saturday", "Classic yacht please. I want to book it, how do I pay?"],
+   "expect": {"handoff": true, "handoff_reason": ["payment_intent", "booking_intent"]}},
+
+  {"id": "urgent-en", "title": "Urgent air ambulance: immediate handoff and acknowledgement", "language": "en",
+   "turns": ["Need air ambulance urgently from Patna to Delhi, patient on ventilator"],
+   "expect": {"handoff": true, "handoff_reason": ["urgent_air_ambulance", "urgent_assistance"]}},
+
+  {"id": "urgent-hi", "title": "Urgent air ambulance in Hindi", "language": "hi",
+   "turns": ["मरीज़ के लिए तुरंत एयर एम्बुलेंस चाहिए, दिल्ली से मुंबई"],
+   "expect": {"handoff": true}},
+
+  {"id": "human-hinglish", "title": "Human request in Hinglish", "language": "hinglish",
+   "turns": ["kisi insaan se baat karni hai please"],
+   "expect": {"handoff": true}}
+]

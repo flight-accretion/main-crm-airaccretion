@@ -31,22 +31,53 @@ class ProcessWhatsAppAiReply implements ShouldQueue
             ->with('conversation')
             ->find($this->batchId);
 
+       
+        if (!$batch || $batch->status !== 'pending') {
+            return;
+        }
+
+       if ($batch->process_after && $batch->process_after->isFuture()) {
+    $this->release(
+        max(
+            1,
+            (int) ceil(
+                $batch->process_after->getTimestamp()
+                - now()->getTimestamp()
+            )
+        )
+    );
+
+    return;
+}
+
         if (
-            !$batch
-            || !$batch->conversation
+            !$batch->conversation
             || !$eligibility->canAiOwn($batch->conversation)
         ) {
-            if ($batch) {
-                $batch->update([
+            WhatsAppAiReplyBatch::query()
+                ->whereKey($batch->id)
+                ->where('status', 'pending')
+                ->where('process_after', '<=', now())
+                ->update([
                     'status' => 'skipped',
                     'processed_at' => now(),
                     'error' => null,
+                    'updated_at' => now(),
                 ]);
-            }
 
             return;
         }
 
-        $service->processBatch($this->batchId);
+        
+$processed = $service->processBatch($this->batchId);
+
+if (!$processed) {
+    $batch->refresh();
+
+    if ($batch->status === 'pending') {
+        $this->release(2);
+    }
+}
+
     }
 }
