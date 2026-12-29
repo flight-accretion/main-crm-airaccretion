@@ -90,7 +90,7 @@ class LeadRide extends Model
         });
     }
 
-    private static function latestBusinessStatusSql(string $leads): string
+    public static function latestBusinessStatusSql(string $leads): string
     {
         $activityStatuses = implode(',', array_map('intval', LeadFollowup::FOLLOWUP_ONLY_STATUSES));
 

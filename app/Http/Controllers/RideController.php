@@ -2239,125 +2239,7 @@ if ($lead) {
 
     $vendorRefundData =
         $lead->leadVendorPayments
-            ->map(function ($payment) {
-
-               $totalPaid =
-    (float)
-    $payment
-        ->vendorPayments
-        ->sum('paid_amount');
-
-
-$totalRefunded =
-    (float)
-    $payment
-        ->vendorRefunds
-        ->sum('refund_amount');
-
-        $savedAssessment = $payment->vendorRefunds
-    ->filter(fn ($refund) => round((float) $refund->refund_amount, 2) == 0)
-    ->sortByDesc('created_at')
-    ->first();
-
-$hasActualRefund = $payment->vendorRefunds
-    ->contains(
-        fn ($refund) => round((float) $refund->refund_amount, 2) > 0
-    );
-
-$assessmentFinalized = $savedAssessment
-    && (
-        (int) $savedAssessment->status === VendorRefund::STATUS_COMPLETED
-        || $savedAssessment->completed_at !== null
-    );
-
-return [
-
-    'id' =>
-        $payment->id,
-
-    'vendor_id' =>
-        $payment->vendor_id,
-
-    'vendor_name' =>
-        optional(
-            $payment->vendor
-        )->name
-        ?? 'Vendor',
-
-        'has_refund_history' => $payment->vendorRefunds->isNotEmpty() || $payment->cancellation_amount !== null,
-
-        'assessment_exists' => $savedAssessment !== null
-    && $payment->cancellation_amount !== null,
-
-'assessment_reason' => $savedAssessment?->refund_reason ?? '',
-
-        'assessment_finalized' => $assessmentFinalized,
-
-        'can_edit_cancellation' => $savedAssessment !== null
-            && !$hasActualRefund
-            && !$assessmentFinalized,
-
-'has_actual_refund' => $hasActualRefund,
-
-    /*
-    |--------------------------------------------------------------------------
-    | Original vendor amount from voucher
-    |--------------------------------------------------------------------------
-    */
-
-    'vendor_amount' =>
-        (float)
-        ($payment->total_vendor_service_amount ?? 0),
-
-    /*
-    |--------------------------------------------------------------------------
-    | Actual money already paid to vendor
-    |--------------------------------------------------------------------------
-    */
-
-    'total_paid' =>
-        $totalPaid,
-
-    /*
-    |--------------------------------------------------------------------------
-    | Existing actual refunds
-    |--------------------------------------------------------------------------
-    */
-
-    'total_refunded' =>
-        $totalRefunded,
-
-    /*
-    |--------------------------------------------------------------------------
-    | Current cancellation liability
-    |--------------------------------------------------------------------------
-    */
-
-    'cancellation_amount' =>
-        $payment->cancellation_amount,
-
-    /*
-    |--------------------------------------------------------------------------
-    | Final calculated payable
-    |--------------------------------------------------------------------------
-    */
-
-    'adjusted_vendor_payable' =>
-        $payment->adjusted_vendor_payable,
-
-    /*
-    |--------------------------------------------------------------------------
-    | Money still expected back from vendor
-    |--------------------------------------------------------------------------
-    */
-
-    'refund_due' =>
-        $payment->available_refund,
-
-    'refund_status' =>
-        $payment->vendor_refund_status,
-];
-            })
+            ->map(fn ($payment) => $this->vendorRefundState($payment))
             ->values();
 }
 
@@ -3607,11 +3489,13 @@ return [
 public function sendRefundEmail(
     Request $request,
     $rideId,
-    ?string $transactionId = null
+    ?string $transactionId = null,
+    ?string $noRideLeadId = null
 )
 {
     try {
-        $ride = \App\Models\LeadRide::with([
+        // A booking without a ride record is resolved by its lead.
+        $ride = $noRideLeadId !== null ? null : \App\Models\LeadRide::with([
             'enquiry.client',
             'enquiry.leadFollowups',
             'enquiry.leadVendorPayments.vendor',
@@ -3619,7 +3503,12 @@ public function sendRefundEmail(
             'serviceAddress',
         ])->findOrFail($rideId);
 
-        $lead = $ride->enquiry;
+        $lead = $ride ? $ride->enquiry : Lead::with([
+            'client',
+            'leadFollowups',
+            'leadVendorPayments.vendor',
+            'leadVendorPayments.paymentDetails.service',
+        ])->findOrFail($noRideLeadId);
         $client = $lead?->client;
         if (!$lead || !$client) {
             return response()->json(['success' => false, 'message' => 'Refund lead or customer not found.'], 404);
@@ -3693,7 +3582,7 @@ if ($transactionId !== null) {
         $serviceName = $service?->service ?? $service?->service_name ?? 'N/A';
 
         $serviceDate = 'N/A';
-        if ($ride->from_date) {
+        if ($ride?->from_date) {
             try {
                 $serviceDate = Carbon::parse($ride->from_date)->format('jS F, Y');
             } catch (\Throwable $e) {
@@ -4262,7 +4151,10 @@ if ($transactionId !== null) {
             }
 
             if ($existingRefund) {
-                $existingRefund->update(
+                // A changed amount or reason needs a new approval.
+                app(\App\Services\Rides\LegacyCustomerRefundGuard::class)->updateAssessment(
+                    (string) $followup->lead_id,
+                    $existingRefund,
                     $payload + ['updated_at' => now()]
                 );
 
@@ -4450,9 +4342,18 @@ if ($transactionId !== null) {
     }
 }
 
+/** Same vendor refund save for a cancelled booking that has no ride record. */
+public function saveVendorRefundWithoutRide(Request $request, string $leadId)
+{
+    app(\App\Services\Rides\NoRideRefundService::class)->open($leadId);
+
+    return $this->saveVendorRefundFromRideStatus($request, null, $leadId);
+}
+
 public function saveVendorRefundFromRideStatus(
     Request $request,
-    $rideId
+    $rideId,
+    ?string $noRideLeadId = null
 ) {
     /*
     |--------------------------------------------------------------------------
@@ -4496,10 +4397,11 @@ public function saveVendorRefundFromRideStatus(
             function () use (
                 $request,
                 $rideId,
+                $noRideLeadId,
                 $stage
             ) {
                 // Use the voucher-save lock order before examining vendor liabilities.
-                $rideLeadId = LeadRide::findOrFail($rideId)->lead_id;
+                $rideLeadId = $noRideLeadId ?? LeadRide::findOrFail($rideId)->lead_id;
                 if ($rideLeadId) {
                     Lead::whereKey($rideLeadId)->lockForUpdate()->first();
                 }
@@ -4510,7 +4412,7 @@ public function saveVendorRefundFromRideStatus(
                 |--------------------------------------------------------------------------
                 */
 
-                $ride =
+                $ride = $noRideLeadId !== null ? null :
                     LeadRide::query()
                         ->lockForUpdate()
                         ->findOrFail(
@@ -4525,6 +4427,8 @@ public function saveVendorRefundFromRideStatus(
                 */
 
                 $lead =
+                    ($noRideLeadId !== null ? Lead::find($noRideLeadId) : null)
+                    ??
                     $ride->enquiry
                     ??
                     $ride->lead
@@ -4540,12 +4444,14 @@ public function saveVendorRefundFromRideStatus(
                     ]);
                 }
 
-                $latestFollowupStatus = LeadFollowup::query()
-                    ->where('lead_id', $lead->id)
-                    ->latest('created_at')
-                    ->value('status');
-
-                if ((int) $latestFollowupStatus !== LeadFollowup::STATUS_CANCELLED) {
+                // Displayed business status: a later Sales/Close follow-up is
+                // activity only and does not un-cancel the booking.
+                // After completion only receipts against an approved assessment
+                // are accepted (checked below); the ride status never changes here.
+                $statusService = app(\App\Services\LeadStatusTransitionService::class);
+                $receiptAfterCompletion = $stage === 'refund'
+                    && $statusService->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED;
+                if (!$receiptAfterCompletion && !$statusService->currentCancelledFollowup($lead)) {
                     throw ValidationException::withMessages([
                         'ride' => 'Ride must be cancelled before recording a vendor cancellation or refund.',
                     ]);
@@ -4614,6 +4520,16 @@ public function saveVendorRefundFromRideStatus(
                     ]);
                 }
 
+                if ($receiptAfterCompletion) {
+                    $openApproval = \App\Support\RefundApproval::aggregate(VendorRefund::query()
+                        ->where('lead_vendor_payment_id', $leadVendorPayment->id)
+                        ->where(fn ($open) => $open->whereNull('status')->orWhere('status', '!=', VendorRefund::STATUS_COMPLETED))
+                        ->pluck('approval_status'));
+                    if ($reason = \App\Support\RefundApproval::blockReasonForStatus($openApproval, true)) {
+                        throw ValidationException::withMessages(['stage' => $reason]);
+                    }
+                }
+
                 if ($stage === 'cancellation' && VendorRefund::query()
                     ->where('lead_vendor_payment_id', $leadVendorPayment->id)
                     ->where('refund_amount', '>', 0)
@@ -4623,7 +4539,12 @@ public function saveVendorRefundFromRideStatus(
                     ]);
                 }
 
-               if ($stage === 'cancellation' && $savedCancellation && (
+                // The legacy single-submit form also rewrites the saved row when no
+                // money is recorded with it.
+                $rewritesSavedRow = $stage === 'cancellation'
+                    || ($stage === 'legacy' && round((float) $request->refund_amount, 2) <= 0);
+
+               if ($rewritesSavedRow && $savedCancellation && (
                 (int) $savedCancellation->status === VendorRefund::STATUS_COMPLETED
                 || $savedCancellation->completed_at !== null
             )) {
@@ -4811,13 +4732,8 @@ public function saveVendorRefundFromRideStatus(
                     );
 
 
-                if (
-                    $submittedRefundAmount
-                    >
-                    $calculatedRefundAmount
-                    +
-                    0.01
-                ) {
+                // Both sides are rounded to paise; a receipt never exceeds the balance.
+                if ((int) round($submittedRefundAmount * 100) > (int) round($calculatedRefundAmount * 100)) {
 
                     throw ValidationException::withMessages([
                         'refund_amount' =>
@@ -4993,17 +4909,17 @@ public function saveVendorRefundFromRideStatus(
                         || trim((string) $existingVendorSettlement->refund_reason)
                             !== trim((string) $request->refund_reason);
 
-                    $vendorApprovalReset = $stage === 'cancellation'
-                        && $vendorAssessmentChanged
-                        && \App\Support\RefundApproval::available('vendor_refunds')
-                        && in_array(
-                            $existingVendorSettlement->approval_status,
-                            [
-                                \App\Support\RefundApproval::APPROVED,
-                                \App\Support\RefundApproval::REJECTED,
-                            ],
-                            true
-                        );
+                    // Assessments stay editable only while a refund is due on them.
+                    if ($vendorAssessmentChanged && !$hasActualRefund
+                        && round($totalPaid - (float) $existingVendorSettlement->cancellation_amount, 2) <= 0) {
+                        throw ValidationException::withMessages([
+                            'stage' => 'No Refund Required. Cancellation cannot be edited because no vendor refund is due on it.',
+                        ]);
+                    }
+
+                    $vendorApprovalReset = $vendorAssessmentChanged
+                        ? \App\Support\RefundApproval::resetAttributes($existingVendorSettlement)
+                        : [];
 
                     if ($vendorApprovalReset) {
                         $oldVendorRefundValues['approval_status'] =
@@ -5020,8 +4936,7 @@ public function saveVendorRefundFromRideStatus(
                                 $leadVendorPayment->vendor_id,
 
                             'ride_id' =>
-                                $ride->id,
-
+                                $ride?->id,
                             'cancellation_amount' =>
                                 $cancellationAmount,
 
@@ -5068,14 +4983,7 @@ public function saveVendorRefundFromRideStatus(
                             ] = false;
                         }
 
-                        if ($vendorApprovalReset) {
-                        $settlementPayload['approval_status'] =
-                            \App\Support\RefundApproval::PENDING;
-
-                        $settlementPayload['approval_note'] = null;
-                        $settlementPayload['approval_decided_by'] = null;
-                        $settlementPayload['approval_decided_at'] = null;
-                    }
+                        $settlementPayload = array_merge($settlementPayload, $vendorApprovalReset);
 
 
                         $existingVendorSettlement
@@ -5240,8 +5148,17 @@ public function saveVendorRefundFromRideStatus(
                 |--------------------------------------------------------------------------
                 */
 
+                // The decision covers the assessment: a receipt against the unchanged
+                // assessment carries it, so an approval is not asked for again.
+                $assessmentDecision = $stage === 'refund'
+                    && \App\Support\RefundApproval::available('vendor_refunds')
+                    && in_array($savedCancellation->approval_status, [\App\Support\RefundApproval::APPROVED, \App\Support\RefundApproval::REJECTED], true)
+                    && trim((string) $savedCancellation->refund_reason) === trim((string) $request->refund_reason)
+                        ? $savedCancellation->only(['approval_status', 'approval_note', 'approval_decided_by', 'approval_decided_at'])
+                        : [];
+
                 $vendorRefund =
-                    VendorRefund::create([
+                    VendorRefund::create($assessmentDecision + [
 
                         'lead_id' =>
                             $lead->id,
@@ -5253,8 +5170,7 @@ public function saveVendorRefundFromRideStatus(
                             $leadVendorPayment->vendor_id,
 
                         'ride_id' =>
-                            $ride->id,
-
+                            $ride?->id,
                         'cancellation_amount' =>
                             $cancellationAmount,
 
@@ -5419,6 +5335,7 @@ public function saveVendorRefundFromRideStatus(
                         'vendor_id' => $vendorRefund->vendor_id,
                         'amount' => $vendorRefund->refund_amount,
                         'status' => $vendorRefund->status,
+                        'approval_status' => $vendorRefund->approval_status,
                     ],
                     [
                         'lead_id' => $lead->id,
@@ -5923,5 +5840,147 @@ private function formatNotificationDate($value): string
             ->sum('paid_amount');
 
         return max(0, $totalAmount - (float) $totalReceived);
+    }
+
+    /** Vendor refund figures and locks for one vendor payment, shared by Ride Status and the no-ride refund page. */
+    public function vendorRefundState($payment): array
+    {
+               $totalPaid =
+    (float)
+    $payment
+        ->vendorPayments
+        ->sum('paid_amount');
+
+
+$totalRefunded =
+    (float)
+    $payment
+        ->vendorRefunds
+        ->sum('refund_amount');
+
+        $savedAssessment = $payment->vendorRefunds
+    ->filter(fn ($refund) => round((float) $refund->refund_amount, 2) == 0)
+    ->sortByDesc('created_at')
+    ->first();
+
+$hasActualRefund = $payment->vendorRefunds
+    ->contains(
+        fn ($refund) => round((float) $refund->refund_amount, 2) > 0
+    );
+
+$assessmentFinalized = $savedAssessment
+    && (
+        (int) $savedAssessment->status === VendorRefund::STATUS_COMPLETED
+        || $savedAssessment->completed_at !== null
+    );
+
+// Same conditions the save endpoint enforces, so the button and the server agree.
+$cancellationLockReason = null;
+if ($hasActualRefund) {
+    $cancellationLockReason = 'Cancellation is locked because money received from this vendor is already recorded.';
+} elseif ($assessmentFinalized) {
+    $cancellationLockReason = 'This vendor refund is completed and protected. A correction needs an authorized process.';
+} elseif ($savedAssessment && ($savedAssessment->refund_proof || $savedAssessment->refund_type)) {
+    $cancellationLockReason = 'Cancellation is locked because payment evidence is attached to it.';
+} elseif ($savedAssessment && $payment->vendor_refund_due <= 0) {
+    $cancellationLockReason = 'No Refund Required. Cancellation is locked because no vendor refund is due on it.';
+}
+
+$openVendorRefunds = $payment->vendorRefunds
+    ->filter(fn ($refund) => (int) $refund->status !== VendorRefund::STATUS_COMPLETED);
+$vendorApproval = \App\Support\RefundApproval::aggregate($openVendorRefunds->pluck('approval_status'));
+
+return [
+
+    'id' =>
+        $payment->id,
+
+    'approval_status' => $vendorApproval,
+    'approval_label' => $vendorApproval ? \App\Support\RefundApproval::label($vendorApproval) : null,
+    'refund_completed' => $payment->vendorRefunds->isNotEmpty() && $openVendorRefunds->isEmpty(),
+    'has_open_receipt' => $openVendorRefunds->contains(fn ($refund) => round((float) $refund->refund_amount, 2) > 0),
+    'cancellation_lock_reason' => $cancellationLockReason,
+
+    'vendor_id' =>
+        $payment->vendor_id,
+
+    'vendor_name' =>
+        optional(
+            $payment->vendor
+        )->name
+        ?? 'Vendor',
+
+        'has_refund_history' => $payment->vendorRefunds->isNotEmpty() || $payment->cancellation_amount !== null,
+
+        'assessment_exists' => $savedAssessment !== null
+    && $payment->cancellation_amount !== null,
+
+'assessment_reason' => $savedAssessment?->refund_reason ?? '',
+
+        'assessment_finalized' => $assessmentFinalized,
+
+        'can_edit_cancellation' => $savedAssessment !== null
+            && $cancellationLockReason === null,
+
+'has_actual_refund' => $hasActualRefund,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Original vendor amount from voucher
+    |--------------------------------------------------------------------------
+    */
+
+    'vendor_amount' =>
+        (float)
+        ($payment->total_vendor_service_amount ?? 0),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Actual money already paid to vendor
+    |--------------------------------------------------------------------------
+    */
+
+    'total_paid' =>
+        $totalPaid,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Existing actual refunds
+    |--------------------------------------------------------------------------
+    */
+
+    'total_refunded' =>
+        $totalRefunded,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Current cancellation liability
+    |--------------------------------------------------------------------------
+    */
+
+    'cancellation_amount' =>
+        $payment->cancellation_amount,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Final calculated payable
+    |--------------------------------------------------------------------------
+    */
+
+    'adjusted_vendor_payable' =>
+        $payment->adjusted_vendor_payable,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Money still expected back from vendor
+    |--------------------------------------------------------------------------
+    */
+
+    'refund_due' =>
+        $payment->available_refund,
+
+    'refund_status' =>
+        $payment->vendor_refund_status,
+];
     }
 }

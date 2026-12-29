@@ -12,9 +12,13 @@ use App\Models\Service;
 use App\Models\ExtraService;
 use App\Models\Voucher;
 use App\Models\Invoice;
-use App\Models\VendorPayment;
-use App\Models\OperationCase;
-use App\Services\Operations\OperationCaseService;
+use App\Services\LeadStatusTransitionService;
+use App\Services\Operations\RefundCaseCompletionService;
+use App\Services\Reports\ProfitLossSummaryService;
+use App\Services\Rides\LegacyCustomerRefundGuard;
+use App\Support\RefundApproval;
+use App\Support\RefundRideLink;
+use App\Support\ServiceDate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -73,7 +77,8 @@ class RefundController extends Controller
             // Apply filters
             if ($serviceDate) {
                 $query->whereHas('enquiry.rideSegments', function ($q) use ($serviceDate) {
-                    $q->whereDate('from_date', $serviceDate);
+                    $q->whereDate('from_date', $serviceDate)
+                        ->where(fn ($dated) => $dated->whereNull('is_tba')->orWhere('is_tba', false));
                 });
             }
 
@@ -199,10 +204,15 @@ $requestedStatus = $request->input(
     'pending'
 );
 
-            $actionableRefunds = $requestedStatus === 'complete'
-                ? null
-                : app(\App\Services\Operations\RefundSummaryService::class)
-                    ->actionableCustomerRefunds($rides->pluck('id'));
+            if (!in_array($requestedStatus, ['pending', 'rejected', 'complete'], true)) {
+                $requestedStatus = 'pending';
+            }
+            $refundSummaryService = app(\App\Services\Operations\RefundSummaryService::class);
+            $actionableRefunds = match ($requestedStatus) {
+                'complete' => null,
+                'rejected' => $refundSummaryService->rejectedCustomerRefunds($rides->pluck('id')),
+                default => $refundSummaryService->actionableCustomerRefunds($rides->pluck('id')),
+            };
 
             // Transform data for refund notes
             $refundsData = [];
@@ -377,12 +387,8 @@ if (!$existingRefund) {
 
 
                 // Get service date from first ride segment if available
-                $serviceDateValue = null;
-                if ($lead && $lead->rideSegments && $lead->rideSegments->count() > 0) {
-                    $serviceDateValue = $lead->rideSegments->first()->from_date;
-                } else {
-                    $serviceDateValue = $ride->from_date;
-                }
+                $serviceDateInfo = ServiceDate::forLead($lead);
+
                 // try to find voucher and invoice for this lead
                 $invoiceIdValue = null;
                 try {
@@ -408,7 +414,27 @@ if (!$existingRefund) {
                     \App\Services\Rides\CustomerRefundWorkflowService::cents($receivedAmount)
                 );
 
+                $rideCompleted = app(LeadStatusTransitionService::class)
+                    ->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED;
+                $isOpenLegacy = !$customerSettlement && $requestedStatus !== 'complete';
+                // Same check the mark-as-done endpoint runs.
+                $completionBlock = $isOpenLegacy
+                    ? app(LegacyCustomerRefundGuard::class)->completionBlock((string) $lead->id, $existingRefund, $rideCompleted)
+                    : null;
+
                 $refundsData[] = [
+                    'completion_block' => $completionBlock['message'] ?? null,
+                    'can_decide' => $requestedStatus !== 'complete'
+                        && RefundApproval::available('lead_refunds')
+                        // Records from before approval tracking need a decision only
+                        // when the ride was completed before the refund was paid.
+                        && ($existingRefund->approval_status !== null || $rideCompleted),
+                    'ride_status_url' => $customerSettlement && $requestedStatus !== 'complete'
+                        ? RefundRideLink::url((string) $lead->id, RefundRideLink::CUSTOMER)
+                        : null,
+                    'ride_completed' => $rideCompleted,
+                    'has_ride' => $lead->rideSegments->isNotEmpty(),
+                    'service_date_label' => $serviceDateInfo['label'],
                     'refund_assessed' => $refundPosition['assessed'],
                     'refund_paid' => $refundPosition['paid'],
                     'refund_outstanding' => $refundPosition['outstanding'],
@@ -421,7 +447,7 @@ if (!$existingRefund) {
                     'client_email' => $client ? $client->email : 'N/A',
                     'contact_number' => $client ? $client->contact_number : 'N/A',
                     'staff_name' => $staffName,
-                    'service_date' => $serviceDateValue,
+                    'service_date' => $serviceDateInfo['date'],
                     'service_names' => implode(', ', $serviceNames),
                     'product_names' => collect($lead?->product_ids_array ?? [])->map(fn ($id) => $refundProducts[$id] ?? null)->filter()->implode(', '),
                     'pending_since' => $existingRefund?->created_at,
@@ -455,9 +481,8 @@ if (!$existingRefund) {
 
             
             //dd($refundsData);
-            // Apply refund status filter: request param 'refund_status' can be 'pending' or 'complete'
-            // By default show pending refunds so Accounts / Operations can process them first
-            $requestedStatus = $request->input('refund_status', 'pending');
+            // Default: pending, so Accounts / Operations process them first. Rejected
+            // refunds are pending by status and have their own tab.
 
            if ($requestedStatus === 'complete') {
                 $refundsData = array_filter(
@@ -543,7 +568,8 @@ if (!$existingRefund) {
                 'enquiry.leadFollowups' => function ($query) {
                     $query->where('status', 2)->orderByDesc('created_at');
                 },
-                'enquiry.rideSegments'
+                'enquiry.rideSegments',
+                'enquiry.leadVendorPayments.vendor',
             ])->find($followupId);
 
             if (!$followup) {
@@ -682,11 +708,12 @@ if (!$existingRefund) {
 
             
 
-            $vendorPaid = VendorPayment::query()
-                ->whereIn('status', VendorPayment::PROCESSED_STATUSES)
-                ->whereHas('leadVendorPayment', fn ($query) => $query->where('lead_id', $lead->id))
-                ->sum('paid_amount');
-            $bookingProfitLoss = round($receivedAmount - (float) $vendorPaid, 2);
+            // Same Booking Profit as the P&L report and Owner Dashboard.
+            $profitFollowup = LeadFollowup::latestPricingSnapshot((string) $lead->id)
+                ?? $lead->leadFollowups()->orderByDesc('created_at')->orderByDesc('id')->first()
+                ?? $followup;
+            $bookingProfitLoss = app(ProfitLossSummaryService::class)
+                ->forFollowup($profitFollowup)['booking_profit'];
 
             // Prefer original_amount saved on an existing refund for display if present
             if ($existingRefund && !empty($existingRefund->original_amount)) {
@@ -713,8 +740,34 @@ if (
     }
 }
 
+            $rideCompleted = app(LeadStatusTransitionService::class)
+                ->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED;
+            $guard = app(LegacyCustomerRefundGuard::class);
+            $isExceptional = $existingRefund && $guard->isExceptional($existingRefund);
+            $editLock = $this->legacyEditLock($existingRefund, $settlementSnapshot !== null, $rideCompleted, $isExceptional);
+            if ($settlementSnapshot !== null && $allRides->isEmpty()) {
+                $editLock = 'This refund is assessed and paid on its own refund page. The details below are read-only.';
+            }
+
             $response = [
                 'refund_settlement' => $settlementSnapshot,
+                'is_two_step' => $settlementSnapshot !== null,
+                'has_ride' => $allRides->isNotEmpty(),
+                'ride_status_url' => $settlementSnapshot
+                    ? RefundRideLink::url((string) $lead->id, RefundRideLink::CUSTOMER)
+                    : null,
+                'edit_lock' => $editLock,
+                'amount_lock' => !$editLock && $rideCompleted && !$isExceptional
+                    ? 'The ride is completed. The amount and reason are locked; add the payment details and proof.'
+                    : null,
+                'is_exceptional' => $isExceptional,
+                'refund_cap' => $isExceptional
+                    ? $guard->exceptionalCapCents((string) $lead->id, $existingRefund) / 100
+                    : null,
+                'completion_block' => $existingRefund && !$settlementSnapshot
+                    ? ($guard->completionBlock((string) $lead->id, $existingRefund, $rideCompleted)['message'] ?? null)
+                    : null,
+                'booking_status' => $rideCompleted ? 'Ride Completed' : ($isExceptional ? 'Excess Payment' : 'Cancelled'),
                 'ride' => [
                     'id' => $followup->id,
                     'lead_id' => $followup->lead_id,
@@ -730,6 +783,7 @@ if (
                         'to_date' => $ride->to_date ? $ride->to_date->format('d-m-Y H:i') : null,
                         'from_place' => $ride->from_place,
                         'to_place' => $ride->to_place,
+                        'is_tba' => (bool) $ride->is_tba,
                     ];
                 }),
                 'client' => [
@@ -754,7 +808,9 @@ if (
                     'refund_reason' => $existingRefund->refund_reason,
                     'refund_proof' => $existingRefund->refund_proof,
                     'remarks' => $existingRefund->remarks,
-                    'status' => $existingRefund->status ?? 0
+                    'status' => $existingRefund->status ?? 0,
+                    'approval_status' => $existingRefund->approval_status,
+                    'approval_label' => RefundApproval::label($existingRefund->approval_status),
                 ] : null,
                 'followup_id' => $followup->id,
                 'payment_history' => $paymentHistory
@@ -788,6 +844,14 @@ if (
                 return response()->json(['success' => false, 'message' => 'Forbidden: insufficient permissions'], 403);
             }
 
+            // An existing Exceptional Dashboard refund returns excess cash of a
+            // booking that is not cancelled. It is capped by the approved excess
+            // (LegacyCustomerRefundGuard), not by the booking value.
+            $isExceptional = $this->isExistingExceptionalRefund(
+                $request->input('followup_id'),
+                $request->input('refund_id')
+            );
+
             // Base rules
            $rules = [
             'followup_id' => 'required|string',
@@ -810,7 +874,7 @@ if (
             // Accounts, Operations (or admin) can edit refund amount and reason
             if ($isAccounts || $isOperations || $isAdmin) {
                 // Ensure refund_amount is not greater than original_amount
-                $rules['refund_amount'] = 'required|numeric|min:0|lte:original_amount';
+                $rules['refund_amount'] = 'required|numeric|min:0' . ($isExceptional ? '' : '|lte:original_amount');
                 $rules['refund_reason'] = 'nullable|string';
 
                 $messages['refund_amount.required'] = 'Please enter the refund amount.';
@@ -863,7 +927,7 @@ if (
                 return response()->json(['success' => false, 'message' => 'Followup not found'], 404);
             }
 
-            if ((int) $followup->status !== 2) {
+            if ((int) $followup->status !== 2 && !$isExceptional) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Refund can only be created for cancelled followups.',
@@ -938,13 +1002,12 @@ $response = \Illuminate\Support\Facades\DB::transaction(
         $isAccounts,
         $isOperations,
         $isAdmin,
+        $isExceptional,
         $currentRole,
         &$refundProofPath
     ) {
         $lead = \App\Models\Lead::query()->whereKey($followup->lead_id)->lockForUpdate()->firstOrFail();
-        if (app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED) {
-            return response()->json(['success' => false, 'message' => 'Saved refund history is read-only while the ride is completed.'], 409);
-        }
+        $rideCompleted = !$isExceptional && app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED;
 
         // Recheck settlement AFTER acquiring the lock.
         if (
@@ -1010,6 +1073,26 @@ if ($selectedRefundId) {
     $existingRefund = $existingRefunds->first();
 }
 
+        // After the ride is completed an approved refund can still receive its payment
+        // details and proof; its amount and reason are final.
+        if ($rideCompleted && (
+            !$existingRefund
+            || RefundApproval::blockReason($existingRefund, true) !== null
+            || app(LegacyCustomerRefundGuard::class)->assessmentChanged($existingRefund, array_intersect_key(
+                $request->all(),
+                array_flip($isAccounts ? ['refund_amount', 'refund_reason'] : ['original_amount', 'refund_amount', 'refund_reason'])
+            ))
+        )) {
+            return response()->json(['success' => false, 'message' => 'Saved refund history is read-only while the ride is completed.'], 409);
+        }
+
+        if ($isExceptional && !$existingRefund) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Refund can only be created for cancelled followups.',
+            ], 422);
+        }
+
         // Protect the exact refund being edited.
             // A different completed sibling must not block an open refund.
             if (
@@ -1045,7 +1128,7 @@ if ($selectedRefundId) {
             // may never exceed current effective approved customer cash.
             // Operations/Admin own Original Amount; Accounts saves are checked
             // against the stored assessment.
-            $guardOriginal = ($isOperations || $isAdmin)
+            $guardOriginal = ($isOperations || $isAdmin) && !$isExceptional
                 ? $request->original_amount
                 : ($existingRefund?->original_amount ?? $request->original_amount);
             $guardError = app(\App\Services\Rides\LegacyCustomerRefundGuard::class)->saveError(
@@ -1065,7 +1148,8 @@ if ($selectedRefundId) {
             // Build update/create payload only with allowed fields for the current role
             $payload = [];
 
-            if ($isOperations || $isAdmin) {
+            // The booking value of an exceptional refund is not editable.
+            if (($isOperations || $isAdmin) && !$isExceptional) {
                 $payload['original_amount'] = $request->original_amount;
             }
 
@@ -1095,7 +1179,13 @@ if ($selectedRefundId) {
             if ($existingRefund) {
                 Log::info('Updating existing refund', ['refund_id' => $existingRefund->id, 'role' => $currentRole]);
                 if (!empty($payload)) {
-                    $existingRefund->update($payload + ['updated_at' => now()]);
+                    // Refund method, date and proof are payment details; only a
+                    // changed amount or reason needs a new approval.
+                    app(LegacyCustomerRefundGuard::class)->updateAssessment(
+                        (string) $followup->lead_id,
+                        $existingRefund,
+                        $payload + ['updated_at' => now()]
+                    );
                 }
 
                 Log::info('Refund updated successfully', ['refund_id' => $existingRefund->id]);
@@ -1260,6 +1350,37 @@ if ($selectedRefundId) {
             request()->boolean('preview') ? 'inline' : 'attachment'
         );
     }
+    /** True only for a saved refund on a booking that was not cancelled. */
+    private function isExistingExceptionalRefund($followupId, $refundId): bool
+    {
+        if (!is_string($followupId) || !is_string($refundId) || !Str::isUuid($refundId)) {
+            return false;
+        }
+
+        $refund = LeadRefund::with('leadFollowup')
+            ->whereKey($refundId)
+            ->where('lead_followup_id', $followupId)
+            ->first();
+
+        return $refund !== null && app(LegacyCustomerRefundGuard::class)->isExceptional($refund);
+    }
+
+    /** Why the Refund Queue form is read-only, or null when it can be saved. */
+    private function legacyEditLock(?LeadRefund $refund, bool $twoStep, bool $rideCompleted, bool $exceptional): ?string
+    {
+        if ($twoStep) {
+            return 'This refund is assessed and paid in Ride Status. The details below are read-only.';
+        }
+        if ($refund && (int) $refund->status === 2) {
+            return 'This refund is completed and protected. A correction needs an authorized process.';
+        }
+        if ($rideCompleted && !$exceptional && (!$refund || RefundApproval::blockReason($refund, true) !== null)) {
+            return 'The ride is completed, so the saved refund details are read-only until the refund is approved.';
+        }
+
+        return null;
+    }
+
         /**
          * Check whether this refund is controlled by the
          * customer two-step settlement workflow.
@@ -1304,9 +1425,6 @@ if ($selectedRefundId) {
 
                 // Shared locking with the two-step workflow.
                 $lead = \App\Models\Lead::whereKey($leadId)->lockForUpdate()->firstOrFail();
-                if (app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED) {
-                    return response()->json(['success' => false, 'message' => 'Processing this refund requires an Accounts decision because the ride is completed.'], 409);
-                }
 
                 $refund = LeadRefund::whereKey($refundId)
                     ->lockForUpdate()
@@ -1322,52 +1440,39 @@ if ($selectedRefundId) {
                     ], 409);
                 }
 
-                // Duplicate completion, stale assessment (cash fell after the
-                // assessment) and over-refund are rejected by the shared guard.
-                $guardError = app(\App\Services\Rides\LegacyCustomerRefundGuard::class)
-                    ->completionError((string) $leadId, $refund);
-                if ($guardError) {
+                // Approval, duplicate completion, stale assessment (cash fell
+                // after it), over-refund, required details and proof.
+                $rideCompleted = app(LeadStatusTransitionService::class)
+                    ->displayedBusinessStatus($lead) === LeadFollowup::STATUS_RIDE_COMPLETED;
+                $block = app(LegacyCustomerRefundGuard::class)
+                    ->completionBlock((string) $leadId, $refund, $rideCompleted);
+
+                if ($block) {
                     return response()->json([
                         'success' => false,
-                        'message' => $guardError,
-                    ], (int) $refund->status === 2 ? 409 : 422);
+                        'message' => $block['message'],
+                    ], $block['code']);
                 }
 
-                foreach (
-                    [
-                        'refund_amount',
-                        'refund_reason',
-                        'refund_type',
-                        'refund_date',
-                    ] as $field
-                ) {
-                    if (
-                        $refund->{$field} === null
-                        || $refund->{$field} === ''
-                    ) {
-                        return response()->json([
-                            'success' => false,
-                            'message' =>
-                                'Refund amount, reason, type, and date are required before marking done.',
-                        ], 422);
-                    }
-                }
-
-                if (
-                    (float) $refund->refund_amount > 0
-                    && empty($refund->refund_proof)
-                ) {
-                    return response()->json([
-                        'success' => false,
-                        'message' =>
-                            'Refund proof is required before marking a paid refund done.',
-                    ], 422);
-                }
+                $oldStatus = $refund->status;
 
                 $refund->update([
                     'status' => 2,
                     'updated_at' => now(),
                 ]);
+
+                app(\App\Services\ActivityAuditService::class)->record(
+                    'customer_refund',
+                    'marked_done',
+                    $refund,
+                    ['status' => $oldStatus],
+                    ['status' => $refund->status],
+                    [
+                        'lead_id' => $leadId,
+                        'client_id' => $lead->client_id,
+                        'lead_followup_id' => $refund->lead_followup_id,
+                    ]
+                );
 
                 return $refund;
             },
@@ -1414,10 +1519,6 @@ if ($selectedRefundId) {
 private function closeOperationsRefundCase(LeadRefund $refund): void
 {
     try {
-        if (!Schema::hasTable('operation_cases')) {
-            return;
-        }
-
         $actor = auth()->user();
 
         if (!$actor) {
@@ -1437,37 +1538,9 @@ private function closeOperationsRefundCase(LeadRefund $refund): void
             return;
         }
 
-        // Do not close a shared Operations refund case
-        // while other customer refunds remain pending.
-        $hasPendingCustomerRefunds = LeadRefund::query()
-            ->whereHas('leadFollowup', function ($query) use ($leadId) {
-                $query->where('lead_id', $leadId);
-            })
-            ->where('status', '!=', 2)
-            ->whereIn('status', [0, 1])
-            ->exists();
-
-        if ($hasPendingCustomerRefunds) {
-            return;
-        }
-
-        // Find the most recent open Operations refund case.
-        $case = OperationCase::query()
-            ->where('lead_id', $leadId)
-            ->where('type', OperationCase::TYPE_REFUND)
-            ->whereNull('completed_at')
-            ->orderByDesc('opened_at')
-            ->orderByDesc('id')
-            ->first();
-
-        if (!$case) {
-            return;
-        }
-
-        // Reuse existing service to preserve case
-        // completion, assignment and activity history.
-        app(OperationCaseService::class)->complete(
-            $case,
+        // The case is shared with the vendor refund of this booking.
+        app(RefundCaseCompletionService::class)->completeIfSettled(
+            (string) $leadId,
             $actor,
             'Customer refund completed.'
         );
@@ -1540,6 +1613,11 @@ private function closeOperationsRefundCase(LeadRefund $refund): void
             ->lockForUpdate()
             ->firstOrFail();
 
+        // The proof of a completed payment is history and stays in place.
+        if ((int) $lockedRefund->status === 2) {
+            return null;
+        }
+
         // Recheck after locking.
         if ($this->isTwoStepCustomerRefund($lockedRefund)) {
             return false;
@@ -1555,6 +1633,13 @@ private function closeOperationsRefundCase(LeadRefund $refund): void
     },
     3
 );
+
+if ($updated === null) {
+    return response()->json([
+        'success' => false,
+        'message' => 'This refund is completed, so its payment proof is protected and cannot be removed.',
+    ], 409);
+}
 
 if (!$updated) {
     return response()->json([
@@ -1817,13 +1902,8 @@ if (!$updated) {
                 $originalInvoice = Invoice::where('voucher_id', $voucher->id)->first();
             }
 
-            // Generate refund invoice ID if not already generated
-            if (!$refund->refund_invoice_id) {
-                $refundInvoiceId = $this->generateRefundInvoiceId();
-                $refund->update(['refund_invoice_id' => $refundInvoiceId]);
-            }
-
-            // Get comprehensive refund data
+            // Read-only: a refund invoice number is assigned only when the
+            // invoice PDF is generated or downloaded.
             $refundData = $this->getRefundInvoiceData($refund, $voucher, $originalInvoice);
 
             Log::info("Refund invoice HTML preview generated successfully for refund: " . $refund->id);

@@ -54,17 +54,36 @@ class RefundSummaryService
         });
 }
 
-    /**
-     * Pending customer refunds from the same eligible set
-     * used by the Customer Refunds listing.
-     */
-    public function pendingCustomerRefunds()
+    /** Open customer refunds with money still owed, excluding rejected ones. */
+    public function actionableCustomerRefunds(?Collection $followupIds = null): Collection
     {
-        return $this->visibleCustomerRefunds()
-            ->whereIn('status', [0, 1]);
+        return $this->openCustomerRefunds($followupIds)
+            ->reject(fn (LeadRefund $refund) => $refund->approval_status === RefundApproval::REJECTED);
     }
 
-    public function actionableCustomerRefunds(?Collection $followupIds = null): Collection
+    /** Rejected customer refunds that still need a decision or reassessment. */
+    public function rejectedCustomerRefunds(?Collection $followupIds = null): Collection
+    {
+        return $this->openCustomerRefunds($followupIds)
+            ->filter(fn (LeadRefund $refund) => $refund->approval_status === RefundApproval::REJECTED);
+    }
+
+    /**
+     * Count, outstanding amount and oldest date of the same rows the Refund
+     * Queue lists as pending.
+     */
+    public function pendingCustomerRefundTotals(): array
+    {
+        $refunds = $this->actionableCustomerRefunds();
+
+        return [
+            'count' => $refunds->count(),
+            'amount' => round((float) $refunds->sum('outstanding_amount'), 2),
+            'oldest' => $refunds->min('created_at'),
+        ];
+    }
+
+    private function openCustomerRefunds(?Collection $followupIds): Collection
     {
         $visible = $this->visibleCustomerRefunds()->whereHas('leadFollowup')
             ->when($followupIds !== null, fn ($query) => $query->whereIn('lead_followup_id', $followupIds))
@@ -86,15 +105,18 @@ class RefundSummaryService
                     ? $refunds->firstWhere('id', $settlement->lead_refund_id)
                     : $refunds->first();
 
-                if (!$refund || $refund->approval_status === RefundApproval::REJECTED) {
+                if (!$refund) {
                     return null;
                 }
 
                 $position = $workflow->position($refund, $settlement);
 
-                return in_array($position['numeric_status'], [0, 1], true) && $position['outstanding'] > 0
-                    ? $refund
-                    : null;
+                if (!in_array($position['numeric_status'], [0, 1], true) || $position['outstanding'] <= 0) {
+                    return null;
+                }
+
+                // Read-only display value; the model is never saved from here.
+                return $refund->setAttribute('outstanding_amount', $position['outstanding']);
             })->filter();
     }
 
@@ -159,9 +181,9 @@ class RefundSummaryService
             && RefundApproval::available('vendor_refunds')
         ) {
             // Count customer refunds awaiting approval.
-          $customerWaiting = $this->pendingCustomerRefunds()
-        ->where('approval_status', RefundApproval::PENDING)
-        ->count();
+            $customerWaiting = $this->actionableCustomerRefunds()
+                ->where('approval_status', RefundApproval::PENDING)
+                ->count();
 
             // Count vendor-payment groups awaiting approval,
             // not individual refund transactions.
@@ -179,6 +201,8 @@ class RefundSummaryService
         return [
             // Existing customer refund calculation.
             'customer_pending' => $this->pendingCustomerRefundCount(),
+
+            'customer_rejected' => $this->rejectedCustomerRefunds()->count(),
 
             // One row per vendor payment with an open refund.
             // Matches OperationsVendorRefundController::index().

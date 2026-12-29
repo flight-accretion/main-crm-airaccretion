@@ -1,9 +1,16 @@
+{{-- $refundLeadId is given only for a booking without a ride record. --}}
+@php
+    $refundUrl = fn (string $action) => isset($refundLeadId)
+        ? route('admin.refunds.booking.'.$action, $refundLeadId)
+        : route('admin.rides.customer-refund.two-step.'.$action, ['rideId' => '__RIDE__']);
+@endphp
 <div id="customer-refund-two-step"
      class="cr2 crm-customer-refund"
-     data-read-url="{{ route('admin.rides.customer-refund.two-step.show', ['rideId' => '__RIDE__']) }}"
-     data-assess-url="{{ route('admin.rides.customer-refund.two-step.assessment', ['rideId' => '__RIDE__']) }}"
-     data-pay-url="{{ route('admin.rides.customer-refund.two-step.payment', ['rideId' => '__RIDE__']) }}"
-     data-correct-url="{{ route('admin.rides.customer-refund.two-step.correct-payment', ['rideId' => '__RIDE__']) }}">
+     @isset($refundLeadId) data-ride-id="{{ $refundLeadId }}" data-autoload="1" @endisset
+     data-read-url="{{ $refundUrl('show') }}"
+     data-assess-url="{{ $refundUrl('assessment') }}"
+     data-pay-url="{{ $refundUrl('payment') }}"
+     data-correct-url="{{ $refundUrl('correct-payment') }}">
     <div class="cr2-alert" id="cr2-alert" role="status" hidden></div>
     <div class="cr2-steps">
         <form id="cr2-assessment-form" class="cr2-band">
@@ -52,10 +59,12 @@
                 Cancel Edit
             </button>
         </div>
+        <small class="cr2-lock" id="cr2-assessment-lock" hidden></small>
         </form>
         <form id="cr2-payment-form" class="cr2-band" enctype="multipart/form-data">
             @csrf
             <div class="cr2-heading"><strong>Step 2 · Customer Refund</strong><span class="cr2-badge" id="cr2-status">Assessment Pending</span></div>
+            <p class="cr2-lock" id="cr2-approval" hidden></p>
             <p class="cr2-description">Record the refund paid back after Step 1. The customer refund is a one-time payment of the full remaining refund amount; partial amounts are not accepted.</p>
             <div class="cr2-grid">
                 <label>Total Customer Refund Amount

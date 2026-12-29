@@ -5,9 +5,11 @@ namespace App\Services\Rides;
 use App\Models\LeadFollowup;
 use App\Models\LeadRide;
 use App\Models\PaymentAuditTrail;
+use App\Services\Operations\OperationsLeadEligibilityService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class RideStatusQuery
 {
@@ -22,7 +24,8 @@ class RideStatusQuery
         $productFilter = $filters['product_id'] ?? null;
         $serviceFilter = $filters['service_id'] ?? null;
 
-        // Build base query (only leads that have vouchers)
+        // Build base query: bookings with a voucher, plus cancelled bookings that
+        // hold effective approved customer cash (a refund needs no voucher).
         $ridesQuery = LeadRide::with([
             'enquiry.client',
             'enquiry.representative',
@@ -31,7 +34,16 @@ class RideStatusQuery
             'enquiry.leadFollowups' => function ($query) {
                 $query->with('paymentAuditTrail')->orderByDesc('created_at')->orderByDesc('id');
             }
-        ])->whereHas('enquiry.vouchers');
+        ])->where(fn ($rides) => $rides->whereHas('enquiry.vouchers')
+            ->orWhere(fn ($refundable) => $this->whereRefundableWithoutVoucher($refundable)));
+
+        // One booking, used by the refund queue links.
+        $leadId = $filters['lead_id'] ?? null;
+        if (is_string($leadId) && $leadId !== '') {
+            \Illuminate\Support\Str::isUuid($leadId)
+                ? $ridesQuery->where('lead_rides.lead_id', $leadId)
+                : $ridesQuery->whereRaw('1 = 0');
+        }
 
         // Apply date range filter when provided (filter by ride from_date)
         if ($fromDate && $toDate) {
@@ -243,5 +255,21 @@ class RideStatusQuery
         }
 
         return $ridesQuery;
+    }
+
+    /**
+     * Cancelled with effective approved cash, or already assessed for a customer
+     * refund (which must stay payable after the ride is completed).
+     */
+    private function whereRefundableWithoutVoucher(Builder $rides): void
+    {
+        $rides->where(function ($booking) {
+            $booking->whereLeadBusinessStatusIn([LeadFollowup::STATUS_CANCELLED]);
+            if (Schema::hasTable('customer_refund_settlements')) {
+                $booking->orWhereExists(fn ($settlement) => $settlement->selectRaw('1')
+                    ->from('customer_refund_settlements')
+                    ->whereColumn('customer_refund_settlements.lead_id', 'lead_rides.lead_id'));
+            }
+        })->whereRaw(OperationsLeadEligibilityService::approvedPaymentExistsSql('lead_rides'));
     }
 }

@@ -70,6 +70,7 @@ class CustomerRefundTwoStepFlowTest extends TestCase
                 'cancellation_amount' => '10000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk()->assertJsonPath('settlement.refund_due', '20000.00');
 
+        $this->decide();
         // Approved policy: one payment of the full refundable amount only.
         foreach (['19999.99', '20000.01', '10000.00', '0.01'] as $amount) {
             $this->refundPayment($amount)->assertStatus(422)->assertJsonValidationErrors('amount');
@@ -109,6 +110,7 @@ class CustomerRefundTwoStepFlowTest extends TestCase
                 'cancellation_amount' => '5000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk()->assertJsonPath('settlement.refund_due', '25000.00');
         $legacy = $this->legacyPartialRefund('10000.00');
+        $this->decide();
 
         $timeline = app(RideRefundStatusService::class)->forLeadIds(collect([$this->ride->lead_id]));
         $this->assertSame('Partially Refunded', $timeline[$this->ride->lead_id]['customer']['label']);
@@ -133,6 +135,7 @@ class CustomerRefundTwoStepFlowTest extends TestCase
             ->postJson(route('admin.rides.customer-refund.two-step.assessment', $this->ride->id), [
                 'cancellation_amount' => '5000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk();
+        $this->decide();
 
         $requestId = (string) Str::uuid();
         $payload = [
@@ -174,7 +177,7 @@ class CustomerRefundTwoStepFlowTest extends TestCase
             ->assertForbidden();
     }
 
-    public function test_zero_customer_refund_can_be_edited_before_payment(): void
+    public function test_zero_customer_refund_assessment_is_locked(): void
 {
     $url = route(
         'admin.rides.customer-refund.two-step.assessment',
@@ -205,22 +208,20 @@ class CustomerRefundTwoStepFlowTest extends TestCase
             'cancellation_amount' => '25000.00',
             'reason' => 'Corrected cancellation amount',
         ])
-        ->assertOk()
-        ->assertJsonPath('settlement.refund_due', '5000.00')
-        ->assertJsonPath('settlement.remaining', '5000.00')
-        ->assertJsonPath('settlement.label', 'Refund Pending');
+        ->assertStatus(422)
+        ->assertJsonValidationErrors('refund');
 
     $this->assertDatabaseHas('customer_refund_settlements', [
         'id' => $settlement->id,
-        'cancellation_amount' => 25000,
-        'refund_due' => 5000,
-        'reason' => 'Corrected cancellation amount',
+        'cancellation_amount' => 30000,
+        'refund_due' => 0,
+        'reason' => 'Original cancellation',
     ]);
 
     $this->assertDatabaseHas('lead_refunds', [
         'id' => $settlement->lead_refund_id,
-        'refund_amount' => 5000,
-        'status' => 0,
+        'refund_amount' => 0,
+        'status' => 2,
     ]);
 
     $this->assertDatabaseCount('customer_refund_settlements', 1);
@@ -319,6 +320,15 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         return $second;
     }
 
+    /** Records the approval decision through the real endpoint. */
+    private function decide(string $decision = 'approve'): void
+    {
+        $this->actingAs($this->operationsUser)
+            ->postJson(route('admin.refunds.approval', DB::table('customer_refund_settlements')->value('lead_refund_id')),
+                ['decision' => $decision, 'note' => 'Reviewed'])
+            ->assertOk();
+    }
+
     private function refundPayment(string $amount)
     {
         return $this->actingAs($this->operationsUser)->withHeaders(['Accept' => 'application/json'])
@@ -338,6 +348,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
                 'cancellation_amount' => '5000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk()->assertJsonPath('settlement.refund_due', '30000.00');
 
+        $this->decide();
         DB::table('customer_payment_reversals')->insert(['id' => (string) Str::uuid(), 'payment_audit_id' => $reversible]);
 
         // The saved 30,000 is stale: current cash 25,000 supports only 20,000.
@@ -350,7 +361,11 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         $this->actingAs($this->operationsUser)
             ->postJson(route('admin.rides.customer-refund.two-step.assessment', $this->ride->id), [
                 'cancellation_amount' => '5000.00', 'reason' => 'Cancelled by customer',
-            ])->assertOk()->assertJsonPath('settlement.refund_due', '20000.00');
+            ])->assertOk()->assertJsonPath('settlement.refund_due', '20000.00')
+            ->assertJsonPath('approval.status', 'pending');
+        // The reassessed amount is a new decision.
+        $this->refundPayment('20000.00')->assertStatus(422)->assertJsonValidationErrors('refund');
+        $this->decide();
         $this->refundPayment('20000.01')->assertStatus(422);
         $this->refundPayment('20000.00')->assertOk()->assertJsonPath('settlement.remaining', '0.00');
         $this->assertDatabaseCount('customer_refund_transactions', 1);
@@ -366,6 +381,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
             ])->assertOk();
         // Historical partial installment (new partials are no longer accepted).
         $prior = $this->legacyPartialRefund('10000.00');
+        $this->decide();
 
         DB::table('customer_payment_reversals')->insert(['id' => (string) Str::uuid(), 'payment_audit_id' => $reversible]);
         // Even the exact former balance is blocked: the assessment is stale.
@@ -386,6 +402,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         $reversible = $this->thirtyFiveThousandPaid();
         $assess()->assertOk()->assertJsonPath('settlement.refund_due', '30000.00');
         $legacy = $this->legacyPartialRefund('10000.00');
+        $this->decide();
 
         // Customer payment reversed: assessment is stale.
         DB::table('customer_payment_reversals')->insert(['id' => (string) Str::uuid(), 'payment_audit_id' => $reversible]);
@@ -407,6 +424,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         $this->assertDatabaseHas('lead_refunds', ['id' => DB::table('customer_refund_settlements')->value('lead_refund_id'),
             'original_amount' => 25000, 'refund_amount' => 20000, 'status' => 0]);
 
+        $this->decide();
         // One full refund of the reassessed amount; partial/over rejected; no double refund.
         $this->refundPayment('10000.00')->assertStatus(422)->assertJsonValidationErrors('amount');
         $this->refundPayment('20000.01')->assertStatus(422)->assertJsonValidationErrors('amount');
@@ -457,6 +475,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
             ->postJson(route('admin.rides.customer-refund.two-step.assessment', $this->ride->id), [
                 'cancellation_amount' => '10000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk();
+        $this->decide();
         $post = fn ($proof) => $this->actingAs($this->operationsUser)->withHeaders(['Accept' => 'application/json'])
             ->post(route('admin.rides.customer-refund.two-step.payment', $this->ride->id), [
                 'request_id' => (string) Str::uuid(), 'amount' => '20000.00', 'refund_type' => 'UPI Payment',
@@ -480,6 +499,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
                 'cancellation_amount' => '10000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk()->assertJsonPath('settlement.remaining', '20000.00');
 
+        $this->decide();
         // Two tabs loaded the same 20,000 form. Tab A commits first.
         $tabA = (string) Str::uuid();
         $payload = fn (string $requestId) => ['request_id' => $requestId, 'amount' => '20000.00',
@@ -604,17 +624,22 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
         $this->assertDatabaseCount('customer_refund_transactions', 0);
     }
 
-    public function test_historical_legacy_proof_maintenance_still_works(): void
+    public function test_completed_legacy_refund_proof_is_protected_and_open_proof_can_be_removed(): void
     {
         // Mirrors 2025_11_20_000000_add_remarks_to_lead_refunds_table.
         Schema::table('lead_refunds', fn (Blueprint $t) => $t->text('remarks')->nullable());
         [$accounts] = $this->fixture(UserType::ACCOUNTS_EXECUTIVE);
         $refund = $this->legacyRefund('30000', '30000', 2);
-        // Cash later reversed entirely: maintenance of the historical row is not blocked.
-        DB::table('payment_audit_trail')->update(['payment_status' => 2]);
-        $this->actingAs($accounts)->deleteJson(route('admin.refunds.delete-proof', $refund), ['remarks' => 'Re-uploading clearer proof'])
-            ->assertOk()->assertJsonPath('success', true);
-        $this->assertDatabaseHas('lead_refunds', ['id' => $refund, 'status' => 2, 'refund_amount' => 30000, 'remarks' => 'Re-uploading clearer proof']);
+        $remove = fn () => $this->actingAs($accounts)
+            ->deleteJson(route('admin.refunds.delete-proof', $refund), ['remarks' => 'Re-uploading clearer proof']);
+
+        $before = (array) DB::table('lead_refunds')->where('id', $refund)->first();
+        $remove()->assertStatus(409)->assertJsonPath('success', false);
+        $this->assertEquals($before, (array) DB::table('lead_refunds')->where('id', $refund)->first());
+
+        DB::table('lead_refunds')->where('id', $refund)->update(['status' => 1]);
+        $remove()->assertOk()->assertJsonPath('success', true);
+        $this->assertDatabaseHas('lead_refunds', ['id' => $refund, 'status' => 1, 'refund_proof' => null, 'remarks' => 'Re-uploading clearer proof']);
     }
 
     /* ---------- Assessed / Paid / Outstanding / Status everywhere ---------- */
@@ -679,6 +704,7 @@ public function test_customer_assessment_edit_resets_approval_only_when_changed(
             ->postJson(route('admin.rides.customer-refund.two-step.assessment', $this->ride->id), [
                 'cancellation_amount' => '10000.00', 'reason' => 'Cancelled by customer',
             ])->assertOk()->assertJsonPath('settlement.refund_due', '15000.00');
+        $this->decide();
         $this->refundPayment('15000.00')->assertOk();
         $this->assertSurfaces(15000.0, 15000.0, 0.0, 'Refunded');
     }

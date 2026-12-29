@@ -15,95 +15,18 @@ class AccountsHomeService
         $pendingReceipts = LeadFollowup::where('received_amount', '>', 0)
             ->whereIn('status', [LeadFollowup::STATUS_FULL_PAYMENT_RECEIVED, LeadFollowup::STATUS_PARTIAL_PAYMENT_RECEIVED])
             ->whereDoesntHave('paymentAuditTrail', fn ($q) => $q->withReversed()->whereIn('payment_status', PaymentAuditTrail::FINAL_REVIEW_STATUSES));
-        $customer = LeadRefund::where('status', 1);
+        // Same rows, amounts and dates as the pending tab of the Refund Queue.
+        $customer = app(\App\Services\Operations\RefundSummaryService::class)->pendingCustomerRefundTotals();
         $pending = [
             'payments' => (clone $pendingReceipts)->distinct()->count('lead_id'),
             'payment_amount' => (float) (clone $pendingReceipts)->sum('received_amount'),
             'payment_oldest' => (clone $pendingReceipts)->min('created_at'),
-            'customer_refunds' => (clone $customer)->distinct()->count('lead_followup_id'),
-            'customer_amount' => (float) (clone $customer)->sum('refund_amount'),
-            'customer_oldest' => (clone $customer)->min('created_at'),
+            'customer_refunds' => $customer['count'],
+            'customer_amount' => $customer['amount'],
+            'customer_oldest' => $customer['oldest'],
             'vendor_overdue' => 0, 'vendor_overdue_amount' => 0.0,
             'vendor_refunds' => 0, 'vendor_refund_amount' => 0.0,
         ];
-
-        // Reconcile two-step customer refunds with their actual
-// outstanding balance. Preserve existing legacy logic.
-if (
-    \Illuminate\Support\Facades\Schema::hasTable(
-        'customer_refund_settlements'
-    )
-    && \Illuminate\Support\Facades\Schema::hasTable(
-        'customer_refund_transactions'
-    )
-) {
-    $legacyCustomer = LeadRefund::query()
-        ->where('status', 1)
-        ->whereNotIn(
-            'id',
-            \App\Models\CustomerRefundSettlement::query()
-                ->select('lead_refund_id')
-        );
-
-    $legacyPendingCount = (clone $legacyCustomer)
-        ->distinct()
-        ->count('lead_followup_id');
-
-    $legacyPendingAmount = (float)
-        (clone $legacyCustomer)->sum('refund_amount');
-
-    $legacyOldest = (clone $legacyCustomer)
-        ->min('created_at');
-
-    $settlementPendingCount = 0;
-    $settlementPendingAmount = 0.0;
-    $settlementOldest = null;
-
-    \App\Models\CustomerRefundSettlement::query()
-        ->with('transactions')
-        ->orderBy('id')
-        ->chunk(200, function ($settlements) use (
-            &$settlementPendingCount,
-            &$settlementPendingAmount,
-            &$settlementOldest
-        ) {
-            $workflow = app(
-                \App\Services\Rides\CustomerRefundWorkflowService::class
-            );
-
-            foreach ($settlements as $settlement) {
-                $snapshot = $workflow->snapshot($settlement);
-                $remaining = (float) $snapshot['remaining'];
-
-                if ($remaining <= 0) {
-                    continue;
-                }
-
-                $settlementPendingCount++;
-                $settlementPendingAmount += $remaining;
-
-                if (
-                    $settlementOldest === null
-                    || $settlement->created_at < $settlementOldest
-                ) {
-                    $settlementOldest = $settlement->created_at;
-                }
-            }
-        });
-
-    $pending['customer_refunds'] =
-        $legacyPendingCount + $settlementPendingCount;
-
-    $pending['customer_amount'] = round(
-        $legacyPendingAmount + $settlementPendingAmount,
-        2
-    );
-
-    $pending['customer_oldest'] = collect([
-        $legacyOldest,
-        $settlementOldest,
-    ])->filter()->min();
-}
 
         // Reuse cancellation-adjusted balances, not the old payment_status label.
         LeadVendorPayment::with(['vendorPayments', 'vendorRefunds', 'lead.rideSegments'])

@@ -169,15 +169,17 @@ class OwnerBookingProfitTest extends TestCase
 
         // Shared Sales Summary keeps all 15 bookings (rule E never reduces Sales Amount).
         // Shared rule (SalesAchievementService, no fees configured): an assessed settlement uses its
-        // cancellation charge; otherwise booking value less approved or effectively paid customer
+        // cancellation charge once its refund is approved or completed; otherwise booking value less approved or effectively paid customer
         // refunds (status 2, or status 0/1 approved). Pending, rejected and unapproved refunds do not
         // reduce it (approved decision 2026-12-25).
         $sales = [
-            'cancelled_no_refund' => 20000, 'cancelled_settlement' => 3000,
+            'cancelled_no_refund' => 20000,
+            'cancelled_settlement' => 20000,          // assessed, approval pending: charge not applied
             'pending_refund' => 10000,                // status 1, approval pending: not deducted
             'rejected_refund' => 10000,               // status 1, approval rejected: not deducted
             'zero_refund' => 5000, 'vendor_refund_only' => 9000,
-            'reversed_two_step_pending' => 2000, 'duplicate_linked' => 2000,
+            'reversed_two_step_pending' => 2000,
+            'duplicate_linked' => 10000,              // assessed, no approval: charge not applied
             'legacy_unapproved_pending' => 10000,     // status 0, no approval: not deducted
             'legacy_cancelled_refund' => 10000,       // status 3 cancelled refund: not deducted
             'legacy_processing_no_approval' => 10000, // status 1 without approval: not deducted
@@ -187,11 +189,11 @@ class OwnerBookingProfitTest extends TestCase
             'completed_two_step' => 1000, 'reversed_with_approved_obligation' => 2000,
         ];
         $this->assertEquals(array_sum($sales), $company['total'], 'shared Sales Amount, all 15 bookings');
-        $this->assertEquals(102000, $company['total']);
+        $this->assertEquals(127000, $company['total']);
         $this->assertSame(count($sales), $company['sales_bookings']);
         $row = collect($company['rows'])->firstWhere('key', 'product:'.$this->product);
         $this->assertSame([15, 11], [$row['count'], $row['eligible_count']]);
-        $this->assertEquals(102000, $row['amount']);
+        $this->assertEquals(127000, $row['amount']);
         $this->assertEquals(100.0, $row['share']);
         $achievements = app(\App\Services\Sales\SalesAchievementService::class)
             ->breakdownForFollowups(LeadFollowup::whereIn('lead_id', array_values($f))->get())
@@ -207,7 +209,7 @@ class OwnerBookingProfitTest extends TestCase
         $this->assertSame($report['bookings'], $health['active_bookings'], 'headline = product Distinct Bookings');
         $this->assertSame(11, $report['bookings']);
         $this->assertSame(15, $report['sales_bookings']);
-        $this->assertEquals(102000, $report['total']);
+        $this->assertEquals(127000, $report['total']);
         $this->assertSame(1, $health['booking_profit_review_pending']);
 
         // P0-03 evidence: the shared P&L deducts a pending refund that is still being processed;
@@ -237,7 +239,9 @@ class OwnerBookingProfitTest extends TestCase
         $this->assertSame(1, $report['bookings']);
         $this->assertEquals(3000, $report['chargeable_amount']);
         $this->assertEquals(2000, $report['profit_amount']);
-        $this->assertEquals(2700, $report['total'], '3,000 - 300 fees on the cancellation charge');
+        $this->assertEquals(25200, $report['total'], 'the charge does not reach Sales Amount before approval');
+        DB::table('lead_refunds')->update(['approval_status' => 'approved']);
+        $this->assertEquals(2700, $this->report('2026-10')['total'], '3,000 - 300 fees on the cancellation charge');
         $this->assertEquals(66.67, $report['profit_percentage']);
         // Same fee ratio as the shared targets rule (SalesAmountCalculator::targetAchievementAmount).
         $this->assertEquals(2700, \App\Services\SalesAmountCalculator::targetAchievementAmount(

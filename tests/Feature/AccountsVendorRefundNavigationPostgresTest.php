@@ -91,7 +91,9 @@ class AccountsVendorRefundNavigationPostgresTest extends IsolatedWave2PostgresTe
         $this->assertSame(['3'], $this->vendorRefundLinks($this->accounts, $page));
         $this->assertSame(3, app(\App\Services\SidebarPendingCounts::class)->countFor($this->accounts->fresh(), 'account_vendor_refund'));
 
-        // Processing: the existing Mark Done action completes the first booking's refund (refund due is zero).
+        // Processing: an unapproved refund cannot be marked done; once approved, Mark Done completes it (refund due is zero).
+        $this->actingAs($this->accounts)->postJson(route('admin.operations.vendor-refunds.mark-done', $first))->assertStatus(422);
+        $this->actingAs($this->accounts)->postJson(route('admin.refunds.vendor-approval', $first), ['decision' => 'approve'])->assertOk();
         $this->actingAs($this->accounts)->postJson(route('admin.operations.vendor-refunds.mark-done', $first))->assertOk();
         $this->assertSame(VendorRefund::STATUS_COMPLETED, (int) $one->fresh()->status);
         $this->assertSame(['2'], $this->vendorRefundLinks($this->accounts, $page));

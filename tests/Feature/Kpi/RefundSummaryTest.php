@@ -108,7 +108,11 @@ class RefundSummaryTest extends KpiFeatureTestCase
         $legacy = (string) Str::uuid();
         DB::table('lead_refunds')->insert(['id' => $legacy, 'lead_followup_id' => (string) Str::uuid(), 'status' => 1]);
         $this->migrateApproval();
-        $customer = LeadRefund::create(['id' => (string) Str::uuid(), 'lead_followup_id' => (string) Str::uuid(), 'status' => 1]);
+        // Only refunds the queue lists (real booking, money owed) wait for approval.
+        $followup = (string) Str::uuid();
+        DB::table('lead_followups')->insert(['id' => $followup, 'lead_id' => (string) Str::uuid(), 'status' => 2]);
+        $customer = LeadRefund::create(['id' => (string) Str::uuid(), 'lead_followup_id' => $followup,
+            'original_amount' => 1000, 'refund_amount' => 500, 'status' => 1]);
         $payment = (string) Str::uuid();
         VendorRefund::create(['lead_vendor_payment_id' => $payment, 'status' => VendorRefund::STATUS_PENDING]);
         VendorRefund::create(['lead_vendor_payment_id' => $payment, 'status' => VendorRefund::STATUS_PENDING]);

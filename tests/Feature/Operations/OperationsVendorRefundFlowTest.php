@@ -370,11 +370,17 @@ class OperationsVendorRefundFlowTest extends TestCase
         );
 
         $secondRefundId = $this->addRefund($fixture, 30000, '2026-08-25', 'UPI Payment', 'Balance');
-
-        $response = $this
+        $markDone = fn () => $this
             ->actingAs($viewer)
             ->postJson(route('admin.operations.vendor-refunds.mark-done', $fixture['lead_vendor_payment_id']));
 
+        // A receipt without proof cannot be marked done.
+        DB::table('vendor_refunds')->where('id', $secondRefundId)->update(['refund_proof' => 'vendor-refunds/b.pdf']);
+        $markDone()->assertStatus(422);
+        $this->assertSame(2, DB::table('vendor_refunds')->where('status', 1)->count());
+        DB::table('vendor_refunds')->where('id', $fixture['vendor_refund_id'])->update(['refund_proof' => 'vendor-refunds/a.pdf']);
+
+        $response = $markDone();
         $response->assertOk();
         $response->assertJsonPath('success', true);
         $response->assertJsonPath('vendor_payment_id', $fixture['lead_vendor_payment_id']);
@@ -408,6 +414,7 @@ class OperationsVendorRefundFlowTest extends TestCase
             refundReason: 'Full vendor refund received',
             status: 1
         );
+        DB::table('vendor_refunds')->where('id', $fixture['vendor_refund_id'])->update(['refund_proof' => 'vendor-refunds/a.pdf']);
 
         $response = $this
             ->actingAs($viewer)
@@ -502,6 +509,9 @@ class OperationsVendorRefundFlowTest extends TestCase
         
         Schema::create('lead_followups', function (Blueprint $table) {
         $table->uuid('id')->primary();
+        $table->uuid('lead_id')->nullable();
+        $table->integer('status')->nullable();
+        $table->timestamps();
        });
 
         // The shared refund summary header counts customer refunds too.
@@ -525,6 +535,13 @@ class OperationsVendorRefundFlowTest extends TestCase
         Schema::create('extra_services', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->string('extra_service')->nullable();
+            $table->timestamps();
+        });
+
+        // The queue links each row to its booking in Ride Status.
+        Schema::create('vouchers', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->uuid('lead_id')->nullable();
             $table->timestamps();
         });
 

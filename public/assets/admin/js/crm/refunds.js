@@ -18,7 +18,7 @@
             });
         });
     };
-    // Approval is tracked only; it does not change the existing Mark as done flow.
+    // A decision unlocks or blocks payment and Mark as done, so the row is reloaded.
     root.addEventListener('click', async event => {
         const button = event.target.closest('.refund-approval-btn');
         if (!button || button.disabled) return;
@@ -50,7 +50,7 @@
                 label.textContent = payload.approval_label;
                 label.className = `refund-approval is-${payload.approval_status}`;
             }
-            buttons.forEach(item => { item.disabled = item.dataset.decision === decision; });
+            window.location.reload();
         } catch (error) {
             buttons.forEach(item => { item.disabled = false; });
             window.alert(error.message);

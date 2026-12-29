@@ -2,11 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Lead;
 use App\Models\LeadVendorPayment;
 use App\Models\OperationCase;
 use App\Models\VendorRefund;
 use App\Services\ActivityAuditService;
 use App\Services\Operations\OperationsActivityService;
+use App\Services\Operations\RefundCaseCompletionService;
+use App\Support\RefundApproval;
+use App\Support\RefundRideLink;
+use App\Support\ServiceDate;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -66,6 +71,11 @@ class OperationsVendorRefundController extends Controller
             ->values();
 
         $rows = $this->applyFilters($rows, $request);
+
+        // Opened from Ride Status for one vendor payment.
+        if ($request->filled('vendor_payment')) {
+            $rows = $rows->where('id', (string) $request->input('vendor_payment'))->values();
+        }
         
         $refundSummary = app(
             \App\Services\Operations\RefundSummaryService::class
@@ -89,6 +99,11 @@ class OperationsVendorRefundController extends Controller
                 'query' => $request->query(),
             ]
         );
+
+        // Links are resolved for the visible page only.
+        $vendorRefunds->getCollection()->each(function ($row) {
+            $row->ride_status_url = RefundRideLink::url((string) $row->lead_id, RefundRideLink::VENDOR, (string) $row->id);
+        });
 
         return view(
             'admin.pages.operations.vendor-refunds.index',
@@ -141,139 +156,120 @@ class OperationsVendorRefundController extends Controller
             'refund_proof' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
         ]);
 
-        $vendorPayment->loadMissing(self::RELATIONS);
-
-        $refund = $this->latestRefund($vendorPayment);
-
-        if (!$refund) {
-            return $this->fail(
-                $request,
-                'Vendor refund record not found. Please create the Vendor Refund from Ride Status first.',
-                404
-            );
-        }
-
-        $oldValues = [
-            'vendor_id' => $refund->vendor_id,
-            'amount' => $refund->refund_amount,
-            'status' => $refund->status,
-        ];
-
-        $oldProofPath = $refund->refund_proof;
         $newProofPath = null;
+        $refund = null;
 
         try {
+            $failure = DB::transaction(function () use ($request, $validated, &$vendorPayment, &$refund, &$newProofPath) {
+                $vendorPayment = $this->lockVendorPayment($vendorPayment);
+                $refund = $this->editableRefund($vendorPayment);
 
-    DB::transaction(function () use (
-        $request,
-        $validated,
-        $vendorPayment,
-        $refund,
-        $oldValues,
-        &$newProofPath
-    ) {
-            foreach (['refund_type', 'refund_date', 'refund_reason'] as $field) {
-                if (array_key_exists($field, $validated)) {
-                    $refund->{$field} = $validated[$field];
+                if (!$refund) {
+                    return $vendorPayment->vendorRefunds->isEmpty()
+                        ? ['Vendor refund record not found. Please create the Vendor Refund from Ride Status first.', 404]
+                        : ['This vendor refund is completed and protected. A correction needs an authorized process.', 409];
                 }
-            }
 
-          if ($request->hasFile('refund_proof')) {
-
-            $newProofPath = $request
-                ->file('refund_proof')
-                ->store('vendor-refunds', 'public');
-
-            if (!$newProofPath) {
-                throw new \RuntimeException(
-                    'Unable to store vendor refund proof.'
-                );
-            }
-
-            $refund->refund_proof = $newProofPath;
-        }
-
-            $refund->save();
-
-            $vendorPayment->loadMissing('lead.client');
-
-            app(ActivityAuditService::class)->record(
-                'vendor_refund',
-                'updated',
-                $refund,
-                $oldValues,
-                [
+                $oldValues = [
                     'vendor_id' => $refund->vendor_id,
                     'amount' => $refund->refund_amount,
                     'status' => $refund->status,
-                ],
-                [
-                    'lead_id' => $refund->lead_id ?? $vendorPayment->lead_id,
-                    'client_id' => $vendorPayment->lead?->client_id,
-                    'lead_vendor_payment_id' => $vendorPayment->id,
-                ]
-            );
+                    'refund_type' => $refund->refund_type,
+                    'refund_date' => optional($refund->refund_date)->toDateString(),
+                    'refund_reason' => $refund->refund_reason,
+                    'proof_file' => $refund->refund_proof,
+                    'approval_status' => $refund->approval_status,
+                ];
 
-            $this->writeOperationsNote(
-                $vendorPayment,
-                sprintf(
-                    "Vendor refund updated.\nVendor: %s\nRefund Received: Rs. %s\nRefund Balance: Rs. %s",
-                    $this->vendorName($vendorPayment),
-                    number_format((float) $vendorPayment->total_refunded, 2),
-                    number_format((float) $vendorPayment->vendor_refund_due, 2)
-                ),
-                OperationCase::STATUS_IN_PROGRESS
-            );
-        });
+                // The reason is part of the assessment decision, as in Ride Status.
+                if ((float) $refund->refund_amount == 0 && array_key_exists('refund_reason', $validated)
+                    && trim((string) $validated['refund_reason']) !== trim((string) $refund->refund_reason)) {
+                    $refund->forceFill(\App\Support\RefundApproval::resetAttributes($refund));
+                }
 
+                foreach (['refund_type', 'refund_date', 'refund_reason'] as $field) {
+                    if (!array_key_exists($field, $validated)) {
+                        continue;
+                    }
+                    // Recorded receipt details can be corrected, not blanked.
+                    if ((float) $refund->refund_amount > 0 && trim((string) $validated[$field]) === '') {
+                        return ['Refund type, date and reason are required for a recorded vendor receipt.', 422];
+                    }
+                    $refund->{$field} = $validated[$field];
+                }
+
+                if ($request->hasFile('refund_proof')) {
+                    $newProofPath = $request->file('refund_proof')->store('vendor-refunds', 'public');
+
+                    if (!$newProofPath) {
+                        throw new \RuntimeException('Unable to store vendor refund proof.');
+                    }
+
+                    // The previous file stays on disk; its path is in the audit.
+                    $refund->refund_proof = $newProofPath;
+                }
+
+                $refund->save();
+
+                app(ActivityAuditService::class)->record(
+                    'vendor_refund',
+                    'updated',
+                    $refund,
+                    $oldValues,
+                    [
+                        'vendor_id' => $refund->vendor_id,
+                        'amount' => $refund->refund_amount,
+                        'status' => $refund->status,
+                        'refund_type' => $refund->refund_type,
+                        'refund_date' => optional($refund->refund_date)->toDateString(),
+                        'refund_reason' => $refund->refund_reason,
+                        'proof_file' => $refund->refund_proof,
+                        'approval_status' => $refund->approval_status,
+                    ],
+                    [
+                        'lead_id' => $refund->lead_id ?? $vendorPayment->lead_id,
+                        'client_id' => $vendorPayment->lead?->client_id,
+                        'lead_vendor_payment_id' => $vendorPayment->id,
+                    ]
+                );
+
+                $this->writeOperationsNote(
+                    $vendorPayment,
+                    sprintf(
+                        "Vendor refund updated.\nVendor: %s\nRefund Received: Rs. %s\nRefund Balance: Rs. %s",
+                        $this->vendorName($vendorPayment),
+                        number_format((float) $vendorPayment->total_refunded, 2),
+                        number_format((float) $vendorPayment->vendor_refund_due, 2)
+                    ),
+                    OperationCase::STATUS_IN_PROGRESS
+                );
+
+                return null;
+            });
         } catch (\Throwable $exception) {
+            // Database transaction failed: remove only the new upload.
+            if ($newProofPath) {
+                try {
+                    Storage::disk('public')->delete($newProofPath);
+                } catch (\Throwable $storageException) {
+                    Log::warning('Unable to clean up failed vendor refund upload', [
+                        'vendor_payment_id' => $vendorPayment->id,
+                        'error' => $storageException->getMessage(),
+                    ]);
+                }
+            }
 
-    // Database transaction failed.
-    // Delete the newly uploaded proof, not the original.
-
-    if (
-        $newProofPath
-        && Storage::disk('public')->exists($newProofPath)
-    ) {
-        try {
-            Storage::disk('public')->delete($newProofPath);
-        } catch (\Throwable $storageException) {
-            Log::warning('Unable to clean up failed vendor refund upload', [
+            Log::error('Vendor refund update failed', [
                 'vendor_payment_id' => $vendorPayment->id,
-                'error' => $storageException->getMessage(),
+                'error' => $exception->getMessage(),
             ]);
+
+            return $this->fail($request, 'Unable to save vendor refund information.', 500);
         }
-    }
 
-    Log::error('Vendor refund update failed', [
-        'vendor_payment_id' => $vendorPayment->id,
-        'error' => $exception->getMessage(),
-    ]);
-
-    return $this->fail(
-        $request,
-        'Unable to save vendor refund information.',
-        500
-    );
-}
-
-// The database transaction has committed successfully.
-// Only now is it safe to remove the previous proof.
-
-if (
-    $newProofPath
-    && $oldProofPath
-    && $oldProofPath !== $newProofPath
-) {
-    try {
-        Storage::disk('public')->delete($oldProofPath);
-    } catch (\Throwable $exception) {
-        Log::warning('Old vendor refund proof cleanup failed', [
-            'vendor_payment_id' => $vendorPayment->id,
-            'error' => $exception->getMessage(),
-        ]);
-    }
-}
+        if ($failure) {
+            return $this->fail($request, ...$failure);
+        }
 
         // The queue can be the final save step for vendor refund details.
         // Schedule the existing vendor-only sender after commit; failure to
@@ -353,33 +349,21 @@ if (
     public function markDone(Request $request, LeadVendorPayment $vendorPayment)
     {
         try {
-            $vendorPayment->load(['vendorPayments', 'vendorRefunds']);
+            // Everything is read and rechecked under the shared locks, so two
+            // clicks or a concurrent receipt cannot act on a stale balance.
+            $failure = DB::transaction(function () use (&$vendorPayment) {
+                $vendorPayment = $this->lockVendorPayment($vendorPayment);
 
-            $pending = $vendorPayment->vendorRefunds
-                ->filter(fn (VendorRefund $refund) => !$this->isCompleted($refund));
+                $pending = $vendorPayment->vendorRefunds
+                    ->filter(fn (VendorRefund $refund) => !$this->isCompleted($refund));
 
-            if ($pending->isEmpty()) {
-                return $this->fail(
-                    $request,
-                    'Vendor refund record not found or already completed.',
-                    404
-                );
-            }
+                if ($pending->isEmpty()) {
+                    return ['Vendor refund record not found or already completed.', 404];
+                }
 
-            $refundDue = (float) $vendorPayment->vendor_refund_due;
-
-            if (round($refundDue, 2) > 0) {
-                return $this->fail(
-                    $request,
-                    'Vendor refund cannot be marked done. Rs. '
-                        . number_format($refundDue, 2)
-                        . ' is still pending.',
-                    422
-                );
-            }
-
-        DB::transaction(function () use ($vendorPayment, $pending) {
-                $vendorPayment->loadMissing('lead.client');
+                if ($block = $this->completionBlock($vendorPayment)) {
+                    return [$block, 422];
+                }
 
                 foreach ($pending as $refund) {
                     $oldStatus = $refund->status;
@@ -408,6 +392,10 @@ if (
                     );
                 }
 
+                // The Operations case is shared with the customer refund and the
+                // booking's other vendors; close it only when all are settled.
+                $settled = app(RefundCaseCompletionService::class)->settled((string) $vendorPayment->lead_id);
+
                 $this->writeOperationsNote(
                     $vendorPayment,
                     sprintf(
@@ -415,9 +403,16 @@ if (
                         $this->vendorName($vendorPayment),
                         number_format((float) $vendorPayment->total_refunded, 2)
                     ),
-                    OperationCase::STATUS_COMPLETED
+                    $settled ? OperationCase::STATUS_COMPLETED : OperationCase::STATUS_IN_PROGRESS
                 );
-            });
+
+                return null;
+            }, 3);
+
+            if ($failure) {
+                return $this->fail($request, ...$failure);
+            }
+
         } catch (\Throwable $e) {
             Log::error('Vendor refund mark done failed', [
                 'vendor_payment_id' => $vendorPayment->getKey(),
@@ -449,7 +444,7 @@ if (
     private function buildRow(LeadVendorPayment $payment, $refundProducts): object
     {
         $lead = $payment->lead;
-        $refund = $this->latestRefund($payment);
+        $refund = $this->latestOf($payment->vendorRefunds);
         $lines = $this->serviceLines($payment);
 
         return (object) [
@@ -467,7 +462,10 @@ if (
 
             'service_name' => $this->serviceNames($lines) ?: '-',
             'product_name' => collect($lead?->product_ids_array ?? [])->map(fn ($id) => $refundProducts[$id] ?? null)->filter()->implode(', '),
-            'service_date' => $this->serviceDate($lead),
+            'service_date' => ($serviceDate = ServiceDate::forLead($lead))['date'],
+            'service_date_label' => $serviceDate['label'],
+            'completion_block' => $this->completionBlock($payment),
+            'ride_status_url' => null,
 
             'original_amount' => (float) ($payment->total_vendor_service_amount ?? 0),
             'cancellation_amount' => $payment->cancellation_amount,
@@ -547,6 +545,7 @@ if (
                 'to_date' => $ride->to_date ? Carbon::parse($ride->to_date)->format('d-m-Y H:i') : '-',
                 'from_place' => $ride->from_place ?: '-',
                 'to_place' => $ride->to_place ?: '-',
+                'is_tba' => (bool) $ride->is_tba,
             ])
             ->values()
             ->all();
@@ -596,6 +595,13 @@ if (
             'id' => $payment->getKey(),
             'vendor_refund_id' => $refund?->getKey(),
             'is_completed' => $completed,
+            'edit_lock' => $completed
+                ? 'This vendor refund is completed and protected. A correction needs an authorized process.'
+                : null,
+            'completion_block' => $completed ? null : $this->completionBlock($payment),
+            'ride_status_url' => $completed
+                ? null
+                : RefundRideLink::url((string) $payment->lead_id, RefundRideLink::VENDOR, (string) $payment->getKey()),
 
             'vendor' => [
                 'name' => $vendor?->name ?: '-',
@@ -615,7 +621,7 @@ if (
             'services' => $lines['services'],
             'extra_services' => $lines['extra_services'],
             'service_names' => $this->serviceNames($lines),
-            'service_date' => ($date = $this->serviceDate($lead)) ? $date->format('d M Y') : '-',
+            'service_date' => ServiceDate::forLead($lead)['label'],
 
             'original_vendor_amount' => (float) ($payment->total_vendor_service_amount ?? 0),
             'cancellation_amount' => $cancellation !== null ? (float) $cancellation : null,
@@ -695,25 +701,74 @@ if (
             ->implode(', ');
     }
 
-    /**
-     * leads has no departure_date column; the service date is the first
-     * ride segment's start date.
-     */
-    private function serviceDate($lead): ?Carbon
-    {
-        $date = collect($lead?->rideSegments ?? [])->min('from_date');
-
-        return $date ? Carbon::parse($date) : null;
-    }
-
     private function vendorName(LeadVendorPayment $payment): string
     {
         return $payment->vendor?->name ?: '-';
     }
 
+    /** Lead, then vendor payment, then refund rows: same order as Ride Status. */
+    private function lockVendorPayment(LeadVendorPayment $vendorPayment): LeadVendorPayment
+    {
+        Lead::whereKey($vendorPayment->lead_id)->lockForUpdate()->first();
+        $locked = $vendorPayment->lockForFinancialWrite();
+        $locked->setRelation('vendorRefunds', $locked->vendorRefunds()->lockForUpdate()->get());
+
+        return $locked->loadMissing(self::RELATIONS);
+    }
+
+    /**
+     * Why Mark Done is not allowed yet, or null. Shown on the queue and enforced
+     * by the endpoint.
+     */
+    private function completionBlock(LeadVendorPayment $payment): ?string
+    {
+        $due = round((float) $payment->vendor_refund_due, 2);
+        if ($due > 0) {
+            return 'Vendor refund cannot be marked done. Rs. ' . number_format($due, 2) . ' is still pending.';
+        }
+
+        $open = $payment->vendorRefunds->filter(fn (VendorRefund $refund) => !$this->isCompleted($refund));
+
+        $approval = RefundApproval::available('vendor_refunds')
+            ? RefundApproval::aggregate($open->pluck('approval_status'))
+            : null;
+        if ($reason = RefundApproval::blockReasonForStatus($approval)) {
+            return $reason;
+        }
+
+        return $open->contains(fn (VendorRefund $refund) => $this->receiptIncomplete($refund))
+            ? 'Refund type, date and proof of every recorded receipt are required before marking done.'
+            : null;
+    }
+
+    private function receiptIncomplete(VendorRefund $refund): bool
+    {
+        return round((float) $refund->refund_amount, 2) > 0
+            && (!$refund->refund_type || !$refund->refund_date || !$refund->refund_proof);
+    }
+
+    /**
+     * The open record whose details can be edited: a receipt with missing
+     * details, else the latest receipt, else the assessment itself.
+     * Completed records are never edited.
+     */
+    private function editableRefund(LeadVendorPayment $payment): ?VendorRefund
+    {
+        $open = $payment->vendorRefunds->filter(fn (VendorRefund $refund) => !$this->isCompleted($refund));
+
+        return $open->first(fn (VendorRefund $refund) => $this->receiptIncomplete($refund))
+            ?? $this->latestOf($open->filter(fn (VendorRefund $refund) => round((float) $refund->refund_amount, 2) > 0))
+            ?? $this->latestOf($open);
+    }
+
     private function latestRefund(LeadVendorPayment $payment): ?VendorRefund
     {
-        return $payment->vendorRefunds
+        return $this->editableRefund($payment) ?? $this->latestOf($payment->vendorRefunds);
+    }
+
+    private function latestOf($refunds): ?VendorRefund
+    {
+        return $refunds
             ->sortByDesc(fn ($refund) => $refund->refund_date ?? $refund->created_at)
             ->first();
     }
@@ -773,6 +828,12 @@ if (
 
         if (!$case) {
             return;
+        }
+
+        // An expiry-assessment case has its own closing decision.
+        if ($operationsStatus === OperationCase::STATUS_COMPLETED
+            && data_get($case->metadata, 'source') === \App\Services\Operations\RescheduleWindowService::ASSESSMENT_SOURCE) {
+            $operationsStatus = OperationCase::STATUS_IN_PROGRESS;
         }
 
         app(OperationsActivityService::class)->addFollowup(

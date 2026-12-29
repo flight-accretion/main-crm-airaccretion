@@ -406,6 +406,14 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertEquals(27000, $incentiveBefore);
 
         $this->settle($lead, 10000, 3000, 0);
+        $refund = DB::table('lead_refunds')->whereIn('lead_followup_id', DB::table('lead_followups')->where('lead_id', $lead->id)->select('id'));
+        foreach (['pending', 'rejected', null] as $undecided) {
+            (clone $refund)->update(['approval_status' => $undecided]);
+            $waiting = $this->achievement($lead, '2026-10-01', '2026-10-31');
+            $this->assertEquals(27000, $waiting['amount']);
+            $this->assertTrue($waiting['pending_review']);
+        }
+        (clone $refund)->update(['approval_status' => 'approved']);
 
         $row = $this->achievement($lead, '2026-10-01', '2026-10-31');
         $this->assertEquals(2700, $row['amount']);
@@ -467,9 +475,12 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         return [
             'normal paid' => [20000, null, null, 0, 20000],
             'normal partial' => [10000, null, null, 0, 20000],
-            'saved pending' => [20000, 5000, 'pending', 0, 5000],
+            // A cancellation charge replaces the booking value only once its refund is
+            // approved or completed.
+            'saved pending' => [20000, 5000, 'pending', 0, 20000],
+            'saved unapproved' => [20000, 5000, null, 0, 20000],
             'approved unpaid' => [20000, 5000, 'approved', 0, 5000],
-            'rejected assessment' => [20000, 5000, 'rejected', 0, 5000],
+            'rejected assessment' => [20000, 5000, 'rejected', 0, 20000],
             'completed refund' => [20000, 5000, 'paid', 0, 5000],
             'full refund' => [20000, 0, 'paid', 0, 0],
             'partial cancellation' => [10000, 3000, 'paid', 0, 3000],
@@ -477,7 +488,7 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
             'cancellation with no refund' => [20000, 20000, 'paid', 0, 20000],
             'cross-month installments' => [20000, 5000, 'paid', 0, 5000, true],
             'refund payment corrected' => [20000, 5000, 'corrected', 0, 5000],
-            'assessment edited' => [10000, 3000, 'edited', 0, 3000],
+            'assessment edited' => [10000, 3000, 'edited', 0, 20000],
             'missing settlement' => [10000, null, 'missing', 0, 20000],
             'legacy processed refund' => [10000, null, 'legacy', 10, 11000],
             // Approved decision 2026-12-25: only approved or effectively paid legacy refunds
@@ -582,8 +593,8 @@ class Wave4AmountConsistencyPostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertEquals($expectedSalesRefund, $sale->refund_amount, 'export Sales-Adjusted Refund Amount');
         $this->assertEquals($expectedSalesRefund, $screen->firstWhere('lead_id', $lead->id)->refund_amount, 'screen Sales-Adjusted Refund Amount');
         $this->assertContains('Sales-Adjusted Refund Amount', $export->headings());
-        if ($charge === null) {
-            // Without a cancellation charge the column reconciles to Sales Amount exactly:
+        if ($charge === null || !$settlementRefundCounts) {
+            // Without a decided cancellation charge the column reconciles to Sales Amount exactly:
             // net booking value after fees minus the deducted refund.
             $this->assertEquals(round(20000 * (1 - $feePercent / 100) - $expectedSalesRefund, 2), $sale->sales_amount);
         }

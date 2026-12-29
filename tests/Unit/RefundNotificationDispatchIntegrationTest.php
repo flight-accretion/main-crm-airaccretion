@@ -14,12 +14,12 @@ public function test_two_step_customer_payment_queues_the_existing_customer_noti
     );
 
     $this->assertMatchesRegularExpression(
-        '/\$this->queueCustomerRefundNotifications\(\s*\(string\)\s*\$ride->id,\s*\$notificationTransactionId\s*\)/',
+        '/\$this->queueCustomerRefundNotifications\(\s*\$ride->id === null \? null : \(string\)\s*\$ride->id,\s*\$notificationTransactionId,\s*\(string\)\s*\$ride->lead_id\s*\)/',
         $controller
     );
 
     $this->assertMatchesRegularExpression(
-        '/->sendRefundEmail\(\s*request\(\),\s*\$rideId,\s*\$transactionId\s*\)/',
+        '/->sendRefundEmail\(\s*request\(\),\s*\$rideId,\s*\$transactionId,\s*(?:\/\/[^\n]*\s*)?\$rideId === null \? \$leadId : null\s*\)/',
         $controller
     );
 }

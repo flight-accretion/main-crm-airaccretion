@@ -201,7 +201,7 @@
                             <td data-label="Vendor">{{ $row->vendor_name }}</td>
                             <td data-label="Vendor Phone">{{ $row->vendor_phone }}</td>
                             <td data-label="Client"><a class="refund-client" href="{{ url('admin/leads/'.$row->lead_id) }}" target="_blank" rel="noopener">{{ $row->customer_name }}</a></td>
-                            <td data-label="Product"><div>{{ $row->product_name ?: 'Not specified' }}<small>{{ $row->service_date ? $row->service_date->format('d M Y') : '--' }}</small></div></td>
+                            <td data-label="Product"><div>{{ $row->product_name ?: 'Not specified' }}<small>{{ $row->service_date_label }}</small></div></td>
 
                             <td data-label="Original Vendor Amount">{{ $money($row->original_amount) }}</td>
 
@@ -264,13 +264,25 @@
                                         </button>
                                     @endif
 
-                                    {{-- Mark Done: only when the vendor owes nothing more --}}
-                                    @if ((float) $row->refund_due <= 0)
+                                    {{-- Receipts are recorded in Ride Status, for this exact vendor payment --}}
+                                    @if ((float) $row->refund_due > 0)
+                                        @if ($row->ride_status_url)
+                                        <a href="{{ $row->ride_status_url }}" class="refund-action-link" data-record-vendor-receipt>
+                                            Record Vendor Refund Receipt
+                                        </a>
+                                        @else
+                                        <small class="refund-next">Ride Status is unavailable: this booking is not listed there.</small>
+                                        @endif
+                                    @endif
+
+                                    {{-- Mark Done: same rule as the endpoint --}}
+                                    @if (!$row->completion_block)
                                         <button
                                             type="button"
                                             class="ti-btn ti-btn-icon ti-btn-sm ti-btn-info-full mark-vendor-refund-done-btn"
                                             data-vendor-payment-id="{{ $row->id }}"
                                             title="Mark as Done"
+                                            aria-label="Mark as Done"
                                         >
                                             <i class="ri-check-line"></i>
                                         </button>
@@ -278,13 +290,14 @@
                                         <button
                                             type="button"
                                             class="ti-btn ti-btn-icon ti-btn-sm ti-btn-light opacity-50"
-                                            title="Refund balance is still pending"
+                                            title="{{ $row->completion_block }}"
+                                            aria-label="Mark as Done is not available yet"
                                             disabled
                                         >
                                             <i class="ri-check-line"></i>
                                         </button>
+                                        <small class="refund-next" data-completion-block>{{ $row->completion_block }}</small>
                                     @endif
-
                                 </div>
 
                             </td>
@@ -457,6 +470,7 @@
         const proof = refund ? refund.refund_proof : null;
         $('#vr-proof-filename').text(proof ? proof.split('/').pop() : 'No file uploaded');
         vrUpdateProofPreview();
+        vrApplyLock(data);
 
         // Vendor information
         $('#vr-vendor-email').text(vendor.email || '-');
@@ -472,6 +486,21 @@
         // History
         vrRenderPayments(data.payment_history || []);
         vrRenderRefunds(data.refund_history || []);
+    }
+
+    // Completed vendor refunds are read-only; open ones say what is still missing.
+    function vrApplyLock(data) {
+        const lock = data.edit_lock || '';
+        const notice = lock || data.completion_block || '';
+
+        $('#vr-refund-type, #vr-refund-date, #vr-refund-proof, #vr-refund-reason').prop('disabled', !!lock);
+        $('#vr-save-btn').toggle(!lock);
+        $('#vr-notice-text').text(notice);
+        $('#vr-ride-status-link')
+            .attr('href', data.ride_status_url || '#')
+            .text((parseFloat(data.refund_due) || 0) > 0 ? 'Record Vendor Refund Receipt' : 'Open in Ride Status')
+            .toggle(!!data.ride_status_url);
+        $('#vr-notice').toggle(!!notice);
     }
 
     function vrPlain(value) {
@@ -501,9 +530,9 @@
 
         rides.forEach(function (ride, index) {
             const fields =
-                vrField('From Date', ride.from_date) +
+                vrField('From Date', ride.is_tba ? 'TBA' : ride.from_date) +
                 vrField('From Place', ride.from_place) +
-                vrField('To Date', ride.to_date) +
+                vrField('To Date', ride.is_tba ? 'TBA' : ride.to_date) +
                 vrField('To Place', ride.to_place);
 
             if (rides.length === 1) {
@@ -687,6 +716,13 @@
     $(document).on('click', '.view-vendor-refund-btn', function () {
         openVendorRefundDrawer($(this).data('vendor-payment-id'));
     });
+
+    // Opened from Ride Status for one vendor payment.
+    @if (request()->filled('vendor_payment') && $vendorRefunds->count() === 1)
+    $(function () {
+        openVendorRefundDrawer(@json((string) $vendorRefunds->first()->id));
+    });
+    @endif
 
     /*
     |--------------------------------------------------------------------------

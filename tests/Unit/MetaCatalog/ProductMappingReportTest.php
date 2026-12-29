@@ -2,12 +2,15 @@
 
 namespace Tests\Unit\MetaCatalog;
 
+use App\Models\AiKnowledgeSource;
 use App\Models\MetaCatalogProduct;
 use App\Models\Product;
 use App\Models\Service;
+use App\Services\Knowledge\DriveKnowledgeSyncService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Tests\Support\Knowledge\KnowledgeSqliteTestCase;
 
@@ -94,6 +97,43 @@ class ProductMappingReportTest extends KnowledgeSqliteTestCase
         Http::assertNothingSent();
     }
 
+    /**
+     * ai_knowledge_sources has "name", not "title". PostgreSQL rejects an
+     * unknown column, but SQLite reads a double-quoted unknown name as a
+     * string, so the title value itself is asserted here (the PostgreSQL run
+     * is covered in AiKnowledgeDrivePostgresTest).
+     */
+    public function test_imported_drive_sources_are_url_candidates_titled_by_their_name(): void
+    {
+        $url = 'https://accretionaviation.com/yacht-in-goa';
+        $text = 'Sail from Panjim jetty on a private yacht.';
+        $this->putDocument($this->knowledgeDocument($url, $text, [
+            $this->knowledgeItem('goa', 'service', 'Yacht in Goa', $text, [$text], ['city' => 'Goa']),
+        ]));
+        $this->app->make(DriveKnowledgeSyncService::class)->run();
+
+        $source = AiKnowledgeSource::query()->where('source_url', $url)->sole();
+        $source->update(['name' => 'Goa yacht page (imported)']);
+        $this->assertSame(AiKnowledgeSource::PROVIDER_GOOGLE_DRIVE, $source->provider);
+        $this->assertFalse(Schema::hasColumn('ai_knowledge_sources', 'title'));
+
+        $plane = $this->crmProduct('Private Plane Joyride Ahmedabad');
+        $placeholder = $this->crmProduct('Call Not Connected');
+
+        $before = $this->snapshot();
+        $this->artisan('ai:product-mapping-report', ['--knowledge-dir' => $this->dir.'/knowledge', '--out' => $this->dir.'/out'])->assertExitCode(0);
+        $this->assertSame($before, $this->snapshot(), 'Read-only: products, services, knowledge and catalog are unchanged.');
+
+        $rows = collect(json_decode(file_get_contents($this->dir.'/out/report.json'), true))->keyBy('crm_product_id');
+
+        $this->assertSame(['url' => $url, 'title' => 'Goa yacht page (imported)'], array_intersect_key($rows[$this->goaYacht->id]['url_candidates'][0], ['url' => 1, 'title' => 1]));
+        $this->assertSame('https://www.accretionaviation.com/sightseeing-plane-ahmedabad.php', $rows[$plane->id]['url_candidates'][0]['url'], 'File-based candidates still work next to imported sources.');
+        $this->assertSame('confirm_sellable', $rows[$placeholder->id]['status']);
+        $this->assertSame(1, (int) $placeholder->fresh()->status, 'Never disabled.');
+        $this->assertStringContainsString($url, file_get_contents($this->dir.'/out/report.md'));
+        $this->assertStringContainsString($url, file_get_contents($this->dir.'/out/report.csv'));
+    }
+
     private function crmProduct(string $name): Product
     {
         return Product::query()->create(['id' => (string) Str::uuid(), 'product' => $name, 'status' => 1]);
@@ -105,6 +145,8 @@ class ProductMappingReportTest extends KnowledgeSqliteTestCase
             DB::table('products')->orderBy('id')->get()->toArray(),
             DB::table('services')->orderBy('id')->get()->toArray(),
             DB::table('meta_catalog_products')->orderBy('id')->get()->toArray(),
+            DB::table('ai_knowledge_sources')->orderBy('id')->get()->toArray(),
+            DB::table('ai_knowledge_items')->orderBy('id')->get()->toArray(),
         ]);
     }
 }

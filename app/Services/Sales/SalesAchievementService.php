@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Schema;
  *   incentive ledger. Fee rates and deduction rules are unchanged.
  * - Approved or effectively paid customer refunds reduce the value
  *   (LeadRefund::deductibleFromSalesAmount); pending, rejected and
- *   unapproved refunds do not. A saved cancellation
+ *   unapproved refunds do not. Once its refund is decided, a saved cancellation
  *   settlement replaces it with the fee-adjusted final cancellation charge
  *   (no double subtraction of the refund from that already-net charge).
  * - A cancelled booking without an assessed settlement keeps its value and
@@ -140,11 +140,13 @@ class SalesAchievementService
             : collect();
 
         $cancellationCharges = SalesAmountCalculator::cancellationChargesForLeads($leadIds);
+        // Reported as assessed; the Owner Dashboard chargeable amount does not wait for approval.
+        $assessedCharges = SalesAmountCalculator::cancellationChargesForLeads($leadIds, false);
 
         $pricingSnapshots = LeadFollowup::latestPricingSnapshotsForLeads($leadIds);
 
         return $allFollowups->groupBy('lead_id')->map(function ($group, $leadId) use (
-            $pricingSnapshots, $followupIdsByLead, $refundsByFollowup, $cancellationCharges
+            $pricingSnapshots, $followupIdsByLead, $refundsByFollowup, $cancellationCharges, $assessedCharges
         ) {
             $ordered = $group->sortBy([['created_at', 'desc'], ['id', 'desc']]);
             $qualifying = $ordered->filter(fn ($followup) => in_array(
@@ -160,6 +162,7 @@ class SalesAchievementService
             $refund = $followupIdsByLead->get($leadId, collect())
                 ->sum(fn ($id) => (float) $refundsByFollowup->get($id, 0));
             $charge = $cancellationCharges->get($leadId);
+            $assessedCharge = $assessedCharges->get($leadId);
             $isCancelled = (int) $ordered->first()->status === LeadFollowup::STATUS_CANCELLED;
 
             return [
@@ -169,7 +172,7 @@ class SalesAchievementService
                     (float) $refund,
                     $charge === null ? null : (float) $charge
                 ),
-                'cancellation_charge' => $charge === null ? null : (float) $charge,
+                'cancellation_charge' => $assessedCharge === null ? null : (float) $assessedCharge,
                 'basis' => $charge !== null ? 'cancellation_settlement' : 'booking',
                 'pending_review' => $isCancelled && $charge === null,
             ];

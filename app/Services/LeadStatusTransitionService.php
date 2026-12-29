@@ -65,6 +65,22 @@ class LeadStatusTransitionService
         return $status === null ? null : (int) $status;
     }
 
+    /**
+     * The cancelled follow-up of a booking whose displayed business status is
+     * Cancelled, or null. Later Sales/Close follow-ups are activity only and do
+     * not un-cancel a booking; a later real status does.
+     */
+    public function currentCancelledFollowup(Lead $lead): ?LeadFollowup
+    {
+        $followup = $lead->leadFollowups()
+            ->whereNotIn('status', LeadFollowup::FOLLOWUP_ONLY_STATUSES)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first();
+
+        return $followup && (int) $followup->status === LeadFollowup::STATUS_CANCELLED ? $followup : null;
+    }
+
     public function displayedBusinessStatus(Lead $lead): ?int
     {
         $status = $lead->leadFollowups()

@@ -18,6 +18,7 @@ use DomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -291,6 +292,39 @@ class AiKnowledgeDrivePostgresTest extends IsolatedWave2PostgresTestCase
         $this->assertSame('approved', $this->item('cancel')->approval_status);
 
         DB::rollBack();
+    }
+
+    public function test_product_mapping_report_reads_imported_sources_on_postgresql(): void
+    {
+        $dir = storage_path('framework/testing/mapping-pg-'.Str::random(6));
+        $snapshot = fn () => json_encode(array_map(
+            fn ($table) => DB::table($table)->orderBy('id')->get()->toArray(),
+            ['products', 'services', 'ai_knowledge_sources', 'ai_knowledge_items', 'meta_catalog_products']
+        ));
+
+        DB::beginTransaction();
+
+        try {
+            $this->assertSame(0, Artisan::call('ai:product-mapping-report', ['--out' => $dir.'/empty']), 'Empty knowledge tables.');
+
+            $this->drive->put(...$this->goaDocument());
+            $this->app->make(DriveKnowledgeSyncService::class)->run();
+            \App\Models\AiKnowledgeSource::query()->where('source_url', self::GOA_URL)->sole()->update(['name' => 'Goa yacht page (imported)']);
+            \App\Models\Product::query()->create(['id' => $this->productId, 'product' => 'Goa Yacht', 'status' => 1]);
+
+            $before = $snapshot();
+            $this->assertSame(0, Artisan::call('ai:product-mapping-report', ['--out' => $dir.'/populated']));
+            $this->assertSame($before, $snapshot(), 'Read-only on PostgreSQL.');
+
+            $row = collect(json_decode(file_get_contents($dir.'/populated/report.json'), true))->firstWhere('crm_product_id', $this->productId);
+            $this->assertSame(self::GOA_URL, $row['url_candidates'][0]['url']);
+            $this->assertSame('Goa yacht page (imported)', $row['url_candidates'][0]['title']);
+            $this->assertStringContainsString(self::GOA_URL, file_get_contents($dir.'/populated/report.csv'));
+            $this->assertStringContainsString(self::GOA_URL, file_get_contents($dir.'/populated/report.md'));
+        } finally {
+            DB::rollBack();
+            File::deleteDirectory($dir);
+        }
     }
 
     public function test_learning_scope_review_is_limited_to_owner_and_admin_roles(): void

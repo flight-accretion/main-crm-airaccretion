@@ -10,6 +10,7 @@ use App\Models\LeadRide;
 use App\Models\UserType;
 use App\Services\ActivityAuditService;
 use App\Services\Rides\CustomerRefundWorkflowService as Workflow;
+use App\Services\Rides\NoRideRefundService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -50,21 +51,69 @@ private function authorizeCorrection(): void
     abort_unless($this->canCorrectRefund(), 403);
 }
 
-    private function ride($rideId): LeadRide
+    /**
+     * The ride a refund is opened from, or for a booking without a ride record
+     * only its lead (id is null; no ride is created).
+     *
+     * @return LeadRide|object{id: null, lead_id: string}
+     */
+    private function ride($rideId): object
     {
+        if (request()->route('leadId') !== null) {
+            return (object) ['id' => null, 'lead_id' => (string) app(NoRideRefundService::class)->open((string) $rideId)->id];
+        }
+
         return LeadRide::findOrFail($rideId);
     }
 
     private function currentCancelledFollowup(Lead $lead)
     {
-        $current = $lead->leadFollowups()
-            ->orderByDesc('created_at')->orderByDesc('id')->first();
-        if (!$current || (int) $current->status !== 2) {
+        $current = app(\App\Services\LeadStatusTransitionService::class)->currentCancelledFollowup($lead);
+
+        if (!$current) {
             throw ValidationException::withMessages([
-                'ride' => ['The latest lead status must be Cancelled.'],
+                'ride' => ['The booking must be Cancelled before its refund can be processed.'],
             ]);
         }
+
         return $current;
+    }
+
+    private function rideCompleted(Lead $lead): bool
+    {
+        return app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead)
+            === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED;
+    }
+
+    /** Ordinary assessment editing needs a refund due; changed customer cash still needs a reassessment. */
+    private function assessmentLock(?CustomerRefundSettlement $settlement, int $paid): ?string
+    {
+        return $settlement
+            && Workflow::cents($settlement->refund_due) === 0
+            && Workflow::cents($settlement->approved_paid) === $paid
+                ? 'No Refund Required. This cancellation is locked because no refund is due on it.'
+                : null;
+    }
+
+    /**
+     * Approval state of the linked refund, for the Ride Status payment form.
+     * After the ride is completed only an explicit approval allows payment.
+     */
+    private function approvalState(?CustomerRefundSettlement $settlement, bool $rideCompleted = false): ?array
+    {
+        $refund = $settlement ? LeadRefund::find($settlement->lead_refund_id) : null;
+
+        if (!$refund) {
+            return null;
+        }
+
+        $noRefund = Workflow::cents($settlement->refund_due) === 0;
+
+        return [
+            'status' => $noRefund ? null : $refund->approval_status,
+            'label' => $noRefund ? 'No Refund Required' : RefundApproval::label($refund->approval_status),
+            'payment_block' => $noRefund ? null : RefundApproval::blockReason($refund, $rideCompleted),
+        ];
     }
 
     private function assertMatchingDuplicatePayment(CustomerRefundTransaction $transaction, array $data): void
@@ -86,8 +135,8 @@ private function authorizeCorrection(): void
         $this->authorizeUser();
         $ride = $this->ride($rideId);
         $lead = Lead::findOrFail($ride->lead_id);
-        $status = app(\App\Services\LeadStatusTransitionService::class)->displayedBusinessStatus($lead);
-        $readOnly = $status === \App\Models\LeadFollowup::STATUS_RIDE_COMPLETED;
+        // Assessment is read-only on a completed ride; an approved refund can still be paid.
+        $readOnly = $this->rideCompleted($lead);
         if (!$readOnly) {
             $this->currentCancelledFollowup($lead);
         }
@@ -153,6 +202,8 @@ $safeLegacy = $oldRefund
             'success' => true,
             'approved_paid' => Workflow::money($paid),
             'settlement' => $settlement ? $workflow->snapshot($settlement) : null,
+            'approval' => $this->approvalState($settlement, $readOnly),
+            'assessment_lock' => $this->assessmentLock($settlement, $paid),
             'legacy_blocked' => !$settlement && $legacy && !$safeLegacy,
             'legacy_values' => !$settlement
                 ? $legacyValues
@@ -164,7 +215,9 @@ $safeLegacy = $oldRefund
             'can_correct_payment' => !$readOnly && $canCorrectPayment,
 
             'message' => $readOnly
-                ? 'Saved refund history is read-only while the ride is completed.'
+                ? ($settlement && Workflow::cents($workflow->snapshot($settlement)['remaining']) > 0
+                    ? 'The ride is completed. The saved cancellation is locked; an approved refund can still be paid.'
+                    : 'Saved refund history is read-only while the ride is completed.')
                 : (!$settlement && $legacy
                 ? (
                     $safeLegacy
@@ -330,13 +383,13 @@ if (
                 || Workflow::cents($settlement->refund_due) !== $due
                 || trim((string) $settlement->reason) !== trim($data['reason']);
 
+            if ($assessmentChanged && ($lock = $this->assessmentLock($settlement, $paid))) {
+                throw ValidationException::withMessages(['refund' => [$lock]]);
+            }
+
             $approvalReset = $assessmentChanged
                 && RefundApproval::available('lead_refunds')
-                && in_array(
-                    $refund->approval_status,
-                    [RefundApproval::APPROVED, RefundApproval::REJECTED],
-                    true
-                );
+                && $refund->approval_status !== RefundApproval::PENDING;
 
             if ($approvalReset) {
                 $assessmentEdit['old']['approval_status'] = $refund->approval_status;
@@ -351,10 +404,7 @@ if (
             ];
 
             if ($approvalReset) {
-                $refundUpdate['approval_status'] = RefundApproval::PENDING;
-                $refundUpdate['approval_note'] = null;
-                $refundUpdate['approval_decided_by'] = null;
-                $refundUpdate['approval_decided_at'] = null;
+                $refundUpdate = array_merge($refundUpdate, RefundApproval::resetAttributes($refund));
             }
 
             $refund->update($refundUpdate);
@@ -377,14 +427,20 @@ if (
                 CustomerRefundSettlement::where('lead_id', $ride->lead_id)->first(),
                 $assessmentEdit['old'],
                 $assessmentEdit['new'],
-                ['lead_id' => $ride->lead_id, 'ride_id' => $rideId,
+                ['lead_id' => $ride->lead_id, 'ride_id' => $ride->id,
                     'corrected_refund_payments' => $assessmentEdit['corrected_refund_payments']]
             );
         }
 
         // Preserve Operations refund queue visibility used by the legacy workflow.
        $this->syncCustomerRefundCase($ride, $workflow);
-        return response()->json(['success' => true, 'settlement' => $result]);
+        $saved = CustomerRefundSettlement::where('lead_id', $ride->lead_id)->first();
+        return response()->json([
+            'success' => true,
+            'settlement' => $result,
+            'approval' => $this->approvalState($saved),
+            'assessment_lock' => $this->assessmentLock($saved, Workflow::cents($saved->approved_paid)),
+        ]);
     }
 
     public function payment(Request $request, string $rideId, Workflow $workflow)
@@ -426,10 +482,18 @@ if (
             $workflow
         ) {
                 $lead = Lead::whereKey($ride->lead_id)->lockForUpdate()->firstOrFail();
-                $this->currentCancelledFollowup($lead);
+                // A refund approved for a cancelled booking stays payable after the ride
+                // is completed. The ride status itself is never changed here.
+                $rideCompleted = $this->rideCompleted($lead);
+                if (!$rideCompleted) {
+                    $this->currentCancelledFollowup($lead);
+                }
                 $settlement = CustomerRefundSettlement::where('lead_id', $lead->id)
                     ->lockForUpdate()->first();
                 if (!$settlement) {
+                    if ($rideCompleted) {
+                        $this->currentCancelledFollowup($lead);
+                    }
                     throw ValidationException::withMessages(['refund' => ['Save Step 1 first.']]);
                 }
                 $duplicate = CustomerRefundTransaction::where('request_id', $data['request_id'])->first();
@@ -444,7 +508,14 @@ if (
                     'duplicate' => true,
                 ];
                 }
+                // Assessment is not payment: money goes out only on an approved
+                // refund. Checked under the same lead lock the decision takes.
+                $refund = LeadRefund::whereKey($settlement->lead_refund_id)->lockForUpdate()->firstOrFail();
                 $due = Workflow::cents($settlement->refund_due);
+                if ($due > 0 && ($reason = RefundApproval::blockReason($refund, $rideCompleted))) {
+                    throw ValidationException::withMessages(['refund' => [$reason]]);
+                }
+
                 $paid = CustomerRefundTransaction::where('settlement_id', $settlement->id)
                     ->whereNull('reversed_at')
                     ->get(['amount'])->sum(fn ($t) => Workflow::cents($t->amount));
@@ -493,7 +564,6 @@ if (
                 ]);
                 // Send a notification only for a newly recorded payment.
             //    $notificationTransactionId = (string) $newPayment->id;
-                $refund = LeadRefund::findOrFail($settlement->lead_refund_id);
                 $refund->update([
                     // refund_amount remains the assessed TOTAL due, not this installment.
                     'status' => ($paid + $amount >= $due) ? 2 : 1,
@@ -552,12 +622,17 @@ if (
             // recipients and customer/vendor contact isolation remain consistent.
             if ($notificationTransactionId !== null) {
             $this->queueCustomerRefundNotifications(
-                (string) $ride->id,
-                $notificationTransactionId
+                $ride->id === null ? null : (string) $ride->id,
+                $notificationTransactionId,
+                (string) $ride->lead_id
             );
         }
 
-            return response()->json(['success' => true, 'settlement' => $snapshot]);
+            return response()->json([
+                'success' => true,
+                'settlement' => $snapshot,
+                'approval' => $this->approvalState(CustomerRefundSettlement::where('lead_id', $ride->lead_id)->first()),
+            ]);
         } catch (\Throwable $exception) {
            if ($storedProof) {
     try {
@@ -581,7 +656,7 @@ if (
     }
 
     private function syncCustomerRefundCase(
-    LeadRide $ride,
+    object $ride,
     Workflow $workflow
 ): void {
     try {
@@ -623,10 +698,10 @@ if (
                     $caseService->open(
                         $lead,
                         'refund',
-                        [
+                        array_filter([
                             'source' => 'customer_two_step',
                             'ride_id' => (string) $ride->id,
-                        ],
+                        ]),
                         (string) auth()->id()
                     );
                 }
@@ -634,14 +709,13 @@ if (
                 return;
             }
 
-            // Zero outstanding: never open a pending refund case.
-            if ($openCase) {
-                $caseService->complete(
-                    $openCase,
-                    auth()->user(),
-                    'Customer refund paid in full.'
-                );
-            }
+            // Zero outstanding: never open a pending refund case. The open case
+            // is shared with the vendor refund, so it stays open until that is done.
+            app(\App\Services\Operations\RefundCaseCompletionService::class)->completeIfSettled(
+                (string) $lead->id,
+                auth()->user(),
+                'Customer refund paid in full.'
+            );
         }, 3);
     } catch (\Throwable $e) {
         \Log::warning(
@@ -655,16 +729,19 @@ if (
 }
 
     private function queueCustomerRefundNotifications(
-    string $rideId,
-    string $transactionId
+    ?string $rideId,
+    string $transactionId,
+    string $leadId
 ): void {
-    app()->terminating(function () use ($rideId, $transactionId) {
+    app()->terminating(function () use ($rideId, $transactionId, $leadId) {
         try {
             $response = app(RideController::class)
                 ->sendRefundEmail(
                     request(),
                     $rideId,
-                    $transactionId
+                    $transactionId,
+                    // Only a booking without a ride is resolved by its lead.
+                    $rideId === null ? $leadId : null
                 );
 
 

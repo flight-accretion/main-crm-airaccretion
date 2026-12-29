@@ -871,6 +871,11 @@
                                         REFUND DETAILS
                                         ===================================================== -->
 
+                                        <div id="ride-vendor-refund-state" class="alert alert-info d-none mt-4 mb-0" role="status">
+                                            <span id="ride-vendor-refund-state-text"></span>
+                                            <a href="#" id="ride-vendor-edit-refund-details" class="font-semibold underline d-none">Edit Refund Details</a>
+                                        </div>
+
                                         <h6 class="font-semibold mt-5 mb-3">Step 2 · Vendor Refund</h6>
                                         <p class="text-muted mb-3">Save the cancellation assessment in Step 1 before recording money received from the vendor. Partial receipts are supported. Zero-refund settlements remain open for manual review.</p>
                                         <div class="vendor-refund-form-band grid grid-cols-12 gap-4 mt-5">
@@ -1409,150 +1414,9 @@
         <script src="{{ asset('assets/admin/js/crm/customer-refund-two-step.js') }}?v={{ filemtime(public_path('assets/admin/js/crm/customer-refund-two-step.js')) }}" defer></script>
             <script>
 
-                $(document).on(
-                    'click',
-                    '#vendor-refund-btn',
-                    function showVendorRefundInformationSection() {
-                        syncRefundTabButtons();
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Close Customer Refund Panel
-                        |--------------------------------------------------------------------------
-                        */
-
-                        $('#refund-information-section')
-                            .hide();
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Show Vendor Refund
-                        |--------------------------------------------------------------------------
-                        */
-
-                        $('#vendor-refund-information-section')
-                            .show();
-
-
-                        const $select =
-                            $('#ride-vendor-refund-payment-id');
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Reset vendor dropdown
-                        |--------------------------------------------------------------------------
-                        */
-
-                        $select
-                            .empty()
-                            .append(
-                                '<option value="">Select vendor...</option>'
-                            );
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Vendor data loaded with ride details
-                        |--------------------------------------------------------------------------
-                        */
-
-                        const vendors =
-                            window.currentRideVendorRefunds
-                            || [];
-
-
-                        vendors.forEach(
-                            function (vendor) {
-
-                                const option =
-                                    $('<option>')
-                                        .val(
-                                            vendor.id
-                                        )
-                                        .text(
-                                            vendor.vendor_name
-                                            || 'Vendor'
-                                        )
-                                        .attr(
-                                            'data-vendor-amount',
-                                            vendor.vendor_amount
-                                            || 0
-                                        )
-                                        .attr(
-                                            'data-total-paid',
-                                            vendor.total_paid
-                                            || 0
-                                        )
-                                        .attr(
-                                            'data-total-refunded',
-                                            vendor.total_refunded
-                                            || 0
-                                        )
-                                        .attr(
-                                            'data-cancellation-amount',
-                                            vendor.cancellation_amount !== null
-                                                &&
-                                                vendor.cancellation_amount !== undefined
-                                                ? vendor.cancellation_amount
-                                                : ''
-                                        );
-
-
-                                $select.append(
-                                    option
-                                );
-                            }
-                        );
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | If only one vendor exists, select automatically
-                        |--------------------------------------------------------------------------
-                        */
-
-                        if (
-                            vendors.length === 1
-                        ) {
-
-                            $select
-                                .val(
-                                    vendors[0].id
-                                )
-                                .trigger(
-                                    'change'
-                                );
-                        }
-
-
-                        const readOnly = !!window.rideRefundHistoryOnly;
-                        $('#ride-vendor-refund-form button[data-vendor-save]').toggle(!readOnly);
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Default date
-                        |--------------------------------------------------------------------------
-                        */
-
-                        if (
-                            !$('#ride-vendor-refund-date').val()
-                        ) {
-
-                            const today =
-                                new Date()
-                                    .toISOString()
-                                    .split('T')[0];
-
-
-                            $('#ride-vendor-refund-date')
-                                .val(
-                                    today
-                                );
-                        }
-                    }
-                );
+                $(document).on('click', '#vendor-refund-btn', function () {
+                    showVendorRefundInformationSection();
+                });
 
                 const rideStatusListUrl = @json($controlsActionRoute);
                 const rideStatusResetUrl = @json($resetRoute);
@@ -1648,7 +1512,7 @@
                     });
                 }
 
-                function openRidePanel(rideId) {
+                function openRidePanel(rideId, onLoaded) {
                     if (rideActionRequests > 0) return;
                     const id = String(rideId);
                     const card = [...document.querySelectorAll('[data-ride-card]')].find(item => item.dataset.rideCard === id);
@@ -1662,7 +1526,42 @@
                     rideInlinePanel.hidden = false;
                     currentRideId = id;
                     setPopoverOpen(true);
-                    loadRideDetails(id);
+                    loadRideDetails(id, onLoaded);
+                }
+
+                // Opened from a refund queue: show the requested refund step of this booking.
+                function openLinkedRefundPanel() {
+                    const params = new URLSearchParams(window.location.search);
+                    const panel = params.get('refund_panel');
+                    if (!rideInlinePanel || !params.get('lead_id') || !['customer', 'vendor'].includes(panel)) return;
+
+                    const card = document.querySelector('[data-ride-card]');
+                    if (!card) {
+                        showError('This booking is not available in Ride Status.');
+                        return;
+                    }
+                    openRidePanel(card.dataset.rideCard, function () {
+                        const button = document.getElementById(panel === 'vendor' ? 'vendor-refund-btn' : 'refund-note-btn');
+                        if (!button || button.style.display === 'none') {
+                            showError('This booking has no ' + panel + ' refund to process in its current status.');
+                            return;
+                        }
+                        button.click();
+
+                        const vendorPaymentId = params.get('vendor_payment');
+                        if (panel === 'vendor' && vendorPaymentId) {
+                            if (!(window.currentVendorRefundData || []).some(row => String(row.id) === vendorPaymentId)) {
+                                showError('The selected vendor refund is not available for this booking.');
+                                return;
+                            }
+                            $('#ride-vendor-refund-payment-id').val(vendorPaymentId).trigger('change');
+                        }
+                        // After the section's opening animation, below the sticky header.
+                        setTimeout(function () {
+                            const top = rideInlinePanel.getBoundingClientRect().top + window.scrollY;
+                            window.scrollTo({ top: Math.max(0, top - 80) });
+                        }, 450);
+                    });
                 }
 
                 function closeRidePanel() {
@@ -1725,6 +1624,8 @@
                                 loadRideDetails(reopenRideId);
                             }
                         }, 500);
+                    } else {
+                        openLinkedRefundPanel();
                     }
 
                     // Persist the search value in the input on page reload
@@ -3208,6 +3109,56 @@
 
                 let vendorCancellationMode = 'create';
 
+                function selectedVendorRefund() {
+                    const id = String($('#ride-vendor-refund-payment-id').val() || '');
+                    return id ? (window.currentVendorRefundData || []).find(row => String(row.id) === id) || null : null;
+                }
+
+                /** Why a vendor receipt cannot be recorded now, or an empty string. */
+                function vendorReceiptBlock(vendor) {
+                    if (!vendor) return 'Select a vendor first.';
+                    if (!vendor.assessment_exists) return 'Save the cancellation first.';
+                    if (vendorCancellationMode === 'edit') return 'Save or cancel the cancellation changes first.';
+                    if (vendor.refund_completed) return 'This vendor refund is completed and protected. A correction needs an authorized process.';
+                    if ((parseFloat($('#ride-vendor-refund-due').val()) || 0) > 0) {
+                        return window.rideRefundHistoryOnly && vendor.approval_status !== 'approved'
+                            ? 'The ride is completed. Approve this vendor refund in the Vendor Refund Queue before recording a receipt.'
+                            : '';
+                    }
+                    return (parseFloat(vendor.total_refunded) || 0) > 0
+                        ? 'The full vendor refund is received. Use Mark as Done in the Vendor Refund Queue.'
+                        : 'No Refund Required. This vendor owes nothing back.';
+                }
+
+                // One place decides the vendor buttons and explains every lock.
+                function syncVendorRefundState() {
+                    const vendor = selectedVendorRefund();
+                    const readOnly = !!window.rideRefundHistoryOnly;
+                    const receiptBlock = vendorReceiptBlock(vendor);
+                    const lockReason = vendor && vendor.assessment_exists
+                        ? (vendor.cancellation_lock_reason || (readOnly ? 'Cancellation is locked because the ride is completed.' : ''))
+                        : '';
+
+                    $('#ride-vendor-save-refund')
+                        .prop('disabled', !!receiptBlock)
+                        .attr('title', receiptBlock || 'Record money received from the vendor');
+                    $('#ride-vendor-save-cancellation').toggle(!readOnly);
+                    $('#ride-vendor-edit-cancellation')
+                        .prop('disabled', !vendor || !vendor.can_edit_cancellation || readOnly)
+                        .attr('title', lockReason || 'Edit Cancellation');
+
+                    const messages = [];
+                    if (vendor && vendor.assessment_exists && vendorCancellationMode !== 'edit') {
+                        if (vendor.approval_label) messages.push('Approval: ' + vendor.approval_label + '.');
+                        if (lockReason) messages.push(lockReason);
+                        if (receiptBlock && receiptBlock !== lockReason) messages.push(receiptBlock);
+                    }
+                    $('#ride-vendor-refund-state-text').text(messages.join(' '));
+                    $('#ride-vendor-refund-state').toggleClass('d-none', !messages.length);
+                    $('#ride-vendor-edit-refund-details')
+                        .attr('href', vendor ? @json(route('admin.operations.vendor-refunds.index')) + '?vendor_payment=' + encodeURIComponent(vendor.id) : '#')
+                        .toggleClass('d-none', !vendor || !vendor.has_open_receipt);
+                }
                 function applyVendorCancellationMode(mode) {
                     const $selected = $('#ride-vendor-refund-payment-id option:selected');
                     const assessmentExists = $selected.attr('data-assessment-exists') === '1';
@@ -3218,12 +3169,12 @@
                     const $reason = $('#ride-vendor-refund-reason');
 
                     vendorCancellationMode = assessmentExists ? mode : 'create';
-                    $('#ride-vendor-save-refund').prop('disabled', !assessmentExists || mode === 'edit');
                     if (!assessmentExists) {
                         $amount.prop('readonly', false);
                         $reason.prop('readonly', false);
                         $('#ride-vendor-save-cancellation').removeClass('d-none').html('<i class="ri-save-line me-1"></i> Save Cancellation');
                         $('#ride-vendor-edit-cancellation, #ride-vendor-cancel-cancellation-edit, #ride-vendor-cancellation-summary').addClass('d-none');
+                        syncVendorRefundState();
                         return;
                     }
 
@@ -3239,11 +3190,13 @@
                         $amount.prop('readonly', true);
                         $reason.prop('readonly', true);
                         $('#ride-vendor-save-cancellation, #ride-vendor-cancel-cancellation-edit').addClass('d-none');
-                        $('#ride-vendor-edit-cancellation').toggleClass('d-none', !canEdit);
+                        // A locked assessment keeps a disabled button; the reason is shown below it.
+                        $('#ride-vendor-edit-cancellation').removeClass('d-none');
                     }
                     $('#ride-vendor-cancellation-summary')
                         .html('<strong>Saved cancellation:</strong> ₹' + parseFloat(amount).toFixed(2) + '<br><strong>Reason:</strong> ' + $('<div>').text(reason).html())
                         .removeClass('d-none');
+                    syncVendorRefundState();
                 }
 
                 $(document).on('click', '#ride-vendor-edit-cancellation', function () {
@@ -3383,11 +3336,11 @@
                         .val('');
 
                     applyVendorCancellationMode('create');
-
-
                     updateVendorRefundFields();
 
-
+                    if (vendors.length === 1) {
+                        $select.val(vendors[0].id).trigger('change');
+                    }
                     /*
                     |--------------------------------------------------------------------------
                     | Open box
@@ -3483,10 +3436,6 @@
                                     'max',
                                     0
                                 );
-
-                            $('#ride-vendor-save-refund')
-                                .prop('disabled', true)
-                                .attr('title', 'Save the cancellation first');
 
                             updateVendorRefundFields();
 
@@ -3603,16 +3552,6 @@
                             applyVendorCancellationMode('create');
                         }
 
-                        $('#ride-vendor-save-refund')
-                            .prop('disabled', !assessmentExists)
-                            .attr(
-                                'title',
-                                assessmentExists
-                                    ? 'Record money received from the vendor'
-                                    : 'Save the cancellation first'
-                            );
-
-
                         $('#ride-vendor-refund-amount')
                             .val('0.00');
 
@@ -3690,9 +3629,8 @@
                             'max',
                             refundDue.toFixed(2)
                         );
-
-
                     updateVendorRefundFields();
+                    syncVendorRefundState();
                 }
 
                 $(document).on(
@@ -3885,7 +3823,8 @@
                             || window.__vendorRefundSubmitStage || 'cancellation';
                         window.__vendorRefundSubmitStage = null;
                         const cancellationOnly = stage === 'cancellation';
-                        if (window.rideRefundHistoryOnly) return;
+                        // On a completed ride only approved receipts are accepted.
+                        if (window.rideRefundHistoryOnly && stage !== 'refund') return;
                         if (!ensureRideDetailsReady()) return;
 
                         if (!currentRideId) {
@@ -3996,13 +3935,7 @@
                             return;
                         }
 
-                        if (
-                            refundAmount
-                            >
-                            refundDue
-                            +
-                            0.01
-                        ) {
+                        if (Math.round(refundAmount * 100) > Math.round(refundDue * 100)) {
 
                             showError(
                                 'Received amount cannot be greater than refund due.'
@@ -4148,13 +4081,6 @@
                                     if (!cancellationOnly) {
                                         hideVendorRefundInformationSection();
                                     }
-                                    if (cancellationOnly) {
-                                        $('#ride-vendor-refund-payment-id option:selected')
-                                            .attr('data-cancellation-amount', response.cancellation_amount || cancellationAmount);
-                                        $('#ride-vendor-save-refund')
-                                            .prop('disabled', false)
-                                            .attr('title', 'Record money received from the vendor');
-                                    }
                                     if (currentRideId) {
                                         loadRideDetails(currentRideId, function () {
                                             if (cancellationOnly && selectedVendorPaymentId) {
@@ -4226,8 +4152,9 @@
                                     .html(
                                         ''
                                     );
-                                $('#ride-vendor-save-cancellation').html('<i class="ri-save-line me-1"></i> Save Cancellation');
+                                $('#ride-vendor-save-cancellation').html('<i class="ri-save-line me-1"></i> ' + (vendorCancellationMode === 'edit' ? 'Save Changes' : 'Save Cancellation'));
                                 $('#ride-vendor-save-refund').html('<i class="ri-refund-2-line me-1"></i> Save Refund');
+                                syncVendorRefundState();
                             },
                         });
                     }

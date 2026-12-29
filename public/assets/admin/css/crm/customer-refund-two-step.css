@@ -150,3 +150,12 @@
 .crm-ride-status #cr2-cancel-assessment-edit[hidden] {
     display: none !important;
 }
+.crm-ride-status .cr2-lock {
+    color: #8a5a00;
+    display: block;
+    font-size: 12px;
+    margin: 6px 0 0;
+}
+.crm-ride-status .cr2-lock[hidden] {
+    display: none;
+}

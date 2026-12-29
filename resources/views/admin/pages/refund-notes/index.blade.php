@@ -8,6 +8,8 @@
 
 </div>
 <!-- Page Header Close -->
+@php $withoutRide = app(\App\Services\Rides\NoRideRefundService::class)->notStarted()->count(); @endphp
+<p class="mb-4"><a href="{{ route('admin.refunds.without-ride') }}" class="font-semibold underline" id="refunds-without-ride">Cancelled bookings without a ride ({{ $withoutRide }} not started)</a></p>
 
 <div class="grid grid-cols-12">
     <div class="xl:col-span-12 col-span-12">
@@ -133,6 +135,7 @@
                                         ? 'selected' : '' }}>Pending</option>
                                     <option value="complete" {{ (isset($selectedStatus) && $selectedStatus==='complete'
                                         ) ? 'selected' : '' }}>Completed</option>
+                                    <option value="rejected" {{ (isset($selectedStatus) && $selectedStatus==='rejected') ? 'selected' : '' }}>Rejected</option>
                                 </select>
                             </div>
                         </div>
@@ -173,7 +176,7 @@
                     data-invoice-preview-url-template="{{ route('admin.refunds.invoice.preview', ':refundId') }}">
                     <div class="refund-table-wrap">
                         <table class="table display refund-list-table table-datatable" width="100%"
-                            data-empty-msg="No cancelled rides found for refund processing.">
+                            data-empty-msg="{{ ($selectedStatus ?? '') === 'rejected' ? 'No rejected customer refunds.' : 'No cancelled rides found for refund processing.' }}">
                             <thead class="bg-primary text-white">
                                 <tr class="border-b border-defaultborder">
 
@@ -192,7 +195,7 @@
                                 @forelse($refundsData as $index => $refund)
                                 <tr data-lead-url="{{ url('admin/leads/'.$refund['lead_id']) }}">
                                     <td data-label="Client"><a class="refund-client" href="{{ url('admin/leads/'.$refund['lead_id']) }}" target="_blank" rel="noopener">{{ $refund['client_name'] }}</a></td>
-                                    <td data-label="Product"><div>{{ $refund['product_names'] ?: 'Not specified' }}<small>{{ !empty($refund['service_date']) ? \Carbon\Carbon::parse($refund['service_date'])->format('d M Y') : '--' }}</small></div></td>
+                                    <td data-label="Product"><div>{{ $refund['product_names'] ?: 'Not specified' }}<small>{{ $refund['service_date_label'] }}</small></div></td>
                                     <td class="text-center" data-label="Customer Refund Reference Amount">₹{{ number_format($refund['original_amount'], 2) }}</td>
                                     <td class="text-center" data-label="Total Customer Refund Amount">₹{{ number_format($refund['refund_assessed'] ?? 0, 2) }}</td>
                                     <td class="text-center" data-label="Customer Refund Paid">₹{{ number_format($refund['refund_paid'] ?? 0, 2) }}</td>
@@ -246,38 +249,55 @@
                                                 title="Preview Refund Invoice">
                                                 <i class="ri-file-text-line"></i>
                                             </button>
-                                            @if (
-                                                (int) ($refund['refund_numeric_status'] ?? -1) !== 2
-                                                && $refund['approval_status']
-                                                && $canDecideRefundApproval
-                                            )
+                                            @php $isOpenRefund = (int) ($refund['refund_numeric_status'] ?? -1) !== 2; @endphp
+                                            @if ($isOpenRefund && $refund['can_decide'] && $canDecideRefundApproval)
                                             <button type="button" class="ti-btn ti-btn-icon ti-btn-sm ti-btn-success refund-approval-btn" data-decision="approve"
-                                                data-url="{{ route('admin.refunds.approval', $refund['refund_id']) }}" title="Approve refund" {{ $refund['approval_status'] === 'approved' ? 'disabled' : '' }}>
+                                                data-url="{{ route('admin.refunds.approval', $refund['refund_id']) }}" title="Approve refund" aria-label="Approve refund" {{ $refund['approval_status'] === 'approved' ? 'disabled' : '' }}>
                                                 <i class="ri-thumb-up-line"></i>
                                             </button>
                                             <button type="button" class="ti-btn ti-btn-icon ti-btn-sm ti-btn-danger refund-approval-btn" data-decision="reject"
-                                                data-url="{{ route('admin.refunds.approval', $refund['refund_id']) }}" title="Reject refund" {{ $refund['approval_status'] === 'rejected' ? 'disabled' : '' }}>
+                                                data-url="{{ route('admin.refunds.approval', $refund['refund_id']) }}" title="Reject refund" aria-label="Reject refund" {{ $refund['approval_status'] === 'rejected' ? 'disabled' : '' }}>
                                                 <i class="ri-thumb-down-line"></i>
                                             </button>
                                             @endif
-                                            @if (
-                                            (int) ($refund['refund_numeric_status'] ?? -1) !== 2
-                                            && empty($refund['is_two_step'])
-                                        )
-                                            <button type="button"
-                                                class="ti-btn ti-btn-icon ti-btn-sm ti-btn-info-full mark-done-btn"
-                                                data-refund-id="{{ $refund['refund_id'] }}" title="Mark as Done">
-                                                <i class="ri-check-line"></i>
-                                            </button>
-                                        @elseif (
-                                            (int) ($refund['refund_numeric_status'] ?? -1) === 2
-                                        )
-                                            <span class="badge bg-success/10 text-success">Done</span>
-                                        @elseif (!empty($refund['is_two_step']))
-                                            <span class="badge bg-warning/10 text-warning">
-                                                Process in Ride Status
-                                            </span>
-                                        @endif
+                                            @if (!$isOpenRefund)
+                                                <span class="badge bg-success/10 text-success">Done</span>
+                                            @elseif (!empty($refund['is_two_step']))
+                                                {{-- Assessed and paid in Ride Status: open this booking's customer refund there. --}}
+                                                @if ($refund['ride_status_url'])
+                                                @php $refundPlace = $refund['has_ride'] ? 'in Ride Status' : 'Refund'; @endphp
+                                                <a href="{{ $refund['ride_status_url'] }}" class="refund-action-link" data-ride-status-link>
+                                                    @if ($refund['ride_completed'] && ($refund['refund_stale'] || $refund['approval_status'] !== 'approved'))
+                                                        View {{ $refundPlace }}
+                                                    @elseif ($refund['refund_stale'] || $refund['approval_status'] === 'rejected')
+                                                        Reassess {{ $refundPlace }}
+                                                    @elseif ($refund['approval_status'] === 'pending')
+                                                        Review {{ $refundPlace }}
+                                                    @else
+                                                        Record Refund Payment
+                                                    @endif
+                                                </a>
+                                                @else
+                                                <small class="refund-next">Ride Status is unavailable: this booking is not listed there.</small>
+                                                @endif
+                                                @if ($refund['ride_completed'] && $refund['refund_stale'])
+                                                <small class="refund-next">Customer payments changed after this assessment, and the ride is completed, so it cannot be paid here.</small>
+                                                @elseif ($refund['approval_status'] === 'pending' || ($refund['ride_completed'] && $refund['approval_status'] !== 'approved'))
+                                                <small class="refund-next">Approve before recording the payment.</small>
+                                                @endif
+                                            @elseif ($refund['completion_block'])
+                                                <button type="button" class="ti-btn ti-btn-icon ti-btn-sm ti-btn-light opacity-50" disabled
+                                                    title="{{ $refund['completion_block'] }}" aria-label="Mark as Done is not available yet">
+                                                    <i class="ri-check-line"></i>
+                                                </button>
+                                                <small class="refund-next" data-completion-block>{{ $refund['completion_block'] }}</small>
+                                            @else
+                                                <button type="button"
+                                                    class="ti-btn ti-btn-icon ti-btn-sm ti-btn-info-full mark-done-btn"
+                                                    data-refund-id="{{ $refund['refund_id'] }}" title="Mark as Done" aria-label="Mark as Done">
+                                                    <i class="ri-check-line"></i>
+                                                </button>
+                                            @endif
                                             @endif
                                         </div>
                                     </td>
@@ -329,7 +349,7 @@
                     <div class="grid grid-cols-12 gap-6">
                         <div class="xl:col-span-4 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
                             <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Ride Status</label>
-                            <span class="badge !rounded-full bg-danger/10 text-danger">Cancelled</span>
+                            <span class="badge !rounded-full bg-danger/10 text-danger" id="refund-booking-status">--</span>
 
                         </div>
                         <div class="xl:col-span-6 lg:col-span-6 md:col-span-6 sm:col-span-12 col-span-12">
@@ -360,6 +380,10 @@
                     </button>
                 </div>
                 <div class="box-body bg-gray-50">
+                    <div id="refund-form-notice" class="alert alert-info mb-3" role="status" style="display: none;">
+                        <span id="refund-form-notice-text"></span>
+                        <a href="#" id="refund-ride-status-link" class="font-semibold underline" style="display: none;">Open in Ride Status</a>
+                    </div>
                     <form id="refund-form">
                         <input type="hidden" id="followup-id" name="followup_id">
                        <input type="hidden" id="selected-refund-id" name="refund_id">
@@ -415,7 +439,7 @@
                                 @endif
                             </div>
                             <div class="xl:col-span-12 lg:col-span-12 md:col-span-12 sm:col-span-12 col-span-12">
-                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0">Upload refund proof</label>
+                                <label class="ti-form-label dark:text-defaulttextcolor/70 mb-0" for="refund-proof">Upload refund proof <span class="text-danger" id="refund-proof-required">*</span></label>
                                 <div class="flex items-center gap-3">
                                     <input type="file" class="form-control" id="refund-proof" name="refund_proof"
                                         accept=".pdf,.jpg,.jpeg,.png" {{ ($isAccounts || $isAdmin) ? '' : 'disabled' }}>
@@ -438,7 +462,7 @@
                                     <div id="proof-filename">Refund_receipt_001.pdf</div>
                                     <small id="proof-hint" class="text-muted"></small>
                                 </div>
-                                <div class="text-sm text-gray-400 mt-1">Optional. Max file size: 2 MB. Allowed types: .pdf, .jpg,
+                                <div class="text-sm text-gray-400 mt-1"><span id="refund-proof-rule">Required before Mark as Done when money is refunded.</span> Max file size: 2 MB. Allowed types: .pdf, .jpg,
                                     .jpeg, .png</div>
                                 @if(!$isAccounts && !$isAdmin)
                                 <small class="text-muted">Only Accounts can upload refund proof.</small>
@@ -760,9 +784,12 @@
                 saveRefundData();
             });
 
+            $('#refund-amount').on('input change', updateProofRequirement);
+
             // Keep refund-amount max in sync when original amount changes (operations may edit original)
             $('#original-amount').on('input change', function() {
                 try {
+                    if (currentRefundData?.is_exceptional) return;
                     const originalAmt = parseFloat($(this).val()) || 0;
                     const refundInput = $('#refund-amount');
                     refundInput.attr('max', originalAmt.toFixed(2));
@@ -840,9 +867,45 @@
             });
         }
 
+        // Highest amount the form accepts. An excess-payment refund is limited by the
+        // approved excess, not by the booking value. The server enforces both.
+        function refundAmountCap() {
+            return currentRefundData?.is_exceptional
+                ? (parseFloat(currentRefundData.refund_cap) || 0)
+                : (parseFloat($('#original-amount').val()) || 0);
+        }
+
+        function updateProofRequirement() {
+            const paid = (parseFloat($('#refund-amount').val()) || 0) > 0;
+            $('#refund-proof-required').toggle(paid);
+            $('#refund-proof-rule').text(paid
+                ? 'Required before Mark as Done when money is refunded.'
+                : 'Not required for a zero refund.');
+        }
+
+        // Read-only when the server will not accept a save (two-step, completed, ride completed).
+        function applyRefundFormLock(data) {
+            const lock = data.edit_lock || '';
+            const amountLock = data.amount_lock || '';
+            const notice = lock || amountLock || data.completion_block || '';
+            $('#refund-form').find('input:not([type="hidden"]), select, textarea').each(function() {
+                if (this.dataset.roleDisabled === undefined) this.dataset.roleDisabled = this.disabled ? '1' : '0';
+                this.disabled = !!lock || this.dataset.roleDisabled === '1';
+            });
+            // Still submitted, so the server can confirm that nothing changed.
+            $('#refund-amount, #refund-reason').each(function() {
+                if (this.dataset.roleReadonly === undefined) this.dataset.roleReadonly = this.readOnly ? '1' : '0';
+                this.readOnly = !!amountLock || this.dataset.roleReadonly === '1';
+            });
+            $('#refund-form button[type="submit"]').toggle(!lock);
+            $('#refund-form-notice-text').text(notice);
+            $('#refund-form-notice').toggle(!!notice);
+            $('#refund-ride-status-link').attr('href', data.ride_status_url || '#').text(data.has_ride === false ? 'Open Refund' : 'Open in Ride Status').toggle(!!data.ride_status_url);
+        }
+
         function populateRefundDetails(data) {
+            $('#refund-booking-status').text(data.booking_status || '--');
             // Update modal header
-            console.log('Populating refund details:', data);
             $('#modal-client-name').text(data.client?.name || 'Unknown Client');
 
             // Update client information
@@ -898,9 +961,8 @@
                     $('#preview-proof-btn').hide();
                 }
 
-                // Preserve legacy progress; use actual payment ledger
-// for settlement-linked customer refunds.
-let progress = data.refund.status >= 1 ? 100 : 50;
+                // Actual refund cash only: a legacy refund is paid once it is marked done.
+let progress = Number(data.refund.status) === 2 ? 100 : 0;
 
 if (data.refund_settlement) {
     const due = Number(
@@ -949,13 +1011,13 @@ $('#refund-progress-text').text(progress + '% Complete');
 
             // Ensure refund amount cannot exceed original amount on the client side
             try {
-                const originalAmt = parseFloat($('#original-amount').val()) || 0;
+                const originalAmt = refundAmountCap();
                 const refundInput = $('#refund-amount');
                 refundInput.attr('max', originalAmt.toFixed(2));
 
                 // If current refund value exceeds original, clamp it
                 const currentRefundVal = parseFloat(refundInput.val()) || 0;
-                if (currentRefundVal > originalAmt) {
+                if (!data.edit_lock && currentRefundVal > originalAmt) {
                     refundInput.val(originalAmt.toFixed(2));
                 }
             } catch (e) {
@@ -965,6 +1027,8 @@ $('#refund-progress-text').text(progress + '% Complete');
             // Load payment history
             loadPaymentHistory(data.payment_history || []);
             // Update preview button visibility now that currentRefundData is set
+            updateProofRequirement();
+            applyRefundFormLock(data);
             updatePreviewButtonVisibility();
         }
 
@@ -982,6 +1046,11 @@ $('#refund-progress-text').text(progress + '% Complete');
                 // fallback: try to show by toggling classes
                 try { modal.classList.remove('hidden'); modal.classList.add('open'); } catch (err) { /* ignore */ }
             }
+        }
+
+        // Same rule as Ride Status: a TBA segment shows TBA, not its stored placeholder date.
+        function rideDate(ride, field) {
+            return ride.is_tba ? 'TBA' : formatDate(ride[field]);
         }
 
         function updateTravelInformation(rides) {
@@ -1003,7 +1072,7 @@ $('#refund-progress-text').text(progress + '% Complete');
                 <div class="grid grid-cols-12 gap-4">
                     <div class="xl:col-span-6 col-span-12">
                         <label class="ti-form-label mb-0 text-sm">From Date</label>
-                        <p class="text-gray-800">${formatDate(ride.from_date) || '-'}</p>
+                        <p class="text-gray-800">${rideDate(ride, 'from_date') || '-'}</p>
                     </div>
                     <div class="xl:col-span-6 col-span-12">
                         <label class="ti-form-label mb-0 text-sm">From Place</label>
@@ -1011,7 +1080,7 @@ $('#refund-progress-text').text(progress + '% Complete');
                     </div>
                     <div class="xl:col-span-6 col-span-12">
                         <label class="ti-form-label mb-0 text-sm">To Date</label>
-                        <p class="text-gray-800">${formatDate(ride.to_date) || '-'}</p>
+                        <p class="text-gray-800">${rideDate(ride, 'to_date') || '-'}</p>
                     </div>
                     <div class="xl:col-span-6 col-span-12">
                         <label class="ti-form-label mb-0 text-sm">To Place</label>
@@ -1030,8 +1099,8 @@ $('#refund-progress-text').text(progress + '% Complete');
             `;
 
                 rides.forEach((ride, index) => {
-                    const fromDateTime = formatDate(ride.from_date);
-                    const toDateTime = formatDate(ride.to_date);
+                    const fromDateTime = rideDate(ride, 'from_date');
+                    const toDateTime = rideDate(ride, 'to_date');
                     const fromTime = ride.from_date ? getTimeFromDate(ride.from_date) : '';
                     const toTime = ride.to_date ? getTimeFromDate(ride.to_date) : '';
                     const isFirst = index === 0;
@@ -1173,10 +1242,12 @@ $('#refund-progress-text').text(progress + '% Complete');
         function saveRefundData() {
             // Client-side guard: ensure refund_amount <= original_amount
             try {
-                const originalAmt = parseFloat($('#original-amount').val()) || 0;
+                const originalAmt = refundAmountCap();
                 const refundAmt = parseFloat($('#refund-amount').val()) || 0;
                 if (refundAmt > originalAmt) {
-                    const msg = 'Refund amount cannot be greater than the original amount.';
+                    const msg = currentRefundData?.is_exceptional
+                        ? 'Refund amount cannot be greater than the approved excess payment.'
+                        : 'Refund amount cannot be greater than the original amount.';
                     if (typeof showErrorModal === 'function') {
                         showErrorModal('Validation Error', msg);
                     } else {
@@ -1210,10 +1281,6 @@ $('#refund-progress-text').text(progress + '% Complete');
                 success: function(response) {
                     if (response.success) {
                         showSuccess(response.message);
-
-                        // Update progress
-                        $('#refund-progress-bar').css('width', '100%');
-                        $('#refund-progress-text').text('100% Complete');
 
                         // Show download button
                         $('#download-btn').show();
@@ -1595,7 +1662,7 @@ $('#refund-progress-text').text(progress + '% Complete');
                 }
 
                 // Show/Hide remove button for accounts/admin only
-                if (isAccounts || isAdmin) {
+                if ((isAccounts || isAdmin) && !currentRefundData?.edit_lock) {
                     if (hasSelected || hasUploaded) {
                         $('#remove-proof-btn').show();
                     } else {

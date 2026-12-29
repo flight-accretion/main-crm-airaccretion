@@ -8,7 +8,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Approval is tracked alongside the existing refund flow; it never blocks "Mark as done".
+ * Approval of customer and vendor refunds. A pending or rejected refund can be
+ * neither paid out nor marked done. A NULL decision is a historical record from
+ * before approval tracking ("Not required") and is not back-filled.
  */
 class RefundApproval
 {
@@ -43,6 +45,46 @@ class RefundApproval
             self::REJECTED => 'Rejected',
             default => 'Not required',
         };
+    }
+
+    /**
+     * Why this refund cannot be paid or completed yet, or null when it can.
+     * $requireDecision also blocks historical records without a decision.
+     */
+    public static function blockReason(Model $refund, bool $requireDecision = false): ?string
+    {
+        $status = self::available($refund->getTable()) ? $refund->getAttribute('approval_status') : null;
+
+        return self::blockReasonForStatus($status, $requireDecision);
+    }
+
+    public static function blockReasonForStatus(?string $status, bool $requireDecision = false): ?string
+    {
+        if ($status === self::PENDING) {
+            return 'This refund is waiting for approval. Approve it in the refund queue first.';
+        }
+        if ($status === self::REJECTED) {
+            return 'This refund was rejected. It must be reassessed or approved before it can be processed.';
+        }
+
+        return $requireDecision && $status !== self::APPROVED
+            ? 'This refund has no approval decision. Approve it in the refund queue first.'
+            : null;
+    }
+
+    /** Attributes that send a materially changed refund back for approval. */
+    public static function resetAttributes(Model $refund): array
+    {
+        if (!self::available($refund->getTable()) || $refund->getAttribute('approval_status') === self::PENDING) {
+            return [];
+        }
+
+        return [
+            'approval_status' => self::PENDING,
+            'approval_note' => null,
+            'approval_decided_by' => null,
+            'approval_decided_at' => null,
+        ];
     }
 
     /** Combined state for a vendor payment that can hold several open refund rows. */

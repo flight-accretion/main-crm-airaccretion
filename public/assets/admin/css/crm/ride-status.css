@@ -691,3 +691,8 @@
         text-align: left;
     }
 }
+
+/* The vendor refund script hides buttons and notes with this class. */
+#ride-vendor-refund-form .d-none {
+    display: none !important;
+}

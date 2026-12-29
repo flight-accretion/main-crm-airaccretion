@@ -2009,6 +2009,16 @@ Route::post(
     ->middleware('role:ADMIN_ROLES,ACCOUNTS_ROLES,OPERATIONS_ROLES,OWNER')
     ->group(function () {
         Route::get('/', [RefundController::class, 'index'])->name('admin.refunds.index');
+        // Cancelled bookings without a ride record: same refund rules, keyed by the lead.
+        Route::get('/without-ride', [\App\Http\Controllers\NoRideRefundController::class, 'index'])->name('admin.refunds.without-ride');
+        Route::prefix('booking/{leadId}')->name('admin.refunds.booking.')->group(function () {
+            Route::get('/', [\App\Http\Controllers\NoRideRefundController::class, 'show'])->whereUuid('leadId')->name('page');
+            Route::get('/customer-refund', [CustomerRefundTwoStepController::class, 'show'])->whereUuid('leadId')->name('show');
+            Route::post('/customer-refund/assessment', [CustomerRefundTwoStepController::class, 'assessment'])->whereUuid('leadId')->name('assessment');
+            Route::post('/customer-refund/payment', [CustomerRefundTwoStepController::class, 'payment'])->whereUuid('leadId')->name('payment');
+            Route::post('/customer-refund/payment/correct', [CustomerRefundTwoStepController::class, 'correctPayment'])->whereUuid('leadId')->name('correct-payment');
+            Route::post('/vendor-refund', [RideController::class, 'saveVendorRefundWithoutRide'])->whereUuid('leadId')->name('vendor');
+        });
         Route::get('/{followupId}/details', [RefundController::class, 'show'])->name('admin.refunds.show');
         Route::post('/store', [RefundController::class, 'store'])->name('admin.refunds.store');
         Route::get('/{refundId}/download', [RefundController::class, 'download'])->name('admin.refunds.download');

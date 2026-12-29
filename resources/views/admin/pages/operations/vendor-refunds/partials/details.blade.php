@@ -56,6 +56,10 @@
                 <h5 class="box-title">Vendor Refund Information</h5>
             </div>
             <div class="box-body bg-gray-50">
+                <div id="vr-notice" class="alert alert-info mb-3" role="status" style="display: none;">
+                    <span id="vr-notice-text"></span>
+                    <a href="#" id="vr-ride-status-link" class="font-semibold underline" style="display: none;">Open in Ride Status</a>
+                </div>
                 <form id="vendor-refund-form" enctype="multipart/form-data">
                     <input type="hidden" id="vr-vendor-payment-id">
 
@@ -104,7 +108,7 @@
                                 </button>
                             </div>
                             <div class="text-sm text-gray-500 mt-1" id="vr-proof-filename">No file uploaded</div>
-                            <div class="text-sm text-gray-400 mt-1">Optional. Max file size: 2 MB. Allowed types: .pdf,
+                            <div class="text-sm text-gray-400 mt-1">Required before Mark as Done once a receipt is recorded. Max file size: 2 MB. Allowed types: .pdf,
                                 .jpg, .jpeg, .png</div>
                         </div>
 

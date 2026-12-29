@@ -529,7 +529,7 @@ class VendorRefundFromRideStatusTest extends TestCase
         $this->assertSame(10000.0, (float) $assessment->cancellation_amount);
     }
 
-    public function test_zero_vendor_refund_can_be_edited_before_receipt(): void
+    public function test_zero_vendor_refund_assessment_is_locked(): void
 {
     [$ride, $payment] = $this->createVendorPaymentScenario([
         'vendor_amount' => 70000,
@@ -553,29 +553,32 @@ class VendorRefundFromRideStatusTest extends TestCase
 
     $this->assertTrue((bool) $assessment->no_refund_required);
 
-    $second = $this->saveVendorRefund($ride->id, [
-        'stage' => 'cancellation',
-        'lead_vendor_payment_id' => $payment->id,
-        'cancellation_amount' => 10000,
-        'refund_amount' => 0,
-        'refund_reason' => 'Corrected vendor cancellation',
-    ]);
-
-    $this->assertTrue($second->getData(true)['success']);
+    try {
+        $this->saveVendorRefund($ride->id, [
+            'stage' => 'cancellation',
+            'lead_vendor_payment_id' => $payment->id,
+            'cancellation_amount' => 10000,
+            'refund_amount' => 0,
+            'refund_reason' => 'Corrected vendor cancellation',
+        ]);
+        $this->fail('An assessment with no refund due must stay locked.');
+    } catch (\Illuminate\Validation\ValidationException $exception) {
+        $this->assertArrayHasKey('stage', $exception->errors());
+    }
 
     $assessment->refresh();
 
     $this->assertSame(
-        10000.0,
+        30000.0,
         (float) $assessment->cancellation_amount
     );
 
     $this->assertSame(
-        'Corrected vendor cancellation',
+        'Original vendor cancellation',
         $assessment->refund_reason
     );
 
-    $this->assertFalse((bool) $assessment->no_refund_required);
+    $this->assertTrue((bool) $assessment->no_refund_required);
 
     $this->assertSame(
         0.0,
@@ -591,9 +594,9 @@ class VendorRefundFromRideStatusTest extends TestCase
     );
 
     $this->assertSame(
-        20000.0,
-        (float) $second->getData(true)['total_paid']
-            - (float) $second->getData(true)['adjusted_vendor_payable']
+        0.0,
+        (float) $first->getData(true)['total_paid']
+            - (float) $first->getData(true)['adjusted_vendor_payable']
     );
 }
 

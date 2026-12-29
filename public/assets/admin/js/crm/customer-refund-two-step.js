@@ -12,6 +12,9 @@
 
     let rideId = null;
     let settlement = null;
+    // Approval decision and why payment is blocked, both decided by the server.
+    let approval = null;
+    let assessmentLock = '';
     let legacyBlocked = false;
     let readOnly = false;
     let legacyValues = null;
@@ -149,21 +152,31 @@
             || transactions.some(item => !item.reversed);
     }
 
+    /** Why the saved assessment cannot be edited, or an empty string. */
+    function assessmentLockReason() {
+        if (!settlement || loading) {
+            return '';
+        }
+        if (hasRecordedPayments()) {
+            return 'Locked: a customer refund payment is recorded. A correction needs an authorized process.';
+        }
+        if (readOnly) {
+            return 'Locked: the ride is completed.';
+        }
+        if (assessmentLock) {
+            return assessmentLock;
+        }
+        return legacyBlocked
+            ? 'Locked: this refund is processed in the Customer Refund Queue.'
+            : '';
+    }
+
     function canEditAssessment() {
         if (!settlement || readOnly || legacyBlocked || loading) {
             return false;
         }
 
-        if (hasRecordedPayments()) {
-            return false;
-        }
-
-        // A zero-refund assessment is treated as finalized.
-        // if (cents(settlement.refund_due) === 0) {
-        //     return false;
-        // }
-
-        return true;
+        return !hasRecordedPayments() && !assessmentLock;
     }
 
     function restoreAssessmentValues() {
@@ -188,14 +201,23 @@
 
         const locked = readOnly || legacyBlocked || loading || assessmentSaving;
 
+        const lockReason = assessmentLockReason();
+
+        // A locked assessment keeps a disabled Edit button and says why.
         const showEdit =
-            exists && editable && !assessmentEditing;
+            exists && !loading && (editable || !!lockReason) && !assessmentEditing;
 
         const showSave =
             !readOnly && (!exists || assessmentEditing);
 
         const showCancel =
             exists && assessmentEditing;
+
+        const lockText = el('cr2-assessment-lock');
+        if (lockText) {
+            lockText.textContent = lockReason;
+            lockText.hidden = !lockReason;
+        }
 
         setHidden('cr2-edit-assessment', !showEdit);
         setHidden('cr2-assess-btn', !showSave);
@@ -343,8 +365,8 @@
             const body = await call(url('correct'), { method: 'POST', body: form });
             settlement = body.settlement;
             activeRequestId = null;
-            showAlert(body.message);
             render();
+            showAlert(body.message);
         } catch (error) {
             showAlert(error.message, true);
         }
@@ -384,14 +406,28 @@
             ? settlement.remaining
             : '0.00';
 
-        el('cr2-status').textContent = exists
-            ? settlement.label
-            : 'Assessment Pending';
+        const noRefundRequired = exists && cents(settlement.refund_due) === 0;
 
+        el('cr2-status').textContent = noRefundRequired
+            ? 'No Refund Required'
+            : (exists ? settlement.label : 'Assessment Pending');
+
+        const paymentBlock = exists && remaining > 0
+            ? (approval?.payment_block || '')
+            : '';
+        const approvalText = el('cr2-approval');
+        if (approvalText) {
+            approvalText.textContent = !exists || noRefundRequired
+                ? ''
+                : (paymentBlock || 'Approval: ' + (approval?.label || 'Not required'));
+            approvalText.hidden = !approvalText.textContent;
+        }
+
+        // On a completed ride the server's payment block decides; the assessment stays locked.
         const paymentLocked =
-            readOnly ||
             !exists ||
             remaining === 0 ||
+            !!paymentBlock ||
             legacyBlocked ||
             loading ||
             assessmentSaving ||
@@ -399,7 +435,9 @@
             assessmentEditing;
 
         if (exists && remaining === 0 && !legacyBlocked) {
-            showAlert('Customer refund completed. Refund payments are locked. Contact Accounts if a formal correction is required.');
+            showAlert(noRefundRequired
+                ? 'No Refund Required. Nothing is payable to the customer.'
+                : 'Customer refund completed. Refund payments are locked. Contact Accounts if a formal correction is required.');
         }
 
         const amountInput = el('cr2-amount');
@@ -485,6 +523,8 @@
 
         rideId = nextRideId;
         settlement = null;
+        approval = null;
+        assessmentLock = '';
         legacyBlocked = false;
         readOnly = false;
         legacyValues = null;
@@ -518,7 +558,8 @@
             canCorrectPayment = !!body.can_correct_payment;
 
             settlement = body.settlement || null;
-
+            approval = body.approval || null;
+            assessmentLock = body.assessment_lock || '';
             el('cr2-paid').value =
                 body.approved_paid ?? '0.00';
 
@@ -537,11 +578,11 @@
 
             loading = false;
             render();
-
-            showAlert(
-                body.message || '',
-                legacyBlocked
-            );
+            if (body.message) {
+                showAlert(body.message, legacyBlocked);
+            } else if (!settlement || cents(settlement.remaining) > 0) {
+                showAlert('');
+            }
 
         } catch (error) {
             if (requestSequence !== loadSequence) {
@@ -592,7 +633,7 @@
         editButton.addEventListener('click', () => {
             if (!canEditAssessment()) {
                 showAlert(
-                    'This cancellation assessment cannot be edited.',
+                    assessmentLockReason() || 'This cancellation assessment cannot be edited.',
                     true
                 );
                 return;
@@ -718,7 +759,8 @@
                 }
 
                 settlement = body.settlement;
-
+                approval = body.approval || null;
+                assessmentLock = body.assessment_lock || '';
                 legacyValues = null;
                 legacyAdoptable = false;
 
@@ -806,6 +848,11 @@
                 return;
             }
 
+            if (approval?.payment_block) {
+                showAlert(approval.payment_block, true);
+                return;
+            }
+
             const amount = Number(el('cr2-amount').value);
             const remaining = cents(settlement.remaining);
 
@@ -840,8 +887,9 @@
 
             // IMPORTANT:
             // Create FormData before render() disables the refund amount input.
-            const form = new FormData(event.currentTarget);
-
+            // The event has no currentTarget after the first await.
+            const paymentForm = event.currentTarget;
+            const form = new FormData(paymentForm);
             form.set('amount', el('cr2-amount').value);
             form.set('request_id', activeRequestId);
 
@@ -864,10 +912,9 @@
                 }
 
                 settlement = body.settlement;
-
+                approval = body.approval || approval;
                 activeRequestId = null;
-
-                event.currentTarget.reset();
+                paymentForm.reset();
 
                 showAlert(
                     body.duplicate
@@ -897,5 +944,10 @@
     */
 
     render();
+
+    // A booking without a ride has its own page and no button to open the form.
+    if (root.dataset.autoload) {
+        load();
+    }
 
 })();

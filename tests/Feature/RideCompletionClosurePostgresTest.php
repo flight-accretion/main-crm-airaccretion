@@ -301,7 +301,14 @@ class RideCompletionClosurePostgresTest extends IsolatedWave2PostgresTestCase
 
         $this->assertSame($before, $snapshot());
         $this->assertEquals($beforeCounters, $counters());
-        $this->assertEquals($beforeCustomer, $customerRow());
+        // Only the read-only flag of the queue action follows the restored ride status.
+        $afterCustomer = $customerRow();
+        if ($due > $sent) {
+            $this->assertFalse($beforeCustomer['ride_completed']);
+            $this->assertTrue($afterCustomer['ride_completed']);
+            unset($beforeCustomer['ride_completed'], $afterCustomer['ride_completed']);
+        }
+        $this->assertEquals($beforeCustomer, $afterCustomer);
         $this->assertEquals($beforeVendor, $vendorRow());
         $this->assertSame(4, OperationCase::where('lead_id', $lead->id)->count());
         $this->assertDatabaseMissing('ride_completion_work', ['lead_id' => $lead->id]);

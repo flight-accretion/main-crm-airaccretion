@@ -165,7 +165,7 @@ class WhatsAppProductMappingReport extends Command
         }
 
         if (Schema::hasTable('ai_knowledge_sources') && Schema::hasColumn('ai_knowledge_sources', 'source_url')) {
-            foreach (DB::table('ai_knowledge_sources')->whereNotNull('source_url')->get(['source_url', 'title']) as $source) {
+            foreach (DB::table('ai_knowledge_sources')->whereNotNull('source_url')->get(['source_url', 'name as title']) as $source) {
                 $pages->push(['url' => (string) $source->source_url, 'title' => (string) ($source->title ?? '')]);
             }
         }

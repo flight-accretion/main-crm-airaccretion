@@ -152,7 +152,7 @@
                 <td style="width: 40%;">
                     <div class="title">
                         <h2>REFUND INVOICE</h2>
-                        <p><strong>Refund Invoice ID:</strong> {{ $refundData['refund_invoice_id'] ?? 'N/A' }}</p>
+                        <p><strong>Refund Invoice ID:</strong> {{ $refundData['refund_invoice_id'] ?? 'Assigned on download' }}</p>
                         @if($refundData['original_invoice'] && $refundData['original_invoice']->invoice_id)
                         <p><strong>Original Invoice:</strong> {{ $refundData['original_invoice']->invoice_id }}</p>
                         @endif
@@ -343,7 +343,7 @@
             <hr style="margin: 20px 0; border: none; border-top: 1px solid #D1D5DB;">
             <p style="font-size: 11px; color: #9CA3AF;">
                 Generated on {{ now()->format('d-m-Y H:i:s') }} | 
-                Refund Invoice ID: {{ $refundData['refund_invoice_id'] }}
+                Refund Invoice ID: {{ $refundData['refund_invoice_id'] ?? 'Assigned on download' }}
             </p>
         </div>
     </div>

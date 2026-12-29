@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\CustomerRefundSettlement;
 use App\Models\ExtraService;
 use App\Models\LeadFollowup;
+use App\Models\LeadRefund;
 use App\Models\Service;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -53,11 +54,16 @@ class SalesAmountCalculator
     }
 
     /**
-     * Saved assessments are authoritative per booking, including a zero charge.
-     * The settlement remains authoritative across subsequent refund decisions
-     * and historical ride-status restoration.
+     * Saved assessments are authoritative per booking, including a zero charge,
+     * once their refund is approved or completed. A pending, rejected or
+     * unapproved assessment leaves the booking value unchanged (same rule as
+     * LeadRefund::scopeDeductibleFromSalesAmount). A decided settlement stays
+     * authoritative across historical ride-status restoration.
+     *
+     * $decidedOnly = false returns every saved charge, for figures that are not
+     * Sales Amount (Owner Dashboard chargeable amount).
      */
-    public static function cancellationChargesForLeads(Collection $leadIds): Collection
+    public static function cancellationChargesForLeads(Collection $leadIds, bool $decidedOnly = true): Collection
     {
         if ($leadIds->isEmpty() || !Schema::hasTable('customer_refund_settlements')) {
             return collect();
@@ -65,6 +71,8 @@ class SalesAmountCalculator
 
         return CustomerRefundSettlement::query()
             ->whereIn('lead_id', $leadIds)
+            ->when($decidedOnly, fn ($query) => $query
+                ->whereIn('lead_refund_id', LeadRefund::query()->deductibleFromSalesAmount()->select('id')))
             ->pluck('cancellation_amount', 'lead_id');
     }
 
