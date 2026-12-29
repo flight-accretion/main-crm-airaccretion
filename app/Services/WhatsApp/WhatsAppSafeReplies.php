@@ -115,6 +115,16 @@ class WhatsAppSafeReplies
         return self::BUDGET_KEEP_HELPING[$language] ?? self::BUDGET_KEEP_HELPING[self::LANG_EN];
     }
 
+    /** Safe continuation only when a pricing draft was a handoff closing. */
+    public static function priceKeepHelping(string $language): string
+    {
+        return match ($language) {
+            self::LANG_HI => 'मैं कीमत और विकल्पों की जानकारी यहीं देने में मदद कर सकता हूँ। सही कीमत चुने गए विकल्प पर निर्भर करती है।',
+            self::LANG_HINGLISH => 'Main price aur options ki details yahin dene mein help kar sakta hoon. Sahi price selected option par depend karta hai.',
+            default => 'I can help with pricing and options here. The exact price depends on the option selected.',
+        };
+    }
+
     public static function announcesHandoff(string $text): bool
     {
         return preg_match(self::HANDOFF_ANNOUNCEMENT, $text) === 1;

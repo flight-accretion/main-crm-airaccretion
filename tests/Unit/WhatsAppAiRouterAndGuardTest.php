@@ -81,6 +81,18 @@ class WhatsAppAiRouterAndGuardTest extends TestCase
         $this->assertTrue($router->route('Send payment link', [])['updates']['initial_payment_intent']);
     }
 
+    public function test_informational_price_and_booking_questions_do_not_set_initial_intent(): void
+    {
+        $router = new WhatsAppDeterministicRouterService();
+
+        foreach (['Can you confirm the price?', 'What is the booking process?', 'How much advance payment is needed?', 'Payment kaise hoti hai?', 'Booking kaise hoti hai?'] as $message) {
+            $result = $router->route($message);
+            $this->assertFalse($result['handoff'], $message);
+            $this->assertArrayNotHasKey('initial_booking_intent', $result['updates'], $message);
+            $this->assertArrayNotHasKey('initial_payment_intent', $result['updates'], $message);
+        }
+    }
+
     public function test_guard_accepts_a_grounded_reply_with_catalog_price_and_link(): void
     {
         $grounding = 'Website catalog data: [{"name":"Mumbai Helicopter Ride","price":"12,500","url":"https://www.airaccretion.com/mumbai-helicopter-ride"}]';

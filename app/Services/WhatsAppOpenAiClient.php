@@ -305,33 +305,41 @@ private function generateTrackedReply(
             . PHP_EOL . '- ' . implode(PHP_EOL . '- ', $linkLines);
     }
 
-    // Native catalog options exist only when catalog sending is fully enabled
-    // and the service (a resolved product, or the service family) and a
-    // location are known. The customer never has to name a product.
+    // The synced catalog is a verified pricing source even when native
+    // Meta messaging is disabled. Delivery permission is separate.
     $catalog = ['map' => [], 'lines' => [], 'meta' => []];
+    $catalogCanSend = false;
 
     try {
         $catalog = app(\App\Services\WhatsApp\MetaCloud\CatalogCandidateService::class)
             ->forReply($products, $this->aiState($conversation), $this->customerText($messages));
+        $catalogCanSend = app(\App\Services\MetaCatalog\CatalogEligibilityService::class)->sendingEnabled();
     } catch (\Throwable $exception) {
-        $catalog = ['map' => [], 'lines' => [], 'meta' => []];
+        $catalogCanSend = false;
     }
 
     if ($catalog['map'] !== []) {
         $instructions .= PHP_EOL . implode(PHP_EOL, array_merge(
-            ['CRM catalog options for this reply (ref | name | type | location | capacity | details), already matched by the CRM to the customer\'s service and location:'],
+            [$catalogCanSend
+                ? 'CRM catalog options for this reply (ref | name | type | location | capacity | details), already matched by the CRM to the customer\'s service and location:'
+                : 'CRM catalog pricing references for this reply (text only; no native cards available), matched by the CRM to the customer\'s service and location:'],
             $catalog['lines'],
             [
-                '- The customer does not need to name a product. When they want to see options or their need is clear, recommend now: 1 ref sends a single product card, 2 or more send a product list. Missing date, time or occasion do not block recommendations; ask at most one genuinely missing question in the same reply and never ask for details already given.',
-                '- Choose by group size, budget, occasion, duration and stated preferences using only the details above. "capacity: not stated" or "budget: price not stated" means our team must confirm: never present that option as a confirmed match. If every option is "above your budget", say so honestly: the options listed are the closest ones (at most three), and for each say how much above the budget it is with its {{catalog_budget_gap:K1}} token next to its price token. If they are "above your stated maximum", do not send cards: say nothing fits within that maximum, name the closest option with its price and gap tokens and ask whether they would like to see options above it. "per-person budget, price basis not confirmed" means the catalog price may be for the whole group or boat: never call it within or above budget; say our team confirms the price basis. A budget question alone is never a reason to set needs_human.',
+                '- The customer does not need to name a product. When they want to see options or their need is clear, recommend now. Missing date, time or occasion do not block recommendations; ask at most one genuinely missing question in the same reply and never ask for details already given.',
+                '- Choose by group size, budget, occasion, duration and stated preferences using only the details above. "capacity: not stated" or "budget: price not stated" means our team must confirm: never present that option as a confirmed match. If every option is "above your budget", say so honestly: the options listed are the closest ones (at most three), and for each say how much above the budget it is with its {{catalog_budget_gap:K1}} token next to its price token. If they are "above your stated maximum", do not recommend or send options above it: say nothing fits within that maximum and ask whether the customer is flexible first. "per-person budget, price basis not confirmed" means the catalog price may be for the whole group or boat: never call it within or above budget; say our team confirms the price basis. A budget question alone is never a reason to set needs_human.',
                 '- Never promise availability: do not say an option is available, free or can be arranged for a date, time or group; say our team confirms availability before booking.',
-                '- To mention an option\'s price, write its token exactly as listed (for example {{catalog_price:K1}}); the CRM fills in the current catalog price. Never type a catalog price yourself and never add a per-person basis.',
-                '- A recommendation is not the customer\'s choice: leave product_name, product_id and preferred_option unchanged. Only when the customer explicitly picks one of the options above, set "selected_catalog_option" to its ref (for example "K2") and preferred_option to that option\'s name; otherwise keep both null. The CRM records the choice.',
+                '- When the customer asks a listed option\'s price, answer directly using its exact price token (for example {{catalog_price:K1}}), even when native card sending is disabled. The CRM fills in the verified price. Never type a catalog price yourself, assume the pricing basis, or add a per-person basis to a Meta catalog price token. A missing price alone is not a reason for handoff; explain the limitation and keep helping.',
+                '- A recommendation is not the customer\'s choice: do not record a product selection merely because you recommended it.',
+                '- Never use a ref that is not listed above, and do not resend the same options unless the customer asks.',
+            ],
+            $catalogCanSend ? [
+                '- Only when the customer explicitly picks an identifiable option above, set "selected_catalog_option" to its ref and preferred_option to its name. Otherwise keep both null. The CRM verifies the choice.',
                 '- To show native WhatsApp catalog cards, add "catalog_products":["K1"] to your JSON with 1 to '
                     . max(1, (int) config('meta_whatsapp.catalog.max_items', 5))
-                    . ' refs from the list above that genuinely fit the customer. Use [] when cards would not help now.',
-                '- Your reply text becomes the message shown above the cards: keep it under 900 characters, do not list prices and do not repeat the card details. Use WhatsApp formatting (*bold*), never Markdown (**bold**).',
-                '- Never use a ref that is not listed above, and do not resend the same options unless the customer asks.',
+                    . ' genuinely suitable refs. Use [] when cards would not help now.',
+                '- If you request cards, the reply text becomes their body: keep it under 900 characters. Avoid unnecessary repetition of card details, but answer explicit price questions using the listed price tokens. Use WhatsApp formatting (*bold*).',
+            ] : [
+                '- Recommend in plain WhatsApp text, naming the suitable options and quoting their verified price tokens when relevant. No native cards can be sent. Never announce or request cards or put catalog refs in product selection fields.',
             ]
         ));
     }
@@ -343,9 +351,9 @@ private function generateTrackedReply(
         $contextMessages
     );
 
-    // The required JSON structure names catalog_products only when this reply
-    // has catalog options; otherwise the prompt is unchanged.
-    if ($catalog['map'] !== []) {
+    // Price references remain usable in text mode; only native card mode
+    // exposes the native selection fields in the response contract.
+    if ($catalogCanSend && $catalog['map'] !== []) {
         $input = str_replace('"recommended_products":[],', '"recommended_products":[],"catalog_products":[],"selected_catalog_option":null,', $input);
     }
 
@@ -366,25 +374,34 @@ private function generateTrackedReply(
         $guardState
     );
 
+    // Never allow native card or selection fields in text-only mode,
+    // even if the model ignored the response contract.
+    if (!$catalogCanSend) {
+        $result['catalog_products'] = [];
+        $result['selected_catalog_option'] = null;
+    }
+
     // A reply rejected only for implying date/time availability is never
-    // silently dropped: one bounded rewrite, then a fixed safe reply. Nothing
-    // has been sent yet, so this cannot duplicate a provider-accepted message.
+    // silently dropped: one bounded rewrite, then a fixed safe reply.
     $result = $this->correctAvailability($result, $profile, $instructions, $input, $conversation, $messages);
 
-    // A reply that presents options ("here are…") must carry the cards it
-    // presents: deterministic, no extra AI call.
-    $result = $this->ensureCatalogCards($result, $catalog);
+    if ($catalogCanSend) {
+        $result = $this->ensureCatalogCards($result, $catalog);
+    } else {
+        $result['catalog_products'] = [];
+        $result['selected_catalog_option'] = null;
+    }
 
     // Fresh catalog prices are filled in only now, after the guard checked
     // the text: the model can reference them but never type them.
     $result = $this->renderCatalogPrices($result, (array) ($catalog['meta']['refs'] ?? []));
 
     // Backend-side map of the only refs this reply may select.
-    $result['_catalog_candidates'] = $catalog['map'];
+    $result['_catalog_candidates'] = $catalogCanSend ? $catalog['map'] : [];
     $result['_catalog_locations'] = (array) ($catalog['meta']['locations'] ?? []);
     $result['_catalog_meta'] = (array) ($catalog['meta'] ?? []);
 
-    if ($catalog['map'] === []) {
+    if (!$catalogCanSend || $catalog['map'] === []) {
         $result['catalog_products'] = [];
         $result['selected_catalog_option'] = null;
     }
@@ -662,6 +679,7 @@ $lines[] =
         $lines[] = '- To quote a price write {{price:ID}} and to share a service link write {{link:ID}}, where ID is the website_service_product_id from Website catalog data; Laravel inserts the verified value. List every product whose price or link you mention in price_references. Quote only the basis (per person / per flight), duration and city of that same product. Never state discounts, offers, taxes/GST or seat/slot availability.';
         $lines[] = '- Messages shown as [audio], [voice], [image], [video] or [document] cannot be heard or seen by you: never describe or assume their content; ask the customer to type the key details. Never open or summarise links sent by the customer.';
         $lines[] = '- Answer the customer\'s direct question first, ask only for missing details, and do not ask again for anything already in AI pre-lead state.';
+        $lines[] = '- A price, rate, standard quotation, or question about the booking/payment procedure alone is informational: keep needs_human, initial_booking_intent, initial_payment_intent, customer_ready_to_book and customer_ready_to_pay false unless the customer has actually expressed intent to proceed or an existing mandatory handoff applies. A request for a payment link, a real discount, a genuinely customized quotation or a clear decision to book still requires human assistance.';
         $techniques = \App\Services\WhatsApp\WhatsAppAiSalesLearningService::promptTechniques();
 
         if ($techniques !== []) {

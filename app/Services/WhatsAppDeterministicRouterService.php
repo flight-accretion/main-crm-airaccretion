@@ -60,26 +60,37 @@ class WhatsAppDeterministicRouterService
         }
 
         if ($this->matchesAny($text, [
-            'payment link',
+            'send payment link',
+            'share payment link',
+            'send me the payment link',
+            'send me payment link',
             'pay now',
-            'advance payment',
-            'send payment',
-            'make payment',
-            'payment kaise',
-            'payment karna',
-            'payment kar',
+            'i want to pay',
+            'we want to pay',
+            'ready to pay',
+            'i will make payment',
+            'payment link bhejo',
+            'payment link bhej do',
+            'payment karna hai',
         ])) {
             $updates['initial_payment_intent'] = true;
         }
 
         if ($this->matchesAny($text, [
-            'book',
-            'booking',
-            'confirm',
-            'reserve',
-            'finalize',
-            'book karna',
-            'book kar',
+            'i want to book',
+            'we want to book',
+            'please book',
+            'book this',
+            'book it',
+            'i want to reserve',
+            'please reserve',
+            'reserve this',
+            'confirm my booking',
+            'confirm our booking',
+            'i want to finalize',
+            'book karna hai',
+            'book kar do',
+            'booking kar do',
         ])) {
             $updates['initial_booking_intent'] = true;
         }

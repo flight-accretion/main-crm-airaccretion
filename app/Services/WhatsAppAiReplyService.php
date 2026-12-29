@@ -715,6 +715,11 @@ class WhatsAppAiReplyService
      */
     private function catalogPlan(array $aiResult, array $state, WhatsAppConversation $conversation, ?string $latestCustomerText = null): ?array
     {
+        // Native delivery, including explicit resends, is independently gated.
+        if (!app(\App\Services\MetaCatalog\CatalogEligibilityService::class)->sendingEnabled()) {
+            return null;
+        }
+
         $selected = (array) ($aiResult['catalog_products'] ?? []);
         $candidates = (array) ($aiResult['_catalog_candidates'] ?? []);
 
@@ -1282,12 +1287,32 @@ class WhatsAppAiReplyService
             return $aiResult;
         }
 
-        // A quote, charter or custom/corporate request still goes to a person.
-        if (preg_match('/quot|charter|\\bcustom(?!er)|corporate|group_?booking|bulk/u', $raw) === 1) {
+        // Keep genuine customized quotes and verified conflicts on the human path.
+        // Only narrow informational price reasons are eligible for this correction.
+        $plainReason = trim(preg_replace('/[_-]+/u', ' ', $raw) ?? $raw);
+        $priceOnly = preg_match('/^(?:(?:standard|ordinary|general)\\s+)?(?:price|pricing|cost|rate|charges?|quotation|quote)(?:\\s+(?:enquir(?:y|ies)|inquir(?:y|ies)|question|request|confirmation|check|information|unavailable|not available))?$/u', $plainReason) === 1;
+
+        if (preg_match('/conflict|charter|\\bcustom(?!er)|corporate|group_?booking|bulk/u', $raw) === 1
+            || (!$priceOnly && preg_match('/quot/u', $raw) === 1)) {
             return $aiResult;
         }
 
+        // Do not suppress a true deterministic handoff or positive booking intent.
+        if ($priceOnly) {
+            $routing = app(WhatsAppDeterministicRouterService::class)->route($customerText, $state);
+            if (
+                preg_match('/\b(?:price|pricing|cost|rates?|charges?|quote|quotation|kitna|kitne|kitni|daam|paisa)\b|कीमत|कितना|कितने|कितनी|रेट|चार्ज|दाम|खर्च/iu', $customerText) !== 1
+                || $routing['handoff']
+                || !empty($routing['updates']['initial_booking_intent'])
+                || !empty($routing['updates']['initial_payment_intent'])
+                || preg_match('/\\bcustom(?:ized|ised)?\\b|\\bcharter\\b|\\bcorporate\\b|\\bbulk\\b|\\bnet rates?\\b|\\bcommission\\b|\\bcomplaint\\b|\\brefund\\b|\\bcancel\\b/iu', $customerText) === 1
+            ) {
+                return $aiResult;
+            }
+        }
+
         $topic = match (true) {
+            $priceOnly => 'price',
             (bool) preg_match('/availab|slot|seat|schedul|timing|weather/u', $raw) => 'availability',
             (bool) preg_match('/budget|afford|expensive/u', $raw) => 'budget',
             default => null,
@@ -1303,9 +1328,11 @@ class WhatsAppAiReplyService
             // The draft was written as a handoff closing: a fixed reply that
             // keeps helping goes instead.
             $language = \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state);
-            $aiResult['reply'] = $topic === 'availability'
-                ? \App\Services\WhatsApp\WhatsAppSafeReplies::availabilityFallback($language, !empty($aiResult['catalog_products']))
-                : \App\Services\WhatsApp\WhatsAppSafeReplies::budgetKeepHelping($language);
+            $aiResult['reply'] = match ($topic) {
+                'availability' => \App\Services\WhatsApp\WhatsAppSafeReplies::availabilityFallback($language, !empty($aiResult['catalog_products'])),
+                'price' => \App\Services\WhatsApp\WhatsAppSafeReplies::priceKeepHelping($language),
+                default => \App\Services\WhatsApp\WhatsAppSafeReplies::budgetKeepHelping($language),
+            };
             $aiResult['catalog_products'] = $topic === 'availability' ? ($aiResult['catalog_products'] ?? []) : [];
         }
 

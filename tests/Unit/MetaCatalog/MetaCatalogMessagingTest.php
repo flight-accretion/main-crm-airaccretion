@@ -825,6 +825,48 @@ class MetaCatalogMessagingTest extends KnowledgeSqliteTestCase
         $this->assertStringNotContainsString('{{', $body);
     }
 
+    public function test_catalog_price_remains_available_when_native_sending_is_disabled(): void
+    {
+        config()->set('meta_catalog.send_enabled', false);
+        $in = $this->inbound('Price of yacht in Goa?', 'wamid.PRICE-TEXT');
+        $this->setState($in['conversation_id'], ['service_family' => 'yacht', 'city' => 'Goa']);
+        $this->aiQueue[] = function ($request) {
+            $this->assertStringContainsString('price: {{catalog_price:K1}}', (string) data_get($request->data(), 'instructions'));
+            $this->assertStringNotContainsString('catalog_products', (string) data_get($request->data(), 'input'));
+
+            // An informational price reason and an attempted card request
+            // must not prevent a valid text price from reaching the customer.
+            return ['reply' => 'The Bay Star is {{catalog_price:K1}}.', 'needs_human' => true,
+                'needs_human_reason' => 'price_enquiry', 'catalog_products' => ['K1']];
+        };
+        $this->process();
+
+        $this->assertSame('AI', strtoupper((string) WhatsAppConversation::findOrFail($in['conversation_id'])->conversation_owner));
+        $this->assertSame(0, $this->metaSends()->count());
+        $this->assertSame(1, $this->whatCrmSends());
+        $body = (string) data_get(Http::recorded(fn ($r) => str_contains($r->url(), 'send-message'))->first()[0]->data(), 'messageObject.text.body');
+        $this->assertStringContainsString('₹12,000', $body);
+        $this->assertStringNotContainsString('{{', $body);
+    }
+
+    public function test_catalog_price_remains_available_when_messaging_credentials_are_missing(): void
+    {
+        config()->set('meta_whatsapp.access_token', '');
+        $in = $this->inbound('Price of yacht in Goa?', 'wamid.PRICE-CREDENTIALS');
+        $this->setState($in['conversation_id'], ['service_family' => 'yacht', 'city' => 'Goa']);
+        $this->aiQueue[] = function ($request) {
+            $this->assertStringContainsString('price: {{catalog_price:K1}}', (string) data_get($request->data(), 'instructions'));
+            return ['reply' => 'The Bay Star is {{catalog_price:K1}}.', 'catalog_products' => ['K1']];
+        };
+        $this->process();
+
+        $this->assertSame('AI', strtoupper((string) WhatsAppConversation::findOrFail($in['conversation_id'])->conversation_owner));
+        $this->assertSame(0, $this->metaSends()->count());
+        $this->assertSame(1, $this->whatCrmSends());
+        $body = (string) data_get(Http::recorded(fn ($r) => str_contains($r->url(), 'send-message'))->first()[0]->data(), 'messageObject.text.body');
+        $this->assertStringContainsString('₹12,000', $body);
+    }
+
     /** @dataProvider badPriceReplies */
     public function test_catalog_price_tokens_cannot_be_forged(string $reply, string $reason): void
     {

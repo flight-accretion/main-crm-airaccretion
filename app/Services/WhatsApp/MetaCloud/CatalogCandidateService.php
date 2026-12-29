@@ -42,9 +42,8 @@ class CatalogCandidateService
     {
         $empty = ['map' => [], 'lines' => [], 'meta' => []];
 
-        if (!$this->eligibility->sendingEnabled()) {
-            return $empty;
-        }
+        // Reading verified catalog options is independent of native card delivery.
+        // CatalogEligibilityService still enforces mapping, freshness and location.
 
         $mode = 'resolved_product';
         $resolved = $this->resolvedProducts($products, $state);
