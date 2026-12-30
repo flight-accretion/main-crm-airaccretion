@@ -739,6 +739,8 @@ Route::get(
         ->name('admin.ai-knowledge.')
         ->group(function () {
             Route::get('/', [AiKnowledgeReviewController::class, 'index'])->name('index');
+            Route::get('/pages', [AiKnowledgeReviewController::class, 'pages'])->name('pages');
+            Route::post('/pages', [AiKnowledgeReviewController::class, 'decidePage'])->name('pages.decide');
             Route::get('/items/{item}', [AiKnowledgeReviewController::class, 'show'])
                 ->whereUuid('item')
                 ->name('show');

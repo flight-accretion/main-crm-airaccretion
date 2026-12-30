@@ -631,8 +631,18 @@ class WhatsAppAiRuntimeDataService
         filter_var(config('ai_knowledge.retrieval.enabled', false), FILTER_VALIDATE_BOOLEAN)
         && filter_var(config('ai_knowledge.drive.consumption_enabled', false), FILTER_VALIDATE_BOOLEAN)
     ) {
+        $selector = app(\App\Services\Knowledge\KnowledgeProductSelector::class);
+        [$knowledgeProducts, $retrievalState] = $selector
+            ->select($products, $state, $selectedProducts, array_map('strval', $lead ? ($lead->product_ids_array ?? []) : []));
         $retrieval = app(\App\Services\Knowledge\KnowledgeRetrievalService::class)
-            ->retrieve($selectedProducts, $state);
+            ->retrieve($knowledgeProducts, $retrievalState);
+
+        // No product knowledge fits this enquiry: say where the service is on record.
+        $productKnowledge = collect($retrieval['items'])->contains('mapping_status', \App\Models\AiKnowledgeItem::MAPPING_MAPPED);
+
+        if ($selectedProducts->isEmpty() && !$productKnowledge && ($note = $selector->locationNote($products, $state)) !== null) {
+            $retrieval['text'] = trim(($retrieval['text'] ?? '').PHP_EOL.PHP_EOL.$note);
+        }
     }
 
     if ($selectedProducts->isEmpty()) {

@@ -12,6 +12,8 @@ namespace App\Services\WhatsApp;
  *   (no invented product links or pictures);
  * - every currency amount must appear in the CRM data the model was given
  *   (no invented prices or discounts);
+ * - every cancellation, refund or reschedule term must be in that data too
+ *   (no invented policy; a pending policy is never in it);
  * - no payment handles/links and no booking/payment/refund confirmations,
  *   which the AI has no authority to give.
  *
@@ -39,6 +41,16 @@ class WhatsAppAiReplyGuardService
         '/\b(?:your\s+)?(?:refund|cancellation)\s+(?:is|has\s+been)\s+(?:approved|processed|confirmed|done)\b/iu',
         '/\b(?:i|we)\s+(?:have\s+)?(?:cancelled|canceled)\s+your\b/iu',
         '/\bdiscount\s+(?:is\s+)?approved\b/iu',
+    ];
+
+    private const POLICY_TOPIC = '/\b(?:cancel\w*|refund\w*|non-?refundable|reschedul\w*)|रद्द|कैंसिल|कैंसल|रिफंड|रिफ़ंड|वापसी/iu';
+
+    /** Terms a policy states; the key is what the approved data must also state. */
+    private const POLICY_TERMS = [
+        'full_refund' => '/\b(?:full(?:y)?|complete|100\s*%|poora|pura)\s+(?:refund\w*|paisa|amount)|पूरा\s+(?:रिफंड|रिफ़ंड|पैसा)/iu',
+        'no_refund' => '/\bnon-?refundable\b|\b(?:no|not)\s+(?:be\s+)?refund\w*|\brefund\s+nahi/iu',
+        'free_change' => '/\b(?:free|no[- ]cost|without\s+(?:any\s+)?(?:charge|fee|penalty)|no\s+(?:charge|fee|penalty)|free\s+of\s+(?:charge|cost))\b/iu',
+        'charge' => '/\b(?:cancellation|rescheduling|reschedule)\s+(?:fee|charge|penalty)s?\b|\b(?:incur|deduct\w*)\b/iu',
     ];
 
     private const DISCOUNT_PATTERN = '/(?:\b\d{1,2}\s*%\s*off\b|\bdiscount(?:ed)?\s+(?:of|price|rate|offer)\b|\b(?:special|offer|festive|limited)\s+(?:price|offer|rate|deal)\b|\bflat\s+(?:₹|rs\.?|inr)?\s*\d|\bsave\s+(?:₹|rs\.?|inr)|\b(?:cashback|coupon|promo\s*code)\b)/iu';
@@ -431,7 +443,7 @@ class WhatsAppAiReplyGuardService
         return trim((string) preg_replace('/[^a-z]+/', ' ', mb_strtolower($place)));
     }
 
-    public function validate(string $reply, string $grounding): array
+    public function validate(string $reply, string $grounding, ?string $approvedData = null): array
     {
         $reply = trim($reply);
 
@@ -471,6 +483,10 @@ class WhatsAppAiReplyGuardService
             }
         }
 
+        if ($this->hasUnverifiedPolicy($reply, $approvedData ?? $grounding)) {
+            return $this->reject('unverified_policy');
+        }
+
         $unverifiedUrl = $this->firstUnverifiedUrl($reply, $grounding);
 
         if ($unverifiedUrl !== null) {
@@ -487,6 +503,44 @@ class WhatsAppAiReplyGuardService
     private function reject(string $reason): array
     {
         return ['valid' => false, 'reason' => $reason];
+    }
+
+    private function hasUnverifiedPolicy(string $reply, string $grounding): bool
+    {
+        $stated = $this->policyTerms($reply);
+
+        return $stated !== [] && array_diff($stated, $this->policyTerms($grounding)) !== [];
+    }
+
+    /** @return string[] terms stated in sentences about cancellation, refund or rescheduling ("48 hour", "full_refund") */
+    private function policyTerms(string $text): array
+    {
+        $terms = [];
+
+        foreach (preg_split('/[!?\n।]+|\.(?=\s|$)/u', $text) ?: [] as $sentence) {
+            if (preg_match(self::POLICY_TOPIC, $sentence) !== 1) {
+                continue;
+            }
+
+            foreach (self::POLICY_TERMS as $term => $pattern) {
+                if (preg_match($pattern, $sentence) === 1) {
+                    $terms[] = $term;
+                }
+            }
+
+            preg_match_all('/(\d{1,3})\s*-?\s*(%|percent|प्रतिशत|hours?|hrs?|ghante|घंटे|घंटों|days?|din|दिन|दिनों)(?![\p{L}\p{M}])/iu', $sentence, $matches, PREG_SET_ORDER);
+
+            foreach ($matches as $match) {
+                $unit = mb_strtolower($match[2]);
+                $terms[] = (int) $match[1].' '.match (true) {
+                    in_array($unit, ['%', 'percent', 'प्रतिशत'], true) => 'percent',
+                    in_array($unit, ['day', 'days', 'din', 'दिन', 'दिनों'], true) => 'day',
+                    default => 'hour',
+                };
+            }
+        }
+
+        return array_values(array_unique($terms));
     }
 
     private function containsSecret(string $reply): bool

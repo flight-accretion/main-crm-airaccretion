@@ -867,6 +867,62 @@ class MetaCatalogMessagingTest extends KnowledgeSqliteTestCase
         $this->assertStringContainsString('₹12,000', $body);
     }
 
+    /**
+     * Production shape, whole path: a Drive document imported with NULL
+     * website IDs, mapped by the exact catalog URL, reaches the request sent to
+     * the model; the price still comes only from the catalog token, as text.
+     */
+    public function test_drive_product_knowledge_reaches_the_sales_ai_with_catalog_price_and_no_cards(): void
+    {
+        config()->set('meta_catalog.send_enabled', false);
+        config()->set('ai_knowledge.retrieval.enabled', true);
+        config()->set('ai_knowledge.drive.consumption_enabled', true);
+        \App\Models\Product::query()->update(['website_service_type_id' => null]);
+        $this->index->useEntries([]);
+        $url = 'https://www.accretionaviation.com/motor-yacht-goa/bay-star-goa-yacht.php';
+        MetaCatalogProduct::query()->update(['website_service_type_id' => null]);
+        MetaCatalogProduct::query()->where('retailer_id', 'bay-star-goa-yacht')->update(['url' => $url]);
+        $text = 'Bay Star boards at Panjim jetty. Weekday cruises cost Rs. 9,999. Cancellation needs 48 hours notice.';
+        $this->putDocument($this->knowledgeDocument($url, $text, [
+            $this->knowledgeItem('e2e-boarding', 'product', 'Bay Star boarding', 'Bay Star boards at Panjim jetty.', ['Bay Star boards at Panjim jetty.'], ['city' => 'Goa']),
+            $this->knowledgeItem('e2e-cost', 'product', 'Bay Star cost', 'Weekday cruises cost Rs. 9,999 from the jetty.', ['Weekday cruises cost Rs. 9,999.'], ['city' => 'Goa']),
+            $this->knowledgeItem('e2e-policy', 'faq_policy', 'Cancellation', 'Cancellation needs 48 hours notice.', ['Cancellation needs 48 hours notice.'], ['metadata' => ['requires_policy_review' => true]]),
+        ]));
+        app(\App\Services\Knowledge\DriveKnowledgeSyncService::class)->run();
+
+        $in = $this->inbound('Yacht in Goa: where do we board and what does it cost?', 'wamid.KN-1');
+        $seen = null;
+        $this->aiQueue[] = function ($request) use (&$seen) {
+            $seen = (string) data_get($request->data(), 'instructions');
+
+            return ['reply' => 'You board at Panjim jetty. The Bay Star is {{catalog_price:K1}}.', 'catalog_products' => ['K1']];
+        };
+        $this->process();
+        $this->process();
+
+        $this->assertNotNull($seen);
+        $this->assertStringContainsString('Bay Star boards at Panjim jetty.', $seen, 'Approved product knowledge is in the request to the model.');
+        $this->assertStringContainsString('{{catalog_price:K1}}', $seen);
+        $this->assertStringNotContainsString('9,999', $seen, 'A Drive amount is never shown to the model.');
+        $this->assertStringNotContainsString('48 hours', $seen, 'Pending policy text is never used.');
+        $this->assertSame([0, 1], [$this->metaSends()->count(), $this->whatCrmSends()], 'One text reply, no cards, no duplicate.');
+        $body = (string) data_get(Http::recorded(fn ($r) => str_contains($r->url(), 'send-message'))->first()[0]->data(), 'messageObject.text.body');
+        $this->assertStringContainsString('Panjim jetty', $body);
+        $this->assertStringContainsString('₹12,000', $body);
+        $this->assertSame('AI', strtoupper((string) WhatsAppConversation::findOrFail($in['conversation_id'])->conversation_owner));
+
+        // A person taking over while the model answers still stops the reply.
+        $this->inbound('And parking?', 'wamid.KN-2');
+        $this->aiQueue[] = function () use ($in) {
+            WhatsAppConversation::query()->whereKey($in['conversation_id'])->update(['conversation_owner' => 'HUMAN']);
+
+            return ['reply' => 'Parking is near the jetty.'];
+        };
+        $this->process();
+        $this->assertSame([], $this->aiQueue, 'The second message reached the model.');
+        $this->assertSame(1, $this->whatCrmSends());
+    }
+
     /** @dataProvider badPriceReplies */
     public function test_catalog_price_tokens_cannot_be_forged(string $reply, string $reason): void
     {

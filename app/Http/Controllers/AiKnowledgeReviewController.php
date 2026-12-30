@@ -5,10 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\AiKnowledgeItem;
 use App\Models\AiKnowledgeSource;
 use App\Models\MetaCatalogProduct;
+use App\Models\Product;
+use App\Services\Knowledge\KnowledgePageMappingService;
 use App\Services\Knowledge\KnowledgeReviewService;
 use App\Services\WhatsApp\WhatsAppAiSalesLearningService;
 use DomainException;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -115,6 +118,68 @@ class AiKnowledgeReviewController extends Controller
         return redirect()
             ->route('admin.ai-knowledge.show', $item)
             ->with('success', 'Review decision recorded.');
+    }
+
+    /** Source pages that need a CRM product, and the pages already confirmed. */
+    public function pages(Request $request, KnowledgePageMappingService $mapping)
+    {
+        $validated = $request->validate([
+            'view' => ['nullable', 'in:pending,confirmed'],
+            'q' => ['nullable', 'string', 'max:200'],
+        ]);
+        $view = $validated['view'] ?? 'pending';
+        if ($view === 'confirmed') {
+            $pages = $mapping->confirmedPages()
+                ->when($validated['q'] ?? null, fn ($query, $q) => $query->where('source_url', 'like', '%'.$q.'%'))
+                ->orderByDesc('reviewed_at')->paginate(25)->withQueryString();
+            $rows = [];
+            $urls = $pages->pluck('source_url')->all();
+        } else {
+            $all = $mapping->pendingPageUrls($validated['q'] ?? null);
+            $current = LengthAwarePaginator::resolveCurrentPage();
+            $urls = $all->forPage($current, 15)->values()->all();
+            $pages = (new LengthAwarePaginator($urls, $all->count(), 15, $current, ['path' => $request->url()]))->withQueryString();
+            $rows = $mapping->pendingPages($urls);
+        }
+
+        return response()->view('admin.pages.ai-knowledge.page-mapping', [
+            'view' => $view,
+            'pages' => $pages,
+            'rows' => $rows,
+            'versions' => $mapping->versions($urls),
+            'products' => Product::query()->where('status', 1)->orderBy('product')->get(['id', 'product']),
+            'q' => $validated['q'] ?? null,
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function decidePage(Request $request, KnowledgePageMappingService $mapping)
+    {
+        $validated = $request->validate([
+            'action' => ['required', 'in:confirm,withdraw'],
+            'url' => ['required', 'string', 'max:2000'],
+            'product_id' => ['required_if:action,confirm', 'nullable', 'uuid'],
+            'cities' => ['nullable', 'string', 'max:500'],
+            'note' => ['nullable', 'string', 'max:2000'],
+            'version' => ['required', 'integer', 'min:0'],
+        ]);
+
+        try {
+            $counts = $validated['action'] === 'confirm'
+                ? $mapping->confirm($validated['url'], $validated['product_id'], explode(',', (string) ($validated['cities'] ?? '')), $request->user(), $validated['note'] ?? null, (int) $validated['version'])
+                : $mapping->withdraw($validated['url'], $request->user(), (string) ($validated['note'] ?? ''), (int) $validated['version']);
+        } catch (DomainException $exception) {
+            return back()->withInput()->with('error', $exception->getMessage());
+        }
+
+        $change = $counts['published_product_items_after'] - $counts['published_product_items_before'];
+
+        return back()->with('success', sprintf(
+            '%s %d items checked, %d %s.',
+            $validated['action'] === 'confirm' ? 'Page confirmed.' : 'Page mapping withdrawn.',
+            $counts['items_checked'],
+            abs($change),
+            $change < 0 ? 'unpublished' : 'published'
+        ).($counts['needs_drive_document'] > 0 ? ' '.$counts['needs_drive_document'].' need their Drive document processed again.' : ''));
     }
 
     /**

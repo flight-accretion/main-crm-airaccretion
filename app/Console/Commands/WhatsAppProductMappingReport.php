@@ -5,7 +5,7 @@ namespace App\Console\Commands;
 use App\Models\MetaCatalogProduct;
 use App\Models\Product;
 use App\Models\Service;
-use App\Services\WhatsAppDeterministicRouterService;
+use App\Services\Knowledge\KnowledgePageMappingService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +20,9 @@ use Illuminate\Support\Facades\Schema;
  * catalog retailer ID candidates (from the local catalog reference). Every
  * candidate is a suggestion for a person to confirm: nothing is written,
  * mapped or approved here.
+ *
+ * knowledge-pages.* groups the pending service/product facts by source page,
+ * so one confirmed page (/admin/ai-knowledge/pages) covers all its items.
  */
 class WhatsAppProductMappingReport extends Command
 {
@@ -28,11 +31,6 @@ class WhatsAppProductMappingReport extends Command
         {--out= : Output folder (default storage/app/mapping-report/<timestamp>)}';
 
     protected $description = 'Report CRM product mapping gaps for Sales AI discovery (read-only).';
-
-    private const STOPWORDS = ['in', 'by', 'the', 'to', 'and', 'of', 'for', 'a', 'php', 'www', 'https', 'http', 'com', 'accretionaviation', 'service', 'services'];
-
-    /** Service words shared by many pages: a match on these alone proves nothing. */
-    private const GENERIC = ['helicopter', 'plane', 'ride', 'joyride', 'joy', 'tour', 'private', 'yacht', 'charter', 'sightseeing', 'india', 'package', 'yatra', 'ambulance', 'boat', 'sail', 'motor'];
 
     /** Names that read like lead statuses or add-ons: flagged for a decision, never excluded. */
     private const PLACEHOLDER = '/^(?:call not connected|empty|incoming lead|no requirement|hotel|cab service)$/i';
@@ -64,7 +62,6 @@ class WhatsAppProductMappingReport extends Command
 
     public function handle(): int
     {
-        $router = app(WhatsAppDeterministicRouterService::class);
         $pages = $this->knowledgePages();
         $catalog = Schema::hasTable('meta_catalog_products') ? MetaCatalogProduct::query()->get()->toBase() : collect();
         $services = Service::query()->get(['id', 'service', 'product_ids', 'status']);
@@ -133,6 +130,13 @@ class WhatsAppProductMappingReport extends Command
         file_put_contents($dir.'/report.md', $this->markdown($rows, $pages->count(), $catalog->count()));
         $this->writeCsv($dir.'/report.csv', $rows);
 
+        $pageRows = Schema::hasTable('ai_knowledge_items') && Schema::hasColumn('ai_knowledge_items', 'mapping_status')
+            ? app(KnowledgePageMappingService::class)->pendingPages()
+            : [];
+        file_put_contents($dir.'/knowledge-pages.json', json_encode($pageRows, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        file_put_contents($dir.'/knowledge-pages.md', $this->pagesMarkdown($pageRows));
+        $this->writePagesCsv($dir.'/knowledge-pages.csv', $pageRows);
+
         $this->table(['Product', 'Family', 'Type ID', 'Status', 'Best URL'], array_map(fn ($row) => [
             mb_substr($row['product'], 0, 40),
             $row['service_family'] ?? '-',
@@ -141,8 +145,72 @@ class WhatsAppProductMappingReport extends Command
             $row['url_candidates'][0]['url'] ?? '-',
         ], $rows));
         $this->info('Report: '.$dir);
+        $this->info(json_encode(['pending_pages' => count($pageRows), 'pending_items' => array_sum(array_column($pageRows, 'pending_items'))] + $this->pageTotals($pageRows)));
 
         return self::SUCCESS;
+    }
+
+    /** @return array<string, array{pages: int, items: int}> */
+    private function pageTotals(array $rows): array
+    {
+        $totals = [];
+
+        foreach ($rows as $row) {
+            $totals[$row['status']]['pages'] = ($totals[$row['status']]['pages'] ?? 0) + 1;
+            $totals[$row['status']]['items'] = ($totals[$row['status']]['items'] ?? 0) + $row['pending_items'];
+        }
+
+        return $totals;
+    }
+
+    private function writePagesCsv(string $path, array $rows): void
+    {
+        $out = fopen($path, 'w');
+        fputcsv($out, ['url', 'status', 'pending_items', 'ready_items', 'policy_review_items', 'cities', 'services', 'sample_titles', 'notes', 'suggestions', 'owner_decision']);
+
+        foreach ($rows as $row) {
+            fputcsv($out, [
+                $row['url'], $row['status'], $row['pending_items'], $row['ready_items'], $row['policy_review_items'],
+                implode('; ', $row['cities']), implode('; ', $row['services']), implode('; ', $row['sample_titles']), implode('; ', $row['notes']),
+                implode('; ', array_map(fn ($s) => $s['product'].' ('.$s['basis'].')', $row['suggestions'])),
+                '',
+            ]);
+        }
+
+        fclose($out);
+    }
+
+    private function pagesMarkdown(array $rows): string
+    {
+        $cell = fn (string $text) => str_replace(['|', "\n"], ['/', ' '], $text);
+        $md = [
+            '# Pending Drive knowledge by source page (read-only)',
+            '',
+            'Suggestions only: nothing has been mapped or approved. Confirm a page on /admin/ai-knowledge/pages: one decision maps all its items, without a deployment.',
+            '',
+            '| Status | Pages | Items |',
+            '|---|---|---|',
+        ];
+
+        foreach ($this->pageTotals($rows) as $status => $total) {
+            $md[] = '| '.$status.' | '.$total['pages'].' | '.$total['items'].' |';
+        }
+
+        foreach (array_unique(array_column($rows, 'status')) as $status) {
+            array_push($md, '', '## '.$status, '', '| Page | Items | Cities | Services | Suggested CRM product | Notes |', '|---|---|---|---|---|---|');
+
+            foreach ($rows as $row) {
+                if ($row['status'] === $status) {
+                    $md[] = '| '.implode(' | ', array_map($cell, [
+                        $row['url'], (string) $row['pending_items'], implode(', ', $row['cities']), implode(', ', $row['services']),
+                        implode('; ', array_map(fn ($s) => $s['product'].' ('.$s['basis'].')', $row['suggestions'])) ?: '-',
+                        implode(', ', $row['notes']),
+                    ])).' |';
+                }
+            }
+        }
+
+        return implode("\n", $md)."\n";
     }
 
     /**
@@ -179,7 +247,7 @@ class WhatsAppProductMappingReport extends Command
     /** @return array<int, array{url: string, title: string, score: float}> */
     private function urlCandidates(string $name, Collection $services, Collection $pages): array
     {
-        $wanted = $this->tokens($name);
+        $wanted = KnowledgePageMappingService::tokens($name);
 
         if ($wanted === []) {
             return [];
@@ -187,9 +255,9 @@ class WhatsAppProductMappingReport extends Command
 
         $scored = $pages->map(function (array $page) use ($wanted) {
             // URL path only: page titles carry site-wide service lists.
-            $have = $this->tokens((string) parse_url($page['url'], PHP_URL_PATH));
+            $have = KnowledgePageMappingService::tokens((string) parse_url($page['url'], PHP_URL_PATH));
             $common = array_intersect($wanted, $have);
-            $distinctive = array_diff($wanted, self::GENERIC) === [] || array_diff($common, self::GENERIC) !== [];
+            $distinctive = array_diff($wanted, KnowledgePageMappingService::GENERIC_WORDS) === [] || array_diff($common, KnowledgePageMappingService::GENERIC_WORDS) !== [];
 
             return $page + ['score' => $distinctive ? round(count($common) / count($wanted), 2) : 0.0];
         })->filter(fn ($page) => $page['score'] >= 0.5)
@@ -212,10 +280,10 @@ class WhatsAppProductMappingReport extends Command
             ->map(fn (MetaCatalogProduct $item) => ['retailer_id' => (string) $item->retailer_id, 'name' => (string) $item->name, 'mapping_status' => (string) $item->mapping_status, 'basis' => 'mapped']);
 
         $byName = $catalog->filter(function (MetaCatalogProduct $item) use ($services, $product) {
-            $itemTokens = $this->tokens((string) $item->name.' '.$item->retailer_id);
+            $itemTokens = KnowledgePageMappingService::tokens((string) $item->name.' '.$item->retailer_id);
 
             foreach ($services->pluck('service')->push((string) $product->product) as $label) {
-                $wanted = $this->tokens((string) $label);
+                $wanted = KnowledgePageMappingService::tokens((string) $label);
 
                 if ($wanted !== [] && count(array_intersect($wanted, $itemTokens)) / count($wanted) >= 0.67) {
                     return true;
@@ -226,15 +294,6 @@ class WhatsAppProductMappingReport extends Command
         })->map(fn (MetaCatalogProduct $item) => ['retailer_id' => (string) $item->retailer_id, 'name' => (string) $item->name, 'mapping_status' => (string) $item->mapping_status, 'basis' => 'name_match']);
 
         return $mapped->merge($byName)->unique('retailer_id')->take(10)->values()->all();
-    }
-
-    /** @return string[] */
-    private function tokens(string $text): array
-    {
-        $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($text), -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        $words = array_map(fn ($word) => rtrim($word, 's') ?: $word, $words);
-
-        return array_values(array_unique(array_filter($words, fn ($word) => mb_strlen($word) >= 3 && !in_array($word, self::STOPWORDS, true))));
     }
 
     private function writeCsv(string $path, array $rows): void

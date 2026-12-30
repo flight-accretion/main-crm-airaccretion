@@ -52,7 +52,7 @@ public function generateFollowup(
             $call = $this->callProvider($profile, $instructions, $input, 'followup');
             $result = $this->parseCall($call);
 
-            return $this->withGuard($result, $instructions . PHP_EOL . $input, $this->aiState($conversation));
+            return $this->withGuard($result, $instructions . PHP_EOL . $input, $this->aiState($conversation), $instructions);
         });
 }
 
@@ -209,7 +209,8 @@ private function businessPrompt(WhatsAppAiAgentSetting $setting, $agent): array
     return ['text' => $text, 'source' => $agent ? 'admin_agent_prompt' : 'legacy_setting_prompt'];
 }
 
-private function withGuard(array $result, string $grounding, array $state = []): array
+/** $approvedData: the CRM's own text only, because a customer can write a policy too. */
+private function withGuard(array $result, string $grounding, array $state = [], ?string $approvedData = null): array
 {
     if (!($result['output_valid'] ?? false)) {
         $result['reply_guard'] = ['valid' => false, 'reason' => $result['output_invalid_reason'] ?? 'invalid_output'];
@@ -230,7 +231,7 @@ private function withGuard(array $result, string $grounding, array $state = []):
     $references = array_merge((array) ($result['price_references'] ?? []), $rendered['references']);
     $result['price_references'] = array_values(array_unique(array_map('intval', $references)));
 
-    $guard = $this->replyGuard->validate($result['reply'], $grounding);
+    $guard = $this->replyGuard->validate($result['reply'], $grounding, $approvedData);
 
     if ($guard['valid']) {
         $guard = $this->replyGuard->validateCommercial($result['reply'], $index, $result['price_references'], $state);
@@ -371,7 +372,8 @@ private function generateTrackedReply(
     $result = $this->withGuard(
         $this->parseCall($call),
         $instructions . PHP_EOL . $input,
-        $guardState
+        $guardState,
+        $instructions
     );
 
     // Never allow native card or selection fields in text-only mode,
@@ -979,7 +981,7 @@ $lines[] =
             $call = $this->callProvider($profile, $instructions, $input . PHP_EOL . PHP_EOL
                 . 'CRM correction: your previous draft was rejected because it implied that something is available, free or can be arranged on a specific date or time. The CRM has no booking inventory. Return the same JSON again with the reply rewritten so that it makes no availability claim for any date or time; recommend options informationally and say our team confirms availability before booking. Previous draft (do not repeat its availability claim): '
                 . json_encode(mb_substr($draft, 0, 900), JSON_UNESCAPED_UNICODE), 'reply');
-            $corrected = $this->withGuard($this->parseCall($call), $instructions . PHP_EOL . $input, $state);
+            $corrected = $this->withGuard($this->parseCall($call), $instructions . PHP_EOL . $input, $state, $instructions);
             $usage = $this->mergeUsage($usage, (array) ($corrected['_usage'] ?? []));
         } catch (\Throwable $exception) {
             $corrected = null;

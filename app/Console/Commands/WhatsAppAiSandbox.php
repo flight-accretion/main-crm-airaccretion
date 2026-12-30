@@ -7,6 +7,8 @@ use App\Models\WhatsAppAiAgentSetting;
 use App\Models\WhatsAppAiReplyBatch;
 use App\Models\WhatsAppConversation;
 use App\Services\GoogleChat\GoogleChatClient;
+use App\Services\Knowledge\DriveKnowledgeSyncService;
+use App\Services\Knowledge\KnowledgeDriveClient;
 use App\Services\WebsiteCatalogDataService;
 use App\Services\WhatCrmMessageIngestionService;
 use App\Services\WhatCrmOutboundMessageService;
@@ -53,6 +55,7 @@ class WhatsAppAiSandbox extends Command
         {--safeguards-version= : CRM safeguards for this run only: sales-safeguards-2026.12-v3, sales-safeguards-2026.12-v2 or legacy}
         {--show-prompt : Save the exact instructions of each distinct AI request to the report folder}
         {--catalog-fixture= : JSON list of Meta catalog items to load into the sandbox}
+        {--knowledge-dir= : Folder of n8n wa-knowledge-*.json files imported through the real Drive import (rolled back)}
         {--agent-prompt-file= : Test a draft Agent Prompt for this run only (never saved: rolled back)}
         {--sync-catalog : Read the live Meta catalog (GET only) into the sandbox first}
         {--out= : Report directory (default storage/app/ai-sandbox/<timestamp>)}';
@@ -112,6 +115,7 @@ class WhatsAppAiSandbox extends Command
             }
 
             $report['catalog'] = $this->prepareCatalog();
+            $report['knowledge'] = $this->prepareKnowledge();
 
             if ($draft = $this->option('agent-prompt-file')) {
                 // Inside the rolled-back transaction only: the saved prompt is untouched.
@@ -431,6 +435,42 @@ class WhatsAppAiSandbox extends Command
         }
 
         return ['items' => $count, 'cards_simulated' => $count > 0];
+    }
+
+    /** Import a local folder instead of Google Drive, with every normal validation, mapping and review rule. */
+    private function prepareKnowledge(): ?array
+    {
+        if (!$this->option('knowledge-dir')) {
+            return null;
+        }
+
+        app()->instance(KnowledgeDriveClient::class, new class((string) $this->option('knowledge-dir')) implements KnowledgeDriveClient {
+            private string $dir;
+
+            public function __construct(string $dir)
+            {
+                $this->dir = $dir;
+            }
+
+            public function listFolder(string $folderId): array
+            {
+                return array_map(fn ($file) => [
+                    'id' => basename($file), 'name' => basename($file), 'mime_type' => 'application/json',
+                    'size' => filesize($file), 'md5' => md5_file($file), 'modified_at' => now()->toIso8601String(),
+                ], glob(rtrim($this->dir, '/\\').'/wa-knowledge-*.json') ?: []);
+            }
+
+            public function download(string $fileId, string $expectedMd5, int $maxBytes): string
+            {
+                return (string) file_get_contents(rtrim($this->dir, '/\\').'/'.basename($fileId));
+            }
+        });
+
+        config(['ai_knowledge.drive.folder_id' => 'sandbox', 'ai_knowledge.drive.consumption_enabled' => true, 'ai_knowledge.retrieval.enabled' => true]);
+
+        return app(DriveKnowledgeSyncService::class)->run()['counts'] + [
+            'published' => \App\Models\AiKnowledgeItem::query()->published()->where('mapping_status', 'mapped')->count(),
+        ];
     }
 
     private function scenarios(): array

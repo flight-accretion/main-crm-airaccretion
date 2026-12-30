@@ -33,6 +33,10 @@ use Throwable;
  *   fetched_at (with a matching source hash) or a per-page run-report entry
  *   whose page hash equals the hash the item's evidence was confirmed against.
  *   Import time and Drive modifiedTime never refresh knowledge.
+ * - A page linked to a CRM product through the Meta Catalog (or an
+ *   owner-confirmed page) publishes service/product facts only. It never
+ *   publishes an item that is waiting for review, and a mapping change alone
+ *   never undoes a reviewer's decision.
  */
 class DriveKnowledgeSyncService
 {
@@ -317,6 +321,8 @@ class DriveKnowledgeSyncService
 
         $mapping = $this->resolver->resolve($item, $document['source_url']);
 
+        $linkedByPage = KnowledgeProductResolver::isLinkedByPage($mapping);
+
         // A reviewer approved this unscoped FAQ/guidance as company-wide. Keep
         // that scope while the text is unchanged, so a new file version does not
         // silently undo the human decision (changed text is reviewed again).
@@ -324,14 +330,32 @@ class DriveKnowledgeSyncService
             $existing
             && $existing->reviewed_by
             && $existing->mapping_status === AiKnowledgeItem::MAPPING_GLOBAL
-            && $mapping['mapping_status'] === AiKnowledgeItem::MAPPING_UNMAPPED
+            && ($mapping['mapping_status'] === AiKnowledgeItem::MAPPING_UNMAPPED || $linkedByPage)
             && in_array($item['knowledge_type'], ['faq_policy', 'sales_guidance'], true)
             && hash_equals((string) data_get($existing->metadata, 'n8n_content_hash'), (string) $item['content_hash'])
         ) {
-            $mapping = array_merge($mapping, ['mapping_status' => AiKnowledgeItem::MAPPING_GLOBAL, 'scope_level' => 'company', 'notes' => ['reviewer_assigned_global_scope']]);
+            $mapping = array_merge($mapping, [
+                'mapping_status' => AiKnowledgeItem::MAPPING_GLOBAL, 'scope_level' => 'company', 'notes' => ['reviewer_assigned_global_scope'],
+                'product_id' => null, 'website_service_type_id' => null, 'website_location_id' => null,
+                'website_service_product_id' => null, 'website_product_slug' => null, 'city' => null,
+            ]);
         }
 
+        $sameText = $existing
+            && $existing->knowledge_type === $item['knowledge_type']
+            && $existing->title === $validation['title']
+            && hash_equals((string) data_get($existing->metadata, 'n8n_content_hash'), (string) $item['content_hash'])
+            && (bool) data_get($existing->metadata, 'requires_policy_review') === (bool) data_get($item, 'metadata.requires_policy_review');
+        $reviewerDecision = $sameText && $this->rejectedOrRetiredByReviewer($existing);
         $status = $this->publicationStatus($item, $mapping);
+
+        if ($reviewerDecision) {
+            $status = ['status' => $existing->approval_status, 'reason' => 'reviewer_decision_kept'];
+        } elseif ($sameText && $linkedByPage && $existing->approval_status === AiKnowledgeItem::STATUS_PENDING_REVIEW) {
+            $status = ['status' => AiKnowledgeItem::STATUS_PENDING_REVIEW, 'reason' => (string) data_get($existing->metadata, 'status_reason', 'review_required')];
+        }
+
+        $cityStated = is_string($item['city'] ?? null) && trim($item['city']) !== '';
         $metadata = [
             'service_name' => is_string(data_get($item, 'metadata.service_name')) ? data_get($item, 'metadata.service_name') : null,
             'product_name' => is_string(data_get($item, 'metadata.product_name')) ? data_get($item, 'metadata.product_name') : null,
@@ -342,6 +366,7 @@ class DriveKnowledgeSyncService
             'verified_source_hash' => $document['source_content_hash'],
             'extractor_revision' => $document['extractor_revision'],
             'mapping_notes' => $mapping['notes'],
+            'city_from_mapping' => !$cityStated && ($mapping['city'] ?? null) !== null,
             'validation' => $validation['flags'],
             'status_reason' => $status['reason'],
         ];
@@ -357,7 +382,7 @@ class DriveKnowledgeSyncService
             'mapping_status' => $mapping['mapping_status'],
             'knowledge_type' => $item['knowledge_type'],
             'title' => $validation['title'],
-            'city' => is_string($item['city'] ?? null) && trim($item['city']) !== '' ? mb_substr(trim($item['city']), 0, 255) : null,
+            'city' => $cityStated ? mb_substr(trim($item['city']), 0, 255) : ($mapping['city'] ?? null),
             'language' => is_string($item['language'] ?? null) ? mb_substr($item['language'], 0, 35) : 'und',
             'content' => $validation['content'],
             'metadata' => $metadata,
@@ -386,12 +411,12 @@ class DriveKnowledgeSyncService
         if ($existing->content_hash === $attributes['content_hash']) {
             $updates = [
                 'verified_at' => $this->later($existing->verified_at, $document['fetched_at']),
-                'metadata' => array_merge((array) $existing->metadata, ['verified_source_hash' => $document['source_content_hash']]),
+                'metadata' => array_merge((array) $existing->metadata, ['verified_source_hash' => $document['source_content_hash'], 'mapping_notes' => $mapping['notes']]),
             ];
 
             // A previously retired fact that is verified again on the page returns
             // through the normal publication rules. Reviewer decisions stay.
-            if ($existing->approval_status === AiKnowledgeItem::STATUS_RETIRED) {
+            if ($existing->approval_status === AiKnowledgeItem::STATUS_RETIRED && !$reviewerDecision) {
                 $updates = array_merge($updates, $publication);
                 $next = $this->nextVersion($existing);
                 $this->revision($existing, $next, 'drive_reappeared', $attributes + ['approval_status' => $status['status']]);
@@ -408,10 +433,16 @@ class DriveKnowledgeSyncService
         $this->revision($existing, $next, 'drive_content_changed', $attributes + ['approval_status' => $status['status']]);
 
         // Reviewer approval belongs to the reviewed text; changed text is
-        // re-evaluated from scratch.
+        // re-evaluated from scratch. A rejection or retirement stays with the
+        // text it was made for, whatever the mapping.
+        $sameEvidence = $sameText && data_get($existing->metadata, 'verified_source_hash') === $document['source_content_hash'];
+
         $existing->forceFill(array_merge($attributes, $publication, [
             'version' => $next,
-            'verified_at' => $document['fetched_at'],
+            // Only the mapping changed: a later verification of this same page
+            // version stays valid.
+            'verified_at' => $sameEvidence ? $this->later($existing->verified_at, $document['fetched_at']) : $document['fetched_at'],
+        ], $reviewerDecision ? [] : [
             'reviewed_by' => null,
             'reviewed_at' => null,
             'review_note' => null,
@@ -421,6 +452,106 @@ class DriveKnowledgeSyncService
         $status['status'] !== AiKnowledgeItem::STATUS_APPROVED && $this->counts['items_to_review']++;
 
         return 'changed';
+    }
+
+    /**
+     * Apply the current mapping rules to items already imported, from their
+     * stored text (no Drive request). The same upsert decides validation,
+     * review, revisions and freshness, so nothing is approved or re-verified
+     * that a normal import would not approve.
+     *
+     * Not touched: rejected and retired items, company and website-mapped
+     * knowledge, and items whose n8n identifiers only the document holds.
+     */
+    public function remapStored(?string $pageUrl = null, bool $dryRun = false): array
+    {
+        $this->counts = array_fill_keys(['items_created', 'items_changed', 'items_unchanged', 'items_rejected', 'items_conflict', 'items_to_review'], 0);
+        $published = fn () => AiKnowledgeItem::query()->published()->where('mapping_status', AiKnowledgeItem::MAPPING_MAPPED)
+            ->whereHas('source', fn ($query) => $query->where('provider', AiKnowledgeSource::PROVIDER_GOOGLE_DRIVE))->count();
+        $before = $published();
+        $needsDocument = 0;
+
+        $ids = AiKnowledgeItem::query()
+            ->whereIn('approval_status', [AiKnowledgeItem::STATUS_APPROVED, AiKnowledgeItem::STATUS_PENDING_MAPPING, AiKnowledgeItem::STATUS_PENDING_REVIEW])
+            ->whereHas('source', fn ($query) => $query->where('provider', AiKnowledgeSource::PROVIDER_GOOGLE_DRIVE)->where('document_kind', N8nKnowledgeDocumentParser::KIND_KNOWLEDGE))
+            ->when($pageUrl !== null, fn ($query) => $query->whereIn('source_url', self::storedUrls($pageUrl)))
+            ->orderBy('id')
+            ->pluck('id');
+
+        $dryRun && DB::beginTransaction();
+
+        try {
+            foreach ($ids as $id) {
+                DB::transaction(function () use ($id, &$needsDocument) {
+                    $stored = AiKnowledgeItem::query()->with('source')->whereKey($id)->lockForUpdate()->first();
+
+                    if (!$stored || in_array($stored->approval_status, [AiKnowledgeItem::STATUS_REJECTED, AiKnowledgeItem::STATUS_RETIRED], true)) {
+                        return;
+                    }
+
+                    if ($stored->approval_status === AiKnowledgeItem::STATUS_APPROVED && !KnowledgeProductResolver::isLinkedByPage(['notes' => data_get($stored->metadata, 'mapping_notes', [])])) {
+                        return;
+                    }
+
+                    if (self::needsDocument($stored)) {
+                        $needsDocument++;
+
+                        return;
+                    }
+
+                    $this->upsertItem($stored->source, [
+                        'source_url' => (string) $stored->source->source_url,
+                        'source_content_hash' => data_get($stored->metadata, 'verified_source_hash'),
+                        'extractor_revision' => data_get($stored->metadata, 'extractor_revision'),
+                        'fetched_at' => $stored->verified_at,
+                    ], [
+                        'item_key' => $stored->item_key,
+                        'knowledge_type' => $stored->knowledge_type,
+                        'title' => $stored->title,
+                        'content' => $stored->content,
+                        'content_hash' => (string) data_get($stored->metadata, 'n8n_content_hash'),
+                        'city' => self::statedCity($stored),
+                        'language' => $stored->language,
+                        'source_url' => $stored->source_url,
+                        'metadata' => (array) $stored->metadata,
+                    ]);
+                }, 3);
+            }
+
+            $after = $published();
+        } finally {
+            $dryRun && DB::rollBack();
+        }
+
+        return [
+            'items_checked' => $ids->count(),
+            'items_changed' => $this->counts['items_changed'],
+            'items_unchanged' => $this->counts['items_unchanged'],
+            'items_rejected' => $this->counts['items_rejected'],
+            'needs_drive_document' => $needsDocument,
+            'published_product_items_before' => $before,
+            'published_product_items_after' => $after,
+        ];
+    }
+
+    /** @return array<int, string> stored spellings (with or without "www.") of one canonical page */
+    public static function storedUrls(string $canonicalUrl): array
+    {
+        return AiKnowledgeItem::query()->whereNotNull('source_url')->distinct()->pluck('source_url')
+            ->filter(fn ($url) => WebsiteUrl::canonical($url) === $canonicalUrl)
+            ->values()->all();
+    }
+
+    /** n8n supplied identifiers that are not stored: only its document can be checked again. */
+    public static function needsDocument(AiKnowledgeItem $item): bool
+    {
+        return collect((array) data_get($item->metadata, 'mapping_notes', []))->contains(fn ($note) => is_string($note) && str_starts_with($note, 'identifier_'));
+    }
+
+    /** The city the page itself states, not one filled in from a mapping. */
+    public static function statedCity(AiKnowledgeItem $item): ?string
+    {
+        return data_get($item->metadata, 'city_from_mapping') ? null : $item->city;
     }
 
     /**
@@ -468,7 +599,24 @@ class DriveKnowledgeSyncService
                 : ['status' => AiKnowledgeItem::STATUS_PENDING_REVIEW, 'reason' => 'scope_unverified'];
         }
 
+        // A page link proves which product the page is about, not that its FAQ or
+        // guidance is approved: those keep going to a reviewer.
+        if (KnowledgeProductResolver::isLinkedByPage($mapping) && !in_array($type, ['service', 'product'], true)) {
+            return ['status' => AiKnowledgeItem::STATUS_PENDING_REVIEW, 'reason' => 'page_linked_review_required'];
+        }
+
         return ['status' => AiKnowledgeItem::STATUS_APPROVED, 'reason' => 'validated_mapped_knowledge'];
+    }
+
+    /** A person rejected or retired this item (a sync retirement does not count). */
+    private function rejectedOrRetiredByReviewer(AiKnowledgeItem $item): bool
+    {
+        if ($item->approval_status === AiKnowledgeItem::STATUS_REJECTED) {
+            return true;
+        }
+
+        return $item->approval_status === AiKnowledgeItem::STATUS_RETIRED
+            && AiKnowledgeRevision::query()->where('knowledge_item_id', $item->id)->orderByDesc('version')->value('change_reason') === 'review_retire';
     }
 
     private function publicationAttributes(string $status): array

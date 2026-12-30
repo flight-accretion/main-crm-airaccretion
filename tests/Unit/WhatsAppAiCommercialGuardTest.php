@@ -118,6 +118,37 @@ class WhatsAppAiCommercialGuardTest extends TestCase
         }
     }
 
+    public function test_policy_terms_must_be_in_the_approved_data(): void
+    {
+        foreach ([
+            'Our cancellation policy allows for a full refund if you cancel at least 48 hours before your charter.',
+            'You can cancel for free.',
+            'Cancellations made late may incur a fee.',
+            'Tickets are non-refundable.',
+            'Refund 7 days mein mil jayega.',
+            'Cancellation par 50% deduct hoga.',
+            '24 घंटे पहले कैंसिल करने पर पूरा रिफंड मिलेगा।',
+        ] as $claim) {
+            $this->assertSame('unverified_policy', $this->guard->validate($claim, '')['reason'], $claim);
+        }
+
+        foreach ([
+            'Our team will share the cancellation and refund terms with you here.',
+            'Do you want to cancel or reschedule your ride?',
+            'The ride takes 25 minutes and you report 2 hours before departure. Our team explains refunds.',
+            'Free welcome drinks are included for all 6 guests.',
+        ] as $safe) {
+            $this->assertTrue($this->guard->validate($safe, '')['valid'], $safe);
+        }
+
+        $approved = '- [faq_policy, Goa] Cancellation: Full refund if cancelled 48 hours before departure.';
+        $this->assertTrue($this->guard->validate('You get a full refund if you cancel 48 hours before departure.', $approved, $approved)['valid']);
+        $this->assertSame('unverified_policy', $this->guard->validate('You get a full refund if you cancel 24 hours before departure.', $approved, $approved)['reason']);
+        // The customer's own words prove nothing.
+        $customer = 'INCOMING: do I get a full refund if I cancel 48 hours before?';
+        $this->assertSame('unverified_policy', $this->guard->validate('Yes, a full refund if you cancel 48 hours before.', $customer, '')['reason']);
+    }
+
     public function test_link_of_another_product_is_rejected_and_tokens_render_only_verified_links(): void
     {
         $this->assertReason('url_product_mismatch', 'Book here: https://www.accretionaviation.test/goa-yacht.php', [21]);

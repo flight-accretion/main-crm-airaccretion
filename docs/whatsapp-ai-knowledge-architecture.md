@@ -88,15 +88,23 @@ The review page is at `/admin/ai-knowledge`, for `OWNER_ROLES` and `ADMIN_ROLES`
 
 ## 6. Deterministic mapping
 
-* A CRM `Product` links to the website only through `website_service_type_id`. The website service products, locations, slugs and URLs come from the Website Catalog API (`catalogIndex`, built once per sync, never per message).
+* A CRM `Product` links to the Website Catalog API only through `website_service_type_id`. The website service products, locations, slugs and URLs come from the Website Catalog API (`catalogIndex`, built once per sync, never per message).
 * Knowledge items map by verified identifiers, or by exact canonical page URL. Canonical form: https, no `www`, no query, no trailing slash; `.php` is kept.
 * Meta items map only by exact `retailer_id` = website slug and/or exact product URL. When both resolve, they must agree; otherwise the item is a `conflict`.
 * Names and cities are never used to decide a mapping.
+* **Without a website entry** (no product has a `website_service_type_id`), a knowledge page maps by its exact canonical URL to the Meta Catalog item with the same URL, when that item is already `mapped` to one active CRM product. Website IDs stay NULL. Two CRM products are `ambiguous`; a contradicting supplied ID, service or city is a `conflict`. A temporarily absent catalog item keeps its mapping.
+* An Owner or Admin can confirm one CRM product and its places for a whole source page on `/admin/ai-knowledge/pages` (`KnowledgePageMappingService`). The decision is an `ai_knowledge_items` row of type `page_mapping` (never active, with reviewer, note, version and revisions). Its items are remapped at once and later syncs keep it. It cannot contradict the catalog. Withdrawing it unpublishes the items.
+* `ai:sync-drive-knowledge --remap [--dry-run]` applies current mappings to items already imported, without Google Drive. Items whose n8n identifiers were not verified need their Drive document again (`--file=... --force`).
+* Page-linked mapping publishes `service`/`product` facts only. FAQ, guidance and anything already pending review still need a reviewer; rejected and reviewer-retired items stay that way.
 * If more than one website entity matches, or one website service type maps to several CRM products, the mapping is `ambiguous`.
 * Unmapped, ambiguous and conflicting items are listed by `meta:catalog-mapping-report` and on the review page. They are never resolved by guessing.
 
 ## 7. Retrieval and precedence
 
+* Products for Drive knowledge are resolved separately from the website API products (`KnowledgeProductSelector`): website products first, then the product named in the message, the product in the state, a route whose places are all verified for one product, service family plus location, and a place only one product serves. No `website_service_type_id` is needed. Verified places are the catalog `city:` notes and the places of confirmed pages; "Mumbai to Goa" never selects "Mumbai Shirdi".
+* The reply guard rejects a cancellation, refund or reschedule term that is not in the approved data (`unverified_policy`); the conversation goes to a person.
+* When no product knowledge fits an enquiry, the approved data lists where that service is on record ("Hot Air Balloon: Jaipur") and tells the AI not to offer it in another place. This needs Drive consumption to be enabled; services without fixed places, such as charters, get no list.
+* Currency amounts in page-linked knowledge are masked before the model sees them; the Meta Catalog price token is the price source.
 * Eligible items are published, `mapped` or `global`, from a Drive knowledge source, and verified within 21 days.
 * Candidates are items for the selected products or service types, plus global items. On PostgreSQL, global items are ranked with `ts_rank` over a GIN full-text index.
 * Location and product items for another city are excluded once the city is known.
@@ -203,7 +211,7 @@ Any failure prints HOLD with the reason.
   * Router handoffs, AI failures and guard rejections that hand over get the fixed acknowledgement after the handoff.
   * `sendHandoffAcknowledgement` sends at most once per handoff, only within 10 minutes of it, only while no outgoing message (human or template) exists since the handoff, through `claimAndDeliver` with a permission check in place of AI ownership, and never after an `uncertain` delivery. Off with `WHATSAPP_AI_HANDOFF_ACK_ENABLED=false`.
   * Texts are fixed in `WhatsAppSafeReplies` (English, Hindi, Hinglish; language from the customer's text) and pass the reply guard.
-* **Mapping report:** `php artisan ai:product-mapping-report --knowledge-dir=<n8n json folder>` (read-only) lists each active CRM product with its services, website type ID, discovery family, URL and retailer candidates, and what is missing. See `docs/whatsapp-ai-remaining-requirements.md`.
+* **Mapping report:** `php artisan ai:product-mapping-report --knowledge-dir=<n8n json folder>` (read-only) lists each active CRM product with its services, website type ID, discovery family, URL and retailer candidates, and what is missing. It also writes `knowledge-pages.{md,csv,json}`: pending service/product facts grouped by source page, with status and suggestions. See `docs/whatsapp-ai-remaining-requirements.md`.
 
 ## 8c. Local AI sandbox (`whatsapp:ai-sandbox`)
 

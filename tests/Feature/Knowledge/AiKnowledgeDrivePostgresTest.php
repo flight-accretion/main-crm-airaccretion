@@ -294,6 +294,92 @@ class AiKnowledgeDrivePostgresTest extends IsolatedWave2PostgresTestCase
         DB::rollBack();
     }
 
+    public function test_catalog_url_mapping_reprocessing_and_runtime_retrieval_with_null_website_ids_on_postgresql(): void
+    {
+        config()->set('meta_catalog.catalog_id', 'QA-CAT');
+        config()->set('ai_knowledge.retrieval.enabled', true);
+        config()->set('ai_knowledge.drive.consumption_enabled', true);
+        $this->app->make(WebsiteCatalogIndex::class)->useEntries([]);
+        DB::beginTransaction();
+
+        try {
+            $this->drive->put(...$this->goaDocument());
+            $this->app->make(DriveKnowledgeSyncService::class)->run();
+            $this->assertSame(['pending_mapping', null], [$this->item('goa')->approval_status, $this->item('goa')->product_id]);
+
+            $product = \App\Models\Product::query()->create(['id' => $this->productId, 'product' => 'QA Yacht in Goa', 'status' => 1])->refresh();
+            $this->assertNull($product->website_service_type_id);
+            MetaCatalogProduct::query()->create([
+                'catalog_id' => 'QA-CAT', 'retailer_id' => 'yacht-in-goa', 'name' => 'Yacht in Goa', 'url' => 'https://www.accretionaviation.com/yacht-in-goa/',
+                'availability' => 'in stock', 'content_hash' => hash('sha256', 'qa'), 'is_present' => true, 'first_seen_at' => now(), 'last_seen_at' => now(),
+                'mapping_status' => 'mapped', 'product_id' => $this->productId, 'mapping_notes' => ['url_folder_map:qa', 'city:goa'],
+            ]);
+
+            $this->app->make(DriveKnowledgeSyncService::class)->run(true);
+            $item = $this->item('goa');
+            $this->assertSame(['approved', 'mapped', $this->productId, null], [$item->approval_status, $item->mapping_status, (string) $item->product_id, $item->website_service_type_id]);
+            $this->assertSame('pending_review', $this->item('cancel')->approval_status);
+            $this->assertSame('approved', $this->item('company')->approval_status);
+
+            $runtime = $this->app->make(\App\Services\WhatsAppAiRuntimeDataService::class);
+            $method = new \ReflectionMethod($runtime, 'websiteProductAiNotes');
+            $method->setAccessible(true);
+            $products = \App\Models\Product::query()->whereKey($this->productId)->get();
+            $notes = $method->invoke($runtime, null, $products, ['product_id' => $this->productId, 'city' => 'Goa', 'current_customer_message' => 'Where do we board?']);
+            $this->assertStringContainsString('Panjim jetty', $notes);
+            $this->assertStringNotContainsString('48 hours', $notes);
+            $other = $method->invoke($runtime, null, $products, ['service_family' => 'yacht', 'city' => 'Mumbai', 'current_customer_message' => 'Where do we board?']);
+            $this->assertStringNotContainsString('Panjim', $other);
+        } finally {
+            DB::rollBack();
+        }
+    }
+
+    public function test_source_pages_are_mapped_and_withdrawn_from_the_review_screen_on_postgresql(): void
+    {
+        config()->set('meta_catalog.catalog_id', 'QA-CAT');
+        $this->app->make(WebsiteCatalogIndex::class)->useEntries([]);
+        DB::beginTransaction();
+
+        try {
+            $this->drive->put(...$this->goaDocument());
+            $this->app->make(DriveKnowledgeSyncService::class)->run();
+            \App\Models\Product::query()->create(['id' => $this->productId, 'product' => 'QA Yacht in Goa', 'status' => 1]);
+            $page = \App\Services\Knowledge\WebsiteUrl::canonical($this->item('goa')->source_url);
+            $confirm = ['action' => 'confirm', 'url' => $page, 'product_id' => $this->productId, 'cities' => 'Goa, Panjim', 'version' => 0, 'note' => 'QA'];
+
+            foreach (['sales-executive', 'sales-manager', 'operations', 'accounts', 'hr'] as $slug) {
+                $user = User::where('email', $slug.'@wave1.invalid')->sole();
+                $this->actingAs($user)->get(route('admin.ai-knowledge.pages'))->assertForbidden();
+                $this->actingAs($user)->post(route('admin.ai-knowledge.pages.decide'), $confirm)->assertForbidden();
+            }
+
+            $owner = User::where('email', 'owner@wave1.invalid')->sole();
+            $this->actingAs($owner)->get(route('admin.ai-knowledge.pages'))->assertOk()
+                ->assertSee('data-ai-knowledge-pending-page', false)->assertSee($page)->assertSee('QA Yacht in Goa');
+            $this->actingAs($owner)->post(route('admin.ai-knowledge.pages.decide'), $confirm)->assertSessionHas('success');
+            $this->assertSame(['approved', 'mapped', $this->productId], [$this->item('goa')->approval_status, $this->item('goa')->mapping_status, (string) $this->item('goa')->product_id]);
+            $this->assertSame('pending_review', $this->item('cancel')->approval_status);
+            $this->actingAs($owner)->post(route('admin.ai-knowledge.pages.decide'), $confirm)->assertSessionHas('error');
+
+            $this->actingAs($owner)->get(route('admin.ai-knowledge.pages', ['view' => 'confirmed']))->assertOk()->assertSee('goa, panjim');
+            $this->actingAs($owner)->post(route('admin.ai-knowledge.pages.decide'), ['action' => 'withdraw', 'url' => $page, 'version' => 1, 'note' => 'QA end'])->assertSessionHas('success');
+            $this->assertSame(['pending_mapping', false], [$this->item('goa')->approval_status, $this->item('goa')->is_active]);
+        } finally {
+            DB::rollBack();
+        }
+    }
+
+    public function test_the_predeployment_script_runs_read_only_on_postgresql(): void
+    {
+        $this->app->make(WebsiteCatalogIndex::class)->useEntries([]);
+        $this->drive->put(...$this->goaDocument());
+        $this->app->make(DriveKnowledgeSyncService::class)->run();
+        ob_start();
+        include base_path('scripts/knowledge-mapping-predeploy-report.php');
+        $this->assertStringContainsString('needs_owner_decision', ob_get_clean());
+    }
+
     public function test_product_mapping_report_reads_imported_sources_on_postgresql(): void
     {
         $dir = storage_path('framework/testing/mapping-pg-'.Str::random(6));

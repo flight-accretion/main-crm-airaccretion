@@ -28,6 +28,10 @@
         <a href="{{ route('admin.ai-knowledge.index', ['scope' => 'learning']) }}" class="ai-knowledge-stat {{ $isLearning ? 'is-active' : '' }}" @if($isLearning) aria-current="page" @endif data-ai-knowledge-scope-learning>Learned sales techniques</a>
     </nav>
 
+    @unless($isLearning)
+        <p><a href="{{ route('admin.ai-knowledge.pages') }}" data-ai-knowledge-pages-link>Map website pages to CRM products</a></p>
+    @endunless
+
     @if(session('success'))
         <div class="alert alert-success" role="status">{{ session('success') }}</div>
     @endif

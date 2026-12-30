@@ -20,7 +20,8 @@ class SyncDriveKnowledge extends Command
     protected $signature = 'ai:sync-drive-knowledge
         {--file= : Process only this Drive file name}
         {--force : Re-download and re-apply files whose MD5 is unchanged}
-        {--dry-run : Download and validate without writing}';
+        {--remap : Apply current product mappings to already imported items (no Drive request)}
+        {--dry-run : Download and validate without writing; with --remap, show the result and roll it back}';
 
     protected $description = 'Import verified n8n website knowledge from Google Drive (read-only, incremental).';
 
@@ -57,6 +58,13 @@ class SyncDriveKnowledge extends Command
         }
 
         try {
+            if ($this->option('remap')) {
+                $dryRun = (bool) $this->option('dry-run');
+                $this->info(json_encode(['status' => $dryRun ? 'dry_run' : 'success'] + $service->remapStored(null, $dryRun), JSON_UNESCAPED_SLASHES));
+
+                return self::SUCCESS;
+            }
+
             $result = $service->run(
                 (bool) $this->option('force'),
                 $this->option('file') !== null ? (string) $this->option('file') : null,
