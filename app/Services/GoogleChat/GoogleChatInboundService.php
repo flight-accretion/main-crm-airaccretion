@@ -5,6 +5,7 @@ namespace App\Services\GoogleChat;
 use App\Models\GoogleChatIdentity;
 use App\Models\LeadChatConversation;
 use App\Models\LeadChatMessage;
+use App\Models\User;
 use App\Services\LeadChat\LeadChatNotificationService;
 use Carbon\Carbon;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -370,6 +371,11 @@ class GoogleChatInboundService
             ->first();
 
         $sender = trim((string) data_get($google, 'sender.displayName', ''));
+        if ($sender === '' && $identity?->user_id) {
+            // The Chat API can omit displayName. A verified CRM mapping is a
+            // reliable fallback, including when the integration user replies manually.
+            $sender = trim((string) User::whereKey($identity->user_id)->value('name'));
+        }
         if ($sender === '') {
             $sender = $canonicalSender;
         }

@@ -67,6 +67,7 @@ class LeadGoogleChatConnectionService
                 'body' => $taskTitle, 'task_id' => $task->id,
                 'google_sync_status' => 'pending', 'google_sync_version' => 1,
             ]);
+            $task->setRelation('assignee', $operationsUser);
             $message->setRelation('lead', $lead)->setRelation('sender', $actor)
                 ->setRelation('conversation', $conversation)->setRelation('task', $task);
             $preview = app(GoogleChatBridgeService::class)->outboundText($message);

@@ -1,0 +1,10 @@
+# Test-only OpenSSL configuration for ephemeral RSA keys.
+# Not used by the production CRM or webhook.
+[req]
+default_bits = 2048
+default_md = sha256
+distinguished_name = req_dn
+prompt = no
+
+[req_dn]
+CN = Google Chat QA

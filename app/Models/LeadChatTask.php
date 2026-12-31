@@ -112,6 +112,11 @@ class LeadChatTask extends Model
     }
 
 
+    public function assignee()
+    {
+        return $this->belongsTo(User::class, 'assigned_user_id');
+    }
+
     public function completedBy()
     {
         return $this->belongsTo(
