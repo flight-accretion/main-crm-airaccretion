@@ -163,7 +163,7 @@ class GoogleChatBridgeService
                 ->createMessage(
 
                     $this->formatMessage(
-                        $message
+                        $message, true
                     ),
 
                     $threadKey,
@@ -318,7 +318,7 @@ class GoogleChatBridgeService
                         ->google_message_name,
 
                     $this->formatMessage(
-                        $message
+                        $message, true
                     )
                 );
 
@@ -441,7 +441,8 @@ class GoogleChatBridgeService
     }
 
     private function formatMessage(
-        LeadChatMessage $message
+        LeadChatMessage $message,
+        bool $mentionAssignee = false
     ): string {
 
         $lead =
@@ -544,6 +545,27 @@ class GoogleChatBridgeService
                     'normal'
                 );
 
+
+
+            // The Google OAuth account is the author, never the task assignee.
+            // Show the CRM assignee in both views; mention their verified Google
+            // identity only in the outgoing Google Chat text, not the CRM preview.
+            if ($task) {
+                $task->loadMissing('assignee');
+                $assignee = $task->assignee?->name;
+                if ($assignee) {
+                    $text .= "\nAssigned to: ".$assignee;
+                    if ($mentionAssignee && $task->assigned_role === 'operations') {
+                        $googleUser = \App\Models\GoogleChatIdentity::where('user_id', $task->assigned_user_id)
+                            ->whereNotNull('verified_at')->value('google_user_name');
+                        if (is_string($googleUser) && preg_match('~^users/[0-9]+$~D', $googleUser)) {
+                            $text .= " (<".$googleUser.">)";
+                        }
+                    }
+                } elseif ($task->assigned_role) {
+                    $text .= "\nAssigned to: ".ucfirst($task->assigned_role);
+                }
+            }
 
             $travel = $this->travelDetails($lead);
             if ($travel !== '') {

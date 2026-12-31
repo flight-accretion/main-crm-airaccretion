@@ -97,6 +97,7 @@ class LeadChatController extends Controller
 
                     'attachments',
 
+                    'task.assignee',
                     'task.creator',
 
                     'task.completedBy',
@@ -985,6 +986,9 @@ public function store(
 
                         'assigned_role' =>
                             $assignedRole,
+
+                        'assigned_user_id' => $assignedRole === 'operations'
+                            ? $conversation->operations_user_id : null,
 
                         'created_by' =>
                             $user->id,
@@ -2108,6 +2112,9 @@ public function store(
                         $message
                             ->task
                             ->assigned_role,
+
+                    'assigned_user_id' => $message->task->assigned_user_id,
+                    'assigned_user_name' => $message->task->assignee?->name,
 
 
                     'due_at' =>

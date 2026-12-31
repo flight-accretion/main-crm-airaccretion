@@ -24,9 +24,12 @@ class GoogleChatInboundTest extends GoogleChatTestCase
         $client = $this->mock(GoogleChatClient::class);
         $client->shouldReceive('listSpaceMembers')->andReturn([
             ['state' => 'JOINED', 'member' => ['name' => 'users/actual', 'type' => 'HUMAN']],
+            ['state' => 'JOINED', 'member' => ['name' => 'users/other', 'type' => 'HUMAN']],
+            ['state' => 'JOINED', 'member' => ['name' => 'users/unmapped', 'type' => 'HUMAN']],
+            ['state' => 'JOINED', 'member' => ['name' => 'users/integration', 'type' => 'HUMAN']],
         ]);
         if ($mockMessageGet) {
-            $client->shouldReceive('getMessage')->andReturn($google);
+            $client->shouldReceive('getMessage')->with($google['name'])->andReturn($google);
         } else {
             $client->shouldReceive('getMessage')->never();
         }
@@ -111,6 +114,131 @@ class GoogleChatInboundTest extends GoogleChatTestCase
         $this->assertSame('google_chat', $m->source);
         $service->handle('google.workspace.chat.message.v1.batchCreated', ['messages' => [['name' => $g['name']]]]);
         $this->assertSame(1, LeadChatMessage::count());
+    }
+
+    public function test_three_ops_including_integration_user_can_reply_and_notify_without_reassignment(): void
+    {
+        [$conversation, $google] = $this->fixture(false);
+        config(['services.google_chat.integration_user' => 'users/integration']);
+        $assigned = (string) Str::uuid();
+        $other = (string) Str::uuid();
+        $integration = (string) Str::uuid();
+        $owner = (string) Str::uuid();
+        $role = (string) Str::uuid();
+        $opsRole = (string) Str::uuid();
+        DB::table('user_types')->insert([
+            ['id' => $role, 'user_type' => \App\Models\UserType::SALES_EXECUTIVE],
+            ['id' => $opsRole, 'user_type' => \App\Models\UserType::OPERATIONS_ROLES[0]],
+        ]);
+        DB::table('users')->insert([
+            ['id' => $owner, 'name' => 'Sales owner', 'user_type_id' => $role, 'status' => 1],
+            ['id' => $assigned, 'name' => 'Suraj', 'user_type_id' => $opsRole, 'status' => 1],
+            ['id' => $other, 'name' => 'Other ops', 'user_type_id' => $opsRole, 'status' => 1],
+            ['id' => $integration, 'name' => 'Harsh', 'user_type_id' => $opsRole, 'status' => 1],
+        ]);
+        DB::table('leads')->where('id', $conversation->lead_id)->update(['representative_user_id' => $owner]);
+        $conversation->update(['operations_user_id' => $assigned]);
+        foreach (['users/actual' => $assigned, 'users/other' => $other, 'users/integration' => $integration] as $name => $id) {
+            GoogleChatIdentity::create(['user_id' => $id, 'google_user_name' => $name, 'verified_at' => now()]);
+        }
+
+        $task = \App\Models\LeadChatTask::create(['lead_id' => $conversation->lead_id,
+            'conversation_id' => $conversation->id, 'title' => 'Lead operations', 'priority' => 'normal',
+            'status' => 'active', 'assigned_role' => 'operations', 'assigned_user_id' => $assigned, 'created_by' => $owner]);
+        $root = LeadChatMessage::withoutEvents(fn () => LeadChatMessage::create([
+            'id' => (string) Str::uuid(),
+            'conversation_id' => $conversation->id, 'lead_id' => $conversation->lead_id,
+            'sender_user_id' => $owner, 'source' => 'crm', 'message_type' => LeadChatMessage::TYPE_TASK,
+            'body' => 'CRM task', 'task_id' => $task->id, 'google_message_name' => 'spaces/one/messages/root',
+        ]));
+        $conversation->update(['google_template_message_id' => $root->id]);
+
+        $google['sender']['displayName'] = 'Suraj';
+        $second = array_replace($google, [
+            'name' => 'spaces/one/messages/b', 'text' => 'Other operations reply',
+            'sender' => ['name' => 'users/other', 'type' => 'HUMAN', 'displayName' => 'Other ops'],
+        ]);
+        $harsh = array_replace($google, [
+            'name' => 'spaces/one/messages/c', 'text' => 'Manual reply from Harsh',
+            // Google can omit displayName; use the verified CRM identity.
+            'sender' => ['name' => 'users/integration', 'type' => 'HUMAN'],
+        ]);
+        $echo = array_replace($harsh, ['name' => $root->google_message_name,
+            'clientAssignedMessageId' => 'client-'.$root->id, 'text' => 'CRM task']);
+        $client = app(GoogleChatClient::class);
+        $client->shouldReceive('getMessage')->with($harsh['name'])->twice()->andReturn($harsh);
+        $client->shouldReceive('getMessage')->with($echo['name'])->once()->andReturn($echo);
+
+        $service = app(GoogleChatInboundService::class);
+        foreach ([$google, $second, $harsh, $harsh, $second, $echo] as $resource) {
+            $service->handle('google.workspace.chat.message.v1.created', ['message' => $resource], null, true);
+        }
+
+        $this->assertCount(3, LeadChatMessage::where('conversation_id', $conversation->id)
+            ->where('source', 'google_chat')->get());
+        foreach ([[$google, $assigned, 'Suraj'], [$second, $other, 'Other ops'], [$harsh, $integration, 'Harsh']] as [$resource, $id, $name]) {
+            $message = LeadChatMessage::where('google_message_name', $resource['name'])->sole();
+            $this->assertSame($id, $message->sender_user_id);
+            $this->assertSame($name, $message->google_sender_name);
+            $this->assertSame($root->id, $message->reply_to_message_id);
+            $this->assertSame($task->id, $message->task_id);
+            $notification = \App\Models\LeadChatNotification::where('message_id', $message->id)->sole();
+            $this->assertSame($owner, $notification->user_id);
+            $this->assertSame('Google Chat reply from '.$name, $notification->title);
+        }
+        $this->assertSame(3, \App\Models\LeadChatNotification::count());
+        $this->assertSame(4, LeadChatMessage::count()); // root plus 3 replies, no echo
+        $this->assertSame($assigned, $conversation->fresh()->operations_user_id);
+        $this->assertSame($assigned, $task->fresh()->assigned_user_id);
+
+        // Unverified CRM mapping is not a reason to drop an approved Space member.
+        // Conversely, a nonmember or an unknown lead thread still must be rejected.
+        $service->ingest(array_replace($google, ['name' => 'spaces/one/messages/d',
+            'sender' => ['name' => 'users/unmapped', 'type' => 'HUMAN']]));
+        $this->assertNull(LeadChatMessage::where('google_message_name', 'spaces/one/messages/d')->sole()->sender_user_id);
+        $service->ingest(array_replace($google, ['name' => 'spaces/one/messages/e',
+            'sender' => ['name' => 'users/not-member', 'type' => 'HUMAN']]));
+        $service->ingest(array_replace($google, ['name' => 'spaces/one/messages/f',
+            'thread' => ['name' => 'spaces/one/threads/unknown']]));
+        $this->assertSame(5, LeadChatMessage::count());
+        $this->assertSame(4, \App\Models\LeadChatNotification::count());
+    }
+
+    public function test_targeted_recovery_imports_only_the_requested_existing_thread(): void
+    {
+        [$conversation, $google] = $this->fixture();
+        $otherLead = (string) Str::uuid();
+        DB::table('leads')->insert(['id' => $otherLead]);
+        LeadChatConversation::create(['lead_id' => $otherLead, 'google_space_name' => 'spaces/one',
+            'google_thread_name' => 'spaces/one/threads/other', 'google_connection_status' => 'ready']);
+        $client = app(GoogleChatClient::class);
+        $client->shouldReceive('enabled')->andReturn(true);
+        $client->shouldReceive('listThreadMessages')->once()
+            ->with('spaces/one', $conversation->google_thread_name, null)
+            ->andReturn(['messages' => [$google]]);
+        $this->artisan('google-chat:reconcile', ['--lead' => $conversation->lead_id])->assertExitCode(0);
+        $this->assertSame($conversation->lead_id, LeadChatMessage::sole()->lead_id);
+    }
+
+    public function test_manual_recovery_does_not_touch_unapproved_spaces_or_penalize_scheduler(): void
+    {
+        [$conversation] = $this->fixture();
+        $client = app(GoogleChatClient::class);
+        $client->shouldReceive('enabled')->andReturn(true);
+        $this->artisan('google-chat:reconcile', ['--lead' => 'invalid-uuid'])->assertExitCode(1);
+        config(['services.google_chat.allowed_spaces' => ['spaces/other']]);
+        $this->artisan('google-chat:reconcile', ['--lead' => $conversation->lead_id])->assertExitCode(1);
+
+        config(['services.google_chat.allowed_spaces' => ['spaces/one']]);
+        $cacheKey = 'google-chat:reconcile:backoff:'.$conversation->id;
+        $existingBackoff = ['failures' => 2, 'next_at' => now()->addMinutes(3)->getTimestamp()];
+        \Illuminate\Support\Facades\Cache::put($cacheKey, $existingBackoff, 600);
+        $client->shouldReceive('listThreadMessages')->once()
+            ->with('spaces/one', $conversation->google_thread_name, null)
+            ->andThrow(new \RuntimeException('QA temporary API error'));
+        $this->artisan('google-chat:reconcile', ['--lead' => $conversation->lead_id])->assertExitCode(1);
+        $this->assertSame($existingBackoff, \Illuminate\Support\Facades\Cache::get($cacheKey));
+        $this->assertNull($conversation->fresh()->google_reconciled_at);
     }
 
     public function test_delete_before_create_does_not_resurrect(): void

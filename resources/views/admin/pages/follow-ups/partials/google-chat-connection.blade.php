@@ -32,11 +32,15 @@
     const spaces = panel.querySelector('[data-google-space]');
     let configured = false;
     const spaceLabels = new Map();
+    const userNames = new Map();
     function render(connection) {
         const state = connection?.google_connection_status || 'unmapped';
         status.textContent = {unmapped: 'Not connected', pending: 'Connecting...', ready: 'Connected', failed: 'Connection failed'}[state] || state;
         if (connection?.google_space_name && spaceLabels.has(connection.google_space_name)) {
             status.textContent += ' - ' + spaceLabels.get(connection.google_space_name);
+        }
+        if (connection?.operations_user_id && userNames.has(connection.operations_user_id)) {
+            status.textContent += ' · Assigned to ' + userNames.get(connection.operations_user_id);
         }
         controls.hidden = Boolean(connection?.google_space_name);
         controls.style.display = controls.hidden ? 'none' : '';
@@ -49,7 +53,10 @@
             const data = await response.json();
             users.replaceChildren(new Option('Select Operations user', ''));
             spaces.replaceChildren(new Option('Select Space', ''));
-            (data.users || []).forEach(user => users.add(new Option(user.name, user.id)));
+            (data.users || []).forEach(user => {
+                userNames.set(user.id, user.name);
+                users.add(new Option(user.name, user.id));
+            });
             const choices = data.space_options || (data.spaces || []).map(id => ({id, name: id}));
             choices.forEach(space => {
                 spaceLabels.set(space.id, space.name);

@@ -1239,7 +1239,7 @@
 
                     <div>
                         Assigned:
-                        ${escapeHtml(task.assigned_role || '-')}
+                        ${escapeHtml(task.assigned_user_name || task.assigned_role || '-')}
                     </div>
 
                     <div>
@@ -2315,6 +2315,8 @@
                             message.pinned,
 
                             message.task?.status,
+                            message.task?.assigned_user_id,
+                            message.task?.assigned_user_name,
 
                             message.reactions
                                 .map(

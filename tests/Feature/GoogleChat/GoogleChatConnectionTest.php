@@ -19,9 +19,9 @@ class GoogleChatConnectionTest extends GoogleChatTestCase
         // User::id is not mass assignable, so set it with forceFill.
         $actor = (new User())->forceFill(['id' => (string) Str::uuid(), 'name' => 'Sales']);
         $actor->setRelation('userType', new UserType(['user_type' => UserType::SALES_EXECUTIVE]));
-        $ops = (new User())->forceFill(['id' => (string) Str::uuid(), 'name' => 'Ops', 'status' => 1]);
+        $ops = (new User())->forceFill(['id' => (string) Str::uuid(), 'name' => 'Suraj', 'status' => 1]);
         $ops->setRelation('userType', new UserType(['user_type' => UserType::OPERATIONS_ROLES[0]]));
-        GoogleChatIdentity::create(['google_user_name' => 'users/ops', 'user_id' => $ops->id, 'verified_at' => now()]);
+        GoogleChatIdentity::create(['google_user_name' => 'users/123456789', 'user_id' => $ops->id, 'verified_at' => now()]);
         $lead = new Lead(['id' => (string) Str::uuid(), 'representative_user_id' => $actor->id]);
         DB::table('leads')->insert(['id' => $lead->id, 'representative_user_id' => $actor->id]);
         $lead->setRelation('client', null)->setRelation('leadFollowups', collect())->setRelation('rideSegments', collect());
@@ -29,7 +29,7 @@ class GoogleChatConnectionTest extends GoogleChatTestCase
         $client = $this->mock(GoogleChatClient::class);
         $client->shouldReceive('enabled')->andReturn(true);
         $client->shouldReceive('listSpaceMembers')->andReturn([
-            ['state' => 'JOINED', 'member' => ['name' => 'users/ops', 'type' => 'HUMAN']],
+            ['state' => 'JOINED', 'member' => ['name' => 'users/123456789', 'type' => 'HUMAN']],
             ['state' => 'JOINED', 'member' => ['name' => 'users/integration', 'type' => 'HUMAN']],
         ]);
         return [$lead, $actor, $ops];
@@ -48,6 +48,62 @@ class GoogleChatConnectionTest extends GoogleChatTestCase
         $this->assertStringContainsString('Product: N/A', LeadChatMessage::first()->body);
         $this->assertStringNotContainsString('Service:', LeadChatMessage::first()->body);
         $this->assertSame($actor->id, DB::table('leads')->value('representative_user_id'));
+    }
+
+    public function test_selected_ops_user_is_saved_and_mentioned_not_confused_with_integration_author(): void
+    {
+        [$lead, $actor, $ops] = $this->fixture();
+        DB::table('users')->insert(['id' => $ops->id, 'name' => $ops->name, 'status' => 1]);
+        $conversation = app(LeadGoogleChatConnectionService::class)->connect($lead, $actor, $ops, 'spaces/one');
+        $message = LeadChatMessage::with('task.assignee')->sole();
+        $this->assertSame($ops->id, $conversation->operations_user_id);
+        $this->assertSame($ops->id, $message->task->assigned_user_id);
+        $this->assertStringContainsString('Assigned to: Suraj', $message->body);
+        $this->assertStringNotContainsString('<users/', $message->body);
+        $this->assertStringContainsString('Created by: Sales', $message->body);
+        $message->setRelation('lead', $lead)->setRelation('sender', $actor)
+            ->setRelation('conversation', $conversation);
+        app(GoogleChatClient::class)->shouldReceive('createMessage')->once()
+            ->with(\Mockery::on(fn ($text) => str_contains($text, 'Assigned to: Suraj (<users/123456789>)')),
+                $conversation->google_thread_key, $message->id, 'spaces/one', null)
+            ->andReturn(['name' => 'spaces/one/messages/root', 'thread' => ['name' => 'spaces/one/threads/root'],
+                'sender' => ['name' => 'users/integration']]);
+        app(\App\Services\GoogleChat\GoogleChatBridgeService::class)->create($message);
+        $this->assertSame('spaces/one/threads/root', $conversation->fresh()->google_thread_name);
+        $this->assertSame($ops->id, $conversation->fresh()->operations_user_id);
+    }
+
+    public function test_follow_up_tasks_keep_existing_role_routing_and_only_sales_gets_connected_operations_assignee(): void
+    {
+        [$lead, $actor, $ops] = $this->fixture();
+        $controller = app(\App\Http\Controllers\LeadChatController::class);
+        $create = function (User $user, string $title) use ($controller, $lead) {
+            $this->actingAs($user);
+            $response = $controller->createTask(\Illuminate\Http\Request::create('/', 'POST', [
+                'title' => $title, 'priority' => 'normal',
+            ]), $lead);
+            $this->assertTrue($response->getData(true)['success']);
+            return \App\Models\LeadChatTask::where('title', $title)->sole();
+        };
+
+        $unconnected = $create($actor, 'Unconnected sales task');
+        $this->assertSame('operations', $unconnected->assigned_role);
+        $this->assertNull($unconnected->assigned_user_id);
+
+        app(LeadGoogleChatConnectionService::class)->connect($lead, $actor, $ops, 'spaces/one');
+        $connected = $create($actor, 'Connected sales task');
+        $this->assertSame('operations', $connected->assigned_role);
+        $this->assertSame($ops->id, $connected->assigned_user_id);
+
+        $reverse = $create($ops, 'Operations to sales task');
+        $this->assertSame('sales', $reverse->assigned_role);
+        $this->assertNull($reverse->assigned_user_id);
+
+        $admin = (new User())->forceFill(['id' => (string) Str::uuid(), 'name' => 'Admin']);
+        $admin->setRelation('userType', new UserType(['user_type' => UserType::SUPER_ADMIN]));
+        $adminTask = $create($admin, 'Admin task');
+        $this->assertSame('sales', $adminTask->assigned_role);
+        $this->assertNull($adminTask->assigned_user_id);
     }
 
     public function test_sales_manager_can_connect_google_chat_for_assigned_executive_lead(): void

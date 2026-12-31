@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\{Cache, Log};
  */
 class ReconcileGoogleChatMessages extends Command
 {
-    protected $signature = 'google-chat:reconcile {--limit=50} {--max-seconds=50}';
+    protected $signature = 'google-chat:reconcile {--limit=50} {--max-seconds=50} {--lead= : Recover only this mapped lead}';
     protected $description = 'Recover messages in mapped Google threads without exporting historical CRM messages';
 
     /** Google list pages read per thread per run (100 messages each). */
@@ -35,6 +35,10 @@ class ReconcileGoogleChatMessages extends Command
     public function handle(GoogleChatClient $client, GoogleChatInboundService $inbound): int
     {
         if (!$client->enabled()) {
+            if ($this->option('lead') !== null) {
+                $this->error('Google Chat is disabled.');
+                return self::FAILURE;
+            }
             return self::SUCCESS;
         }
         $limit = max(1, min(500, (int) $this->option('limit')));
@@ -42,7 +46,24 @@ class ReconcileGoogleChatMessages extends Command
         $failed = false;
         $stats = ['reconciled' => 0, 'partial' => 0, 'failed' => 0, 'backoff_skipped' => 0, 'imported' => 0];
 
-        foreach ($this->dueConversations($limit, $stats) as $conversation) {
+        $leadId = $this->option('lead');
+        if ($leadId !== null) {
+            if (!\Illuminate\Support\Str::isUuid($leadId)) {
+                $this->error('Expected a CRM lead UUID.');
+                return self::FAILURE;
+            }
+            $conversations = LeadChatConversation::where('lead_id', $leadId)
+                ->whereNotNull('google_thread_name')
+                ->whereIn('google_space_name', config('services.google_chat.allowed_spaces', []))->get();
+            if ($conversations->count() !== 1) {
+                $this->error('No unique approved Google Chat thread for this lead.');
+                return self::FAILURE;
+            }
+        } else {
+            $conversations = $this->dueConversations($limit, $stats);
+        }
+
+        foreach ($conversations as $conversation) {
             if (microtime(true) >= $deadline) {
                 break;
             }
@@ -60,11 +81,19 @@ class ReconcileGoogleChatMessages extends Command
             } else {
                 $stats['partial']++;
             }
-            $this->backOff($conversation->id, $result['status'] === 'partial');
+            // A manual diagnostic must not penalize the normal scheduled recovery.
+            if ($leadId === null) {
+                $this->backOff($conversation->id, $result['status'] === 'partial');
+            }
         }
 
         if ($stats['imported'] || $stats['failed'] || $stats['partial']) {
             Log::info('google_chat.reconcile.summary', $stats);
+        }
+
+        if ($leadId !== null) {
+            $this->line(json_encode($stats, JSON_THROW_ON_ERROR));
+            return $stats['reconciled'] === 1 ? self::SUCCESS : self::FAILURE;
         }
 
         return $failed ? self::FAILURE : self::SUCCESS;
@@ -123,6 +152,11 @@ class ReconcileGoogleChatMessages extends Command
                         $outcome = $inbound->withMessageLock($message['name'], fn () => $inbound->ingest($message));
                         if ($outcome->status === $outcome::IMPORTED) {
                             $imported++;
+                        } elseif ($this->option('lead') !== null && !$outcome->delivered()) {
+                            $this->line($outcome->label());
+                            if ($outcome->isTransient()) {
+                                $skipped++;
+                            }
                         }
                     } catch (LockTimeoutException $e) {
                         // Another worker owns this message; keep going with later replies in the thread.
@@ -144,6 +178,10 @@ class ReconcileGoogleChatMessages extends Command
             if ($page && $pages >= self::MAX_PAGES_PER_THREAD) {
                 // Bounded API use for unusually long threads; Pub/Sub remains the primary path.
                 Log::warning('google_chat.reconcile.page_cap_reached', ['conversation_id' => $conversation->id]);
+                if ($this->option('lead') !== null) {
+                    $this->warn('Page cap reached; targeted recovery is incomplete.');
+                    $skipped++;
+                }
                 $page = null;
             }
         } catch (\Throwable $e) {
