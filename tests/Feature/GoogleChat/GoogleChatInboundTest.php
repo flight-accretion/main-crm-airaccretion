@@ -10,7 +10,7 @@ use Illuminate\Support\Str;
 
 class GoogleChatInboundTest extends GoogleChatTestCase
 {
-    private function fixture(bool $mockNotifications = true): array
+    private function fixture(bool $mockNotifications = true, bool $mockMessageGet = true): array
     {
         $this->harden();
         config(['services.google_chat.allowed_spaces' => ['spaces/one']]);
@@ -25,7 +25,11 @@ class GoogleChatInboundTest extends GoogleChatTestCase
         $client->shouldReceive('listSpaceMembers')->andReturn([
             ['state' => 'JOINED', 'member' => ['name' => 'users/actual', 'type' => 'HUMAN']],
         ]);
-        $client->shouldReceive('getMessage')->andReturn($google);
+        if ($mockMessageGet) {
+            $client->shouldReceive('getMessage')->andReturn($google);
+        } else {
+            $client->shouldReceive('getMessage')->never();
+        }
         if ($mockNotifications) {
             $this->mock(LeadChatNotificationService::class)->shouldReceive('notifyGoogleMessage')->zeroOrMoreTimes();
         }
@@ -142,5 +146,80 @@ class GoogleChatInboundTest extends GoogleChatTestCase
         $service->ingest(array_merge($g, ['text' => 'newest', 'lastUpdateTime' => '2026-09-29T10:00:00.900000Z']));
         $service->ingest(array_merge($g, ['text' => 'older', 'lastUpdateTime' => '2026-09-29T10:00:00.800000Z']));
         $this->assertSame('newest', LeadChatMessage::first()->body);
+    }
+
+    public function test_matched_full_resource_push_imports_without_message_get(): void
+    {
+        [$conversation, $google] = $this->fixture(true, false);
+        config(['services.google_chat.enabled' => true]);
+        \App\Models\GoogleChatSubscription::create([
+            'target_resource' => '//chat.googleapis.com/spaces/one',
+            'google_name' => 'subscriptions/one', 'status' => 'active',
+            'expire_time' => now()->addHours(4),
+        ]);
+        \Illuminate\Support\Facades\Bus::fake();
+        $this->mock(\App\Services\GoogleChat\GoogleChatPushVerifier::class)
+            ->shouldReceive('verify')->with('synthetic-token')->once()->andReturn([]);
+        $this->postJson('/api/google-chat/pubsub', ['message' => [
+            'messageId' => 'full-resource',
+            'attributes' => [
+                'ce-type' => 'google.workspace.chat.message.v1.created',
+                'ce-source' => '//workspaceevents.googleapis.com/subscriptions/one',
+            ],
+            'data' => base64_encode(json_encode(['message' => $google])),
+        ]], ['Authorization' => 'Bearer synthetic-token'])->assertNoContent();
+
+        $event = \App\Models\GoogleChatEvent::sole();
+        (new \App\Jobs\ProcessGoogleChatEvent($event->id))->handle(app(GoogleChatInboundService::class));
+        $message = LeadChatMessage::sole();
+        $this->assertSame($conversation->id, $message->conversation_id);
+        $this->assertSame('Reply', $message->body);
+        $this->assertSame('processed', $event->fresh()->status);
+    }
+
+    public function test_trusted_payload_rejects_older_update_and_does_not_resurrect_deleted_message(): void
+    {
+        [$conversation, $google] = $this->fixture(true, false);
+        $service = app(GoogleChatInboundService::class);
+        $prefix = 'google.workspace.chat.message.v1.';
+        $service->handle($prefix.'created', ['message' => $google], null, true);
+        $service->handle($prefix.'updated', ['message' => array_merge($google, [
+            'text' => 'Latest', 'lastUpdateTime' => '2026-09-29T11:00:00Z',
+        ])], null, true);
+        $service->handle($prefix.'updated', ['message' => array_merge($google, [
+            'text' => 'Stale', 'lastUpdateTime' => '2026-09-29T10:30:00Z',
+        ])], null, true);
+        $this->assertSame('Latest', LeadChatMessage::sole()->body);
+        $service->handle($prefix.'deleted', ['message' => ['name' => $google['name']]], '2026-09-29T12:00:00Z', true);
+        $service->handle($prefix.'created', ['message' => $google], null, true);
+        $this->assertSame(0, LeadChatMessage::whereNull('deleted_at')->count());
+    }
+
+    public function test_full_batch_keeps_every_reply_and_deduplicates_replay(): void
+    {
+        [$conversation, $google] = $this->fixture(true, false);
+        $service = app(GoogleChatInboundService::class);
+        $second = array_merge($google, ['name' => 'spaces/one/messages/b', 'text' => 'Second reply']);
+        $payload = ['messages' => [$google, ['message' => $second]]];
+
+        $service->handle('google.workspace.chat.message.v1.batchCreated', $payload, null, true);
+        $service->handle('google.workspace.chat.message.v1.batchCreated', $payload, null, true);
+
+        $this->assertSame(2, LeadChatMessage::where('conversation_id', $conversation->id)->count());
+        $this->assertSame('Second reply', LeadChatMessage::where('google_message_name', $second['name'])->firstOrFail()->body);
+    }
+
+    public function test_incomplete_or_untrusted_resource_uses_canonical_message_get(): void
+    {
+        [$conversation, $google] = $this->fixture();
+        $service = app(GoogleChatInboundService::class);
+        $service->handle('google.workspace.chat.message.v1.created',
+            ['message' => array_merge($google, ['text' => 'Untrusted text'])]);
+        $this->assertSame('Reply', LeadChatMessage::sole()->body);
+
+        // Missing update version forces the legacy API path, not a fabricated version.
+        $service->handle('google.workspace.chat.message.v1.updated',
+            ['message' => array_merge($google, ['text' => 'Partial update'])], null, true);
+        $this->assertSame('Reply', LeadChatMessage::sole()->body);
     }
 }

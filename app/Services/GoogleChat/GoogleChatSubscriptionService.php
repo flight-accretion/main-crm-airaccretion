@@ -51,92 +51,73 @@ class GoogleChatSubscriptionService
         }
 
 
-        /*
-         * Don't renew unnecessarily.
-         */
-
-        if (
-            $record->google_name
-
-            &&
-
-            $record->expire_time
-
-            &&
-
-            $record
-                ->expire_time
-                ->gt(
-                    now()->addDays(2)
-                )
-        ) {
-
-            return $record;
-        }
-
-
         try {
+            if ($record->google_name) {
+                // The local expiry is not proof that Google is still delivering events.
+                $response = Http::timeout(30)
+                    ->withToken($this->client->accessToken())
+                    ->acceptJson()
+                    ->get('https://workspaceevents.googleapis.com/v1/'.$record->google_name);
 
-            if (
-                $record->google_name
-            ) {
+                if ($response->status() === 404) {
+                    // Google removed the expired subscription. Recreate only on a
+                    // confirmed missing resource, never on an auth/network error.
+                    $record->update(['google_name' => null, 'expire_time' => null]);
+                } else {
+                    if (!$response->successful()) {
+                        throw new RuntimeException('Workspace Events lookup failed. HTTP '.$response->status());
+                    }
 
-                try {
+                    $remote = $response->json();
+                    if (!is_array($remote)
+                        || ($remote['name'] ?? null) !== $record->google_name
+                        || ($remote['targetResource'] ?? null) !== $record->target_resource) {
+                        throw new RuntimeException('Workspace Events returned an unexpected subscription.');
+                    }
 
-                    return
-                        $this->renew(
-                            $record
-                        );
+                    $state = $remote['state'] ?? null;
+                    if ($state === 'DELETED') {
+                        $record->update(['google_name' => null, 'expire_time' => null]);
+                    } elseif ($state !== 'ACTIVE') {
+                        // An administrator must repair the reported suspension cause
+                        // before reactivation. Do not create a competing subscription.
+                        $reason = $remote['suspensionReason'] ?? 'UNKNOWN';
+                        $reason = is_string($reason) && preg_match('/^[A-Z_]+$/D', $reason)
+                            ? $reason : 'UNKNOWN';
+                        throw new RuntimeException('Workspace Events subscription not active: '.$reason);
+                    } else {
+                        if (empty($remote['expireTime'])) {
+                            throw new RuntimeException('Workspace Events subscription expiry missing.');
+                        }
 
-
-                } catch (\Throwable $e) {
-
-                    /*
-                     * Google automatically removes
-                     * expired subscriptions.
-                     */
-
-                    if (
-                        str_contains(
-                            $e->getMessage(),
-                            'HTTP 404'
-                        )
-                    ) {
+                        $expiry = GoogleChatTime::parse($remote['expireTime']);
+                        // Full-resource subscriptions have a shorter renewal window,
+                        // whose lifetime is much shorter than name-only delivery.
+                        $renewBefore = data_get($remote, 'payloadOptions.includeResource', false)
+                            ? now()->addHours(2)
+                            : now()->addDays(2);
 
                         $record->update([
-
-                            'google_name' =>
-                                null,
-
-                            'expire_time' =>
-                                null,
+                            'expire_time' => $expiry,
+                            'status' => 'active',
+                            'last_error' => null,
                         ]);
 
-                    } else {
+                        if ($expiry->gt($renewBefore)) {
+                            return $record->fresh();
+                        }
 
-                        throw $e;
+                        return $this->renew($record);
                     }
                 }
             }
 
-
-            return
-                $this->create(
-                    $record
-                );
-
-
+            return $this->create($record);
         } catch (\Throwable $e) {
-
             $record->update([
-
-                'status' =>
-                    'error',
-
-                'last_error' =>
-                    $e->getMessage(),
+                'status' => 'error',
+                'last_error' => $e->getMessage(),
             ]);
-
 
             throw $e;
         }
@@ -201,14 +182,15 @@ class GoogleChatSubscriptionService
                         ],
 
                         /*
-                         * No full resource:
-                         * subscription can live up to 7 days.
+                         * Full resource avoids a separate message GET when complete.
+                         * The hourly check renews shorter subscriptions early.
+                         * Existing subscriptions retain their current payload mode.
                          */
 
                         'payloadOptions' => [
 
                             'includeResource' =>
-                                false,
+                                true,
                         ],
 
                         /*
@@ -427,6 +409,13 @@ class GoogleChatSubscriptionService
         GoogleChatSubscription $record,
         array $subscription
     ): GoogleChatSubscription {
+
+        if (isset($subscription['state']) && $subscription['state'] !== 'ACTIVE') {
+            throw new RuntimeException('Google did not return an active subscription.');
+        }
+        if (empty($subscription['expireTime'])) {
+            throw new RuntimeException('Workspace Events subscription expiry missing.');
+        }
 
         $record->update([
 

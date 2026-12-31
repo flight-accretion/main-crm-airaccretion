@@ -86,7 +86,14 @@ class ProcessGoogleChatEvent implements ShouldQueue
             try {
                 $names = $inbound->messageNames($event->payload);
                 foreach (array_slice($names, $event->processed_count) as $name) {
-                    $outcomes = $inbound->handle($event->event_type, ['message' => ['name' => $name]], $event->event_time?->toIso8601String());
+                    // Old inbox entries and name-only events keep the canonical GET path.
+                    if (($event->payload['_crm_trusted_resource'] ?? false) === true) {
+                        $resource = GoogleChatInboundService::messageResource($event->payload, $name);
+                        $outcomes = $inbound->handle($event->event_type, ['message' => $resource],
+                            $event->event_time?->toIso8601String(), true);
+                    } else {
+                        $outcomes = $inbound->handle($event->event_type, ['message' => ['name' => $name]], $event->event_time?->toIso8601String());
+                    }
                     foreach (is_array($outcomes) ? $outcomes : [] as $outcome) {
                         if (!$outcome instanceof GoogleChatIngestOutcome || $outcome->delivered()) {
                             continue;

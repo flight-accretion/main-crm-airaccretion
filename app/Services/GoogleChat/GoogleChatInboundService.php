@@ -61,7 +61,8 @@ class GoogleChatInboundService
     public function handle(
         string $eventType,
         array $eventData,
-        ?string $eventTime = null
+        ?string $eventTime = null,
+        bool $trustedResource = false
     ) {
         $prefix = 'google.workspace.chat.message.v1.';
         $actions = [
@@ -81,13 +82,14 @@ class GoogleChatInboundService
                 $outcomes[] = GoogleChatIngestOutcome::ignored($name, GoogleChatIngestOutcome::REASON_UNSUPPORTED_EVENT);
                 continue;
             }
-            $outcomes[] = $this->handleOne($name, $action, $eventTime);
+            $resource = $trustedResource ? self::messageResource($eventData, $name) : null;
+            $outcomes[] = $this->handleOne($name, $action, $eventTime, $resource);
         }
 
         return $outcomes;
     }
 
-    private function handleOne(string $name, string $action, ?string $eventTime): GoogleChatIngestOutcome
+    private function handleOne(string $name, string $action, ?string $eventTime, ?array $resource = null): GoogleChatIngestOutcome
     {
         /*
          * Only accept valid Google Chat message resource names.
@@ -109,7 +111,7 @@ class GoogleChatInboundService
          * processing the same Google message at the same time.
          */
         try {
-            return $this->withMessageLock($name, function () use ($name, $action, $eventTime) {
+            return $this->withMessageLock($name, function () use ($name, $action, $eventTime, $resource, $match) {
                 if ($action === 'delete') {
                     return $this->deleted($name, $eventTime);
                 }
@@ -123,9 +125,14 @@ class GoogleChatInboundService
                 }
 
                 /*
-                 * Workspace Events contains the resource name.
-                 * Read the current message from Google before importing/updating CRM.
+                 * A complete resource from an authenticated, matched subscription
+                 * avoids the extra message GET. Name-only or partial events retain
+                 * the existing canonical read. All ingestion checks still run.
                  */
+                if ($resource && $this->completeResource($resource, $name, $match[1], $action)) {
+                    return $this->ingest($resource);
+                }
+
                 try {
                     $google = $this->client->getMessage($name);
                 } catch (RequestException $exception) {
@@ -606,6 +613,59 @@ class GoogleChatInboundService
     private function safeName(string $name): string
     {
         return substr(sha1($name), 0, 12);
+    }
+
+    /**
+     * Select the exact message resource without losing batch position or fields.
+     */
+    public static function messageResource(array $data, string $name): array
+    {
+        $resources = [$data['message'] ?? null];
+        foreach ((array) ($data['messages'] ?? []) as $item) {
+            $resources[] = is_array($item) ? ($item['message'] ?? $item) : null;
+        }
+        foreach ($resources as $resource) {
+            if (is_array($resource) && ($resource['name'] ?? null) === $name) {
+                return $resource;
+            }
+        }
+
+        return ['name' => $name];
+    }
+
+    private function completeResource(array $resource, string $name, string $space, string $action): bool
+    {
+        if (($resource['name'] ?? null) !== $name
+            || !is_string(data_get($resource, 'thread.name'))
+            || !str_starts_with(data_get($resource, 'thread.name'), $space.'/threads/')
+            || data_get($resource, 'sender.type') !== 'HUMAN'
+            || !is_string(data_get($resource, 'sender.name'))
+            || !str_starts_with(data_get($resource, 'sender.name'), 'users/')
+            // CRM outbound echoes may require the canonical client-assigned ID.
+            || data_get($resource, 'sender.name') === config('services.google_chat.integration_user')
+            || (isset($resource['space']['name']) && $resource['space']['name'] !== $space)
+            || (!is_string($resource['text'] ?? null) && !is_string($resource['argumentText'] ?? null))) {
+            return false;
+        }
+
+        // A partial update must not replace text with stale data or a guessed timestamp.
+        $times = [$resource['createTime'] ?? null];
+        if ($action === 'update' || array_key_exists('lastUpdateTime', $resource)) {
+            $times[] = $resource['lastUpdateTime'] ?? null;
+        }
+        foreach ($times as $time) {
+            if (!is_string($time)
+                || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/D', $time)) {
+                return false;
+            }
+            try {
+                GoogleChatTime::parse($time);
+            } catch (\Throwable $e) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
