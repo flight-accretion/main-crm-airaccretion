@@ -374,6 +374,57 @@ class WhatCrmOutboundMessageServiceTest extends TestCase
         });
     }
 
+    /** @dataProvider providerAnswers */
+    public function test_only_an_explicit_confirmation_counts_as_accepted(array $answer, bool $accepted, ?string $code, int $stored): void
+    {
+        $this->openCustomerWindow('9876543217', 'Strict Customer');
+        Http::fake(['https://web.airaccretion.com/*' => Http::response($answer, 200)]);
+
+        $result = app(WhatCrmOutboundMessageService::class)->sendText(['number' => '9876543217', 'name' => 'Strict Customer', 'message' => 'Hello']);
+
+        $this->assertSame($accepted, $result['success']);
+        $this->assertSame($code, $result['code'] ?? null);
+        $this->assertSame($stored, DB::table('whatsapp_messages')->where('direction', 'outgoing')->count());
+        Http::assertSentCount(1);
+    }
+
+    public function providerAnswers(): array
+    {
+        return [
+            'success' => [['success' => true, 'message' => 'Message sent successfully!'], true, null, 1],
+            'refused' => [['success' => false, 'message' => 'REASON'], false, null, 0],
+            'missing success' => [['message' => 'ok'], false, WhatCrmOutboundMessageService::UNCONFIRMED, 1],
+            'legacy answer with a message ID' => [['metaResponse' => ['messages' => [['id' => 'wamid.LEGACY']]]], true, null, 1],
+        ];
+    }
+
+    /** @dataProvider mediaMessages */
+    public function test_media_uses_the_documented_request(string $type, array $expected): void
+    {
+        $this->openCustomerWindow('9876543216', 'Media Customer');
+        Http::fake(['https://web.airaccretion.com/*' => Http::response(['success' => true], 200)]);
+
+        app(WhatCrmOutboundMessageService::class)->sendMessage([
+            'number' => '9876543216', 'name' => 'Media Customer', 'message_type' => $type,
+            'media_url' => 'https://cdn.example.com/file', 'caption' => 'A caption',
+        ]);
+
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && $request->data() === [
+            'messageObject' => ['messaging_product' => 'whatsapp', 'to' => '919876543216', 'type' => $type, $type => $expected],
+        ]);
+    }
+
+    public function mediaMessages(): array
+    {
+        $link = ['link' => 'https://cdn.example.com/file'];
+
+        return [
+            'image' => ['image', $link + ['caption' => 'A caption']],
+            'video' => ['video', $link + ['caption' => 'A caption']],
+            'audio has no caption' => ['audio', $link],
+        ];
+    }
+
     private function openCustomerWindow(string $number, string $name): void
     {
         $contactId = (string) Str::uuid();

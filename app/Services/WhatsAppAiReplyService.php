@@ -367,6 +367,17 @@ class WhatsAppAiReplyService
             return $this->handoffWithoutReply($conversation, $messages, $batch, 'ai_output_invalid', 'P3');
         }
 
+        $photo = $this->productPhoto($conversation, $aiResult, $messages)
+            ?? $this->mediaAcknowledgement($conversation, $aiResult, $messages);
+        $withoutPhoto = $aiResult;
+
+        if ($photo !== null) {
+            // The CRM answers itself: the AI can neither send a photo nor see an attachment.
+            $aiResult['reply'] = $photo['text'];
+            $aiResult['reply_guard'] = ['valid' => true, 'reason' => null];
+            $aiResult['catalog_products'] = [];
+        }
+
         if (!data_get($aiResult, 'reply_guard.valid', true)) {
             Log::warning('whatsapp.ai.reply_rejected', [
                 'batch_id' => $batch->id,
@@ -391,6 +402,15 @@ class WhatsAppAiReplyService
         // keeps the conversation (mandatory triggers keep priority).
         $aiResult = $this->keepNonMandatoryHandoffWithAi($state, $aiResult, (string) optional($messages->last())->body, (string) $conversation->id);
 
+        if ($photo !== null) {
+            if (\App\Services\WhatsApp\WhatsAppSafeReplies::handoffCategory($this->canonicalHandoffReason($state, $aiResult)) === 'general') {
+                $aiResult['needs_human'] = false;
+            } else {
+                // A booking, payment, complaint or human request comes first.
+                $aiResult['reply'] = data_get($withoutPhoto, 'reply_guard.valid', true) ? ($withoutPhoto['reply'] ?? '') : '';
+            }
+        }
+
         if ($this->shouldHandoff($state, $aiResult)) {
             // One canonical reason for both the state and the AI's own signal,
             // so a booking/payment request is never treated as something else.
@@ -411,7 +431,7 @@ class WhatsAppAiReplyService
                 $closing = trim((string) ($aiResult['reply'] ?? ''));
                 $delivery = $this->claimAndDeliver(
                     $batch,
-                    $closing !== '' || !$this->handoffAcknowledgementEnabled() ? (string) ($aiResult['reply'] ?? '') : \App\Services\WhatsApp\WhatsAppSafeReplies::handoffAcknowledgement($reason, \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state))
+                    $closing !== '' || !$this->handoffAcknowledgementEnabled() ? (string) ($aiResult['reply'] ?? '') : \App\Services\WhatsApp\WhatsAppSafeReplies::handoffAcknowledgement($reason, $this->customerLanguage((string) $conversation->id, $customerText, $state))
                 );
 
                 if ($delivery === 'accepted') {
@@ -463,7 +483,7 @@ class WhatsAppAiReplyService
             // "Shared above" only when the provider confirmed the last set;
             // after an uncertain send the line claims no delivery.
             $replyText = \App\Services\WhatsApp\WhatsAppSafeReplies::resendRefused(
-                \App\Services\WhatsApp\WhatsAppSafeReplies::language($latestText, $state),
+                $this->customerLanguage((string) $conversation->id, $latestText, $state),
                 $this->resendPreviousConfirmed
             );
         }
@@ -472,8 +492,14 @@ class WhatsAppAiReplyService
             $batch,
             $replyText,
             null,
-            $plan
+            $photo === null ? $plan : null,
+            null,
+            $photo['image'] ?? null
         );
+
+        if ($delivery === 'rejected') {
+            return $this->handoffWithoutReply($conversation, $messages, $batch, 'ai_reply_rejected_unresolved_placeholder', 'P3');
+        }
 
         if ($delivery === 'blocked') {
             $this->skipBatch($batch);
@@ -512,15 +538,30 @@ class WhatsAppAiReplyService
      * Guarded outbound delivery shared by replies, closing replies and the
      * inactivity follow-up.
      *
-     * @return string accepted|blocked|not_sent|uncertain
+     * The last check before the provider: a text, caption or acknowledgement
+     * that still holds an internal token is never sent ('rejected').
+     *
+     * @param array{url: string, name: string}|null $image a verified photo; $body becomes its caption
+     * @return string accepted|blocked|not_sent|uncertain|rejected
      */
     public function claimAndDeliver(
         WhatsAppAiReplyBatch $batch,
         string $body,
         ?int $expectedActivityVersion = null,
         ?array $catalogPlan = null,
-        ?callable $sendPermitted = null
+        ?callable $sendPermitted = null,
+        ?array $image = null
     ): string {
+        if (\App\Services\WhatsApp\WhatsAppAiReplyGuardService::hasUnresolvedPlaceholder($body)) {
+            Log::error('whatsapp.ai.unresolved_placeholder_blocked', [
+                'batch_id' => $batch->id,
+                'conversation_id' => $batch->conversation_id,
+                'batch_type' => $batch->batch_type,
+            ]);
+
+            return 'rejected';
+        }
+
         if (!$this->claimSend($batch, $body, $expectedActivityVersion, $sendPermitted)) {
             return 'blocked';
         }
@@ -543,14 +584,14 @@ class WhatsAppAiReplyService
             // options names them in the text instead.
             $fallbackBody = self::catalogTextFallbackBody($body, $catalogPlan['items']);
 
-            if ($fallbackBody !== $body) {
+            if ($fallbackBody !== $body && !\App\Services\WhatsApp\WhatsAppAiReplyGuardService::hasUnresolvedPlaceholder($fallbackBody)) {
                 $body = $fallbackBody;
                 WhatsAppAiReplyBatch::query()->whereKey($batch->id)->update(['outbound_body' => $body, 'updated_at' => now()]);
             }
         }
 
         try {
-            $outboundResult = $this->outbound->sendText([
+            $message = [
                 'number' =>
                     optional($conversation->contact)->normalized_phone
                     ?: optional($conversation->contact)->raw_phone,
@@ -561,7 +602,10 @@ class WhatsAppAiReplyService
                 'agent_user_id' => null,
                 'assigned_agent_user_id' => null,
                 'assigned_agent' => null,
-            ]);
+            ];
+            $outboundResult = $image === null
+                ? $this->outbound->sendText($message)
+                : $this->outbound->sendMessage(['message_type' => 'image', 'media_url' => $image['url'], 'caption' => $body] + $message);
         } catch (\Throwable $exception) {
             // The request may or may not have reached the provider: never resend.
             $this->closeBatch(
@@ -924,7 +968,7 @@ class WhatsAppAiReplyService
                 $delivery = $this->claimAndDeliver(
                     $batch,
                     \App\Services\WhatsApp\WhatsAppSafeReplies::optOutConfirmation(
-                        \App\Services\WhatsApp\WhatsAppSafeReplies::language((string) optional($latest)->body, $this->aiState->get($conversation))
+                        $this->customerLanguage((string) $conversation->id, (string) optional($latest)->body, $this->aiState->get($conversation))
                     )
                 );
             }
@@ -1194,6 +1238,86 @@ class WhatsAppAiReplyService
         ]);
     }
 
+    /**
+     * The language of a fixed text: the customer's latest message that shows
+     * one, so a phone number or an attachment does not switch to English.
+     */
+    private function customerLanguage(string $conversationId, string $customerText, array $state): string
+    {
+        $earlier = WhatsAppMessage::query()
+            ->where('conversation_id', $conversationId)
+            ->where('direction', 'incoming')
+            ->orderByDesc('message_at')
+            ->orderByDesc('created_at')
+            ->limit(15)
+            ->pluck('body')
+            ->all();
+
+        return \App\Services\WhatsApp\WhatsAppSafeReplies::supported(
+            \App\Services\WhatsApp\CustomerLanguage::effective(array_merge([$customerText], $earlier), (string) ($state['language'] ?? ''))
+        );
+    }
+
+    /**
+     * The verified photo (or an honest "no photo") for a photo request in the
+     * new messages; null when no photo was asked for.
+     *
+     * @return array{text: string, image: ?array}|null
+     */
+    private function productPhoto(WhatsAppConversation $conversation, array $aiResult, Collection $messages): ?array
+    {
+        $photos = \App\Services\WhatsApp\ProductPhotoService::class;
+        $text = $messages->pluck('body')->filter()->implode("\n");
+
+        if (!Schema::hasTable('meta_catalog_products') || (!$photos::isRequest($text) && !$photos::acceptsOffer($conversation, $text))) {
+            return null;
+        }
+
+        try {
+            $state = $this->aiState->get($conversation);
+
+            return app($photos)->plan(
+                $conversation,
+                (array) ($aiResult['_catalog_meta'] ?? []),
+                $state,
+                $text,
+                $this->customerLanguage((string) $conversation->id, $text, $state)
+            );
+        } catch (\Throwable $exception) {
+            Log::warning('crm.whatsapp.product_photo_failed', [
+                'conversation_id' => $conversation->id,
+                'exception' => get_class($exception),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * Only attachments without a caption arrived and the draft does not ask
+     * for their content in words: the customer is told it was not read.
+     */
+    private function mediaAcknowledgement(WhatsAppConversation $conversation, array $aiResult, Collection $messages): ?array
+    {
+        $contents = $messages->map(fn ($message) => \App\Services\WhatsApp\InboundMessageContent::of($message));
+
+        if (
+            $contents->isEmpty()
+            || $contents->contains(fn ($content) => $content['body'] !== null || !in_array($content['type'], ['image', 'video', 'audio', 'voice', 'document'], true))
+            || (data_get($aiResult, 'reply_guard.valid', true)
+                && preg_match('/\b(?:type|typing|write|text|likh\w*)\b|लिख|टाइप/iu', (string) ($aiResult['reply'] ?? '')) === 1)
+        ) {
+            return null;
+        }
+
+        return [
+            'text' => \App\Services\WhatsApp\WhatsAppSafeReplies::mediaReceived(
+                $this->customerLanguage((string) $conversation->id, '', $this->aiState->get($conversation))
+            ),
+            'image' => null,
+        ];
+    }
+
     private function latestCustomerText(WhatsAppConversation $conversation): string
     {
         return (string) WhatsAppMessage::query()
@@ -1327,7 +1451,7 @@ class WhatsAppAiReplyService
         if ($reply === '' || \App\Services\WhatsApp\WhatsAppSafeReplies::announcesHandoff($reply)) {
             // The draft was written as a handoff closing: a fixed reply that
             // keeps helping goes instead.
-            $language = \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state);
+            $language = $this->customerLanguage($conversationId, $customerText, $state);
             $aiResult['reply'] = match ($topic) {
                 'availability' => \App\Services\WhatsApp\WhatsAppSafeReplies::availabilityFallback($language, !empty($aiResult['catalog_products'])),
                 'price' => \App\Services\WhatsApp\WhatsAppSafeReplies::priceKeepHelping($language),
@@ -1496,14 +1620,14 @@ class WhatsAppAiReplyService
             $state = $conversation ? $this->aiState->get($conversation) : [];
             $text = \App\Services\WhatsApp\WhatsAppSafeReplies::handoffAcknowledgement(
                 $reason,
-                \App\Services\WhatsApp\WhatsAppSafeReplies::language($customerText, $state)
+                $this->customerLanguage($conversationId, $customerText, $state)
             );
 
             $delivery = $this->claimAndDeliver($batch, $text, null, null, $permitted);
 
             if ($delivery === 'accepted') {
                 $this->closeBatch($batch, 'sent', null);
-            } elseif ($delivery === 'blocked') {
+            } elseif (in_array($delivery, ['blocked', 'rejected'], true)) {
                 $this->closeBatch($batch, 'skipped', 'Handoff acknowledgement not permitted.');
             }
 

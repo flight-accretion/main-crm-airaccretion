@@ -282,6 +282,9 @@ class AiKnowledgeDrivePostgresTest extends IsolatedWave2PostgresTestCase
             $index = $this->actingAs($user)->get(route('admin.ai-knowledge.index'))->assertOk();
             $this->assertStringContainsString('no-store', (string) $index->headers->get('Cache-Control'));
             $index->assertSee('data-ai-knowledge-review', false)->assertSee('Cancellation policy');
+            // The direct mapping link is for the Owner and Super Admin; an Admin keeps page access.
+            $slug === 'admin' ? $index->assertDontSee('AI Knowledge Mapping') : $index->assertSee('AI Knowledge Mapping');
+            $this->actingAs($user)->get(route('admin.ai-knowledge.pages'))->assertOk();
             $this->actingAs($user)->get(route('admin.ai-knowledge.show', $item))->assertOk()
                 ->assertSee('data-ai-knowledge-decision', false)->assertSee('Cancellation: full refund if cancelled 48 hours before departure.');
         }

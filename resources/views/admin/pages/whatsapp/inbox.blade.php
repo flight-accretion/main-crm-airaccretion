@@ -1134,7 +1134,11 @@
                                     </a>
                                 </div>
                             `
-                            : '';
+                            : message.inline_media && ['audio', 'video'].includes(message.message_type) && message.media_url
+                                ? `<div class="mt-2"><${message.message_type} controls preload="none" class="max-w-xs" src="${escapeHtml(message.media_url)}"></${message.message_type}></div>`
+                                : message.inline_media && message.message_type === 'document' && message.media_url
+                                    ? `<div class="mt-2"><a href="${escapeHtml(message.media_url)}" target="_blank" rel="noopener noreferrer">Open ${escapeHtml(message.media_file_name || 'document')}</a></div>`
+                                    : '';
 
                         return `
                             <div class="wa-message-row${outgoingClass}" data-message-id="${escapeHtml(message.id)}">

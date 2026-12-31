@@ -158,6 +158,35 @@ class CatalogChoiceResolver
         return $left !== [];
     }
 
+    /** "Bay Star Yacht in Goa, 10 Guests" as people write it: "Bay Star Yacht". */
+    public static function shortName(string $name): string
+    {
+        $name = (string) preg_replace('/\s*\([^)]*\)\s*$/u', '', explode(',', $name)[0]);
+        $short = trim((string) preg_replace('/\s+in\s+[\p{L} ]+$/iu', '', $name));
+
+        return $short !== '' ? $short : trim($name);
+    }
+
+    /** Items the text names by their distinctive words. */
+    public function named(string $text, Collection $items): Collection
+    {
+        // "Yacht" is in most names and points at none of them.
+        $shared = $items->flatMap(fn (MetaCatalogProduct $item) => $this->tokens((string) $item->name))->countBy()->filter(fn ($count) => $count > 1)->keys();
+        $text = mb_strtolower($text);
+
+        foreach ($shared as $word) {
+            $text = (string) preg_replace('/(?<![\p{L}\p{N}])'.preg_quote((string) $word, '/').'(?![\p{L}\p{N}])/u', ' ', $text);
+        }
+
+        return $this->byName($text, $items);
+    }
+
+    /** The item a text points at by its place in the list ("the second one"). */
+    public function atPosition(string $text, Collection $items): ?MetaCatalogProduct
+    {
+        return $this->byPosition(mb_strtolower($text), $items);
+    }
+
     private function byPosition(string $text, Collection $latest): ?MetaCatalogProduct
     {
         if ($latest->isEmpty()) {

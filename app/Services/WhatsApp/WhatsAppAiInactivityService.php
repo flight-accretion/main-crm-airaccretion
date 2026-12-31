@@ -227,6 +227,12 @@ class WhatsAppAiInactivityService
             return 'sent';
         }
 
+        if ($delivery === 'rejected') {
+            $this->closeBatch($batch, 'skipped', 'Follow-up rejected: unresolved_placeholder');
+
+            return 'skipped';
+        }
+
         if ($delivery === 'blocked') {
             $this->closeBatch($batch, 'skipped', 'Follow-up blocked by ownership, kill switch or new customer activity.');
 

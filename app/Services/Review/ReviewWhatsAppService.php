@@ -47,7 +47,9 @@ class ReviewWhatsAppService
 
             $this->attachConversation($review, $result);
 
-            return (bool) ($result['success'] ?? false);
+            // An unconfirmed message may have been delivered: it is not sent again.
+            return (bool) ($result['success'] ?? false)
+                || ($result['code'] ?? null) === \App\Services\WhatCrmOutboundMessageService::UNCONFIRMED;
         } catch (\Throwable $e) {
             Log::error('Review WhatsApp text send failed', [
                 'review_id' => $review->id,

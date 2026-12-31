@@ -50,6 +50,56 @@ return [
         'candidate_limit' => (int) env('AI_KNOWLEDGE_RETRIEVAL_CANDIDATE_LIMIT', 200),
     ],
 
+    // Owner-approved rules that map a website page to a CRM product by its
+    // address (KnowledgePageRules). Used only when the website index, the Meta
+    // Catalog and a reviewed page decision say nothing about the page.
+    'page_rules' => [
+        'host' => 'accretionaviation.com',
+        // General articles compare services; they describe no single product.
+        'excluded_folders' => ['blog'],
+
+        // One CRM product (exact products.product name) with a page per city.
+        // nationwide: operates Pan India (Owner decision, 2026-12-30), so a city
+        // without a page is still served. Facts stay with their page's city.
+        'services' => [
+            'air_ambulance' => ['product' => 'Air Ambulance', 'nationwide' => true],
+            'aircraft_charter' => ['product' => 'Private Plane Charters', 'nationwide' => true],
+            'helicopter_charter' => ['product' => 'Helicopter Charters', 'nationwide' => true],
+            'commercial_plane_ambulance' => ['product' => 'Commercial Plane Ambulance'],
+            'train_ambulance' => ['product' => 'Train Ambulance'],
+            'ground_ambulance' => ['product' => 'Ground Ambulance'],
+        ],
+
+        // First folder (or file name) of the page address => service above.
+        'service_folders' => [
+            'air-ambulance' => 'air_ambulance',
+            'medical-air-transport' => 'commercial_plane_ambulance',
+            'train-ambulance-services-india' => 'train_ambulance',
+            'private-charter-plane' => 'aircraft_charter',
+            'private-charter-plane-india' => 'aircraft_charter',
+            'private-jet-charter-india' => 'aircraft_charter',
+            'private-jet-mumbai' => 'aircraft_charter',
+            'private-jets-in-india' => 'aircraft_charter',
+            'private-plane-india' => 'aircraft_charter',
+            'private-helicopter-charter-india' => 'helicopter_charter',
+            'private-helicopter-service-india' => 'helicopter_charter',
+        ],
+
+        // Location products whose folder has no Meta Catalog items; the others
+        // come from meta_catalog.url_folder_map.
+        'location_folders' => [
+            'sightseeing-plane-ahmedabad' => ['product' => 'Private Plane Joyride Ahmedabad', 'cities' => ['ahmedabad', 'mundra']],
+        ],
+
+        // Other names a page may give the product's own location.
+        'nearby_places' => [
+            'Yacht in Goa' => ['panaji', 'panjim', 'mandovi'],
+            'Chardham Yatra by Helicopter' => ['dehradun', 'yamunotri', 'gangotri', 'kedarnath', 'badrinath', 'uttarakhand'],
+            'Do Dham Yatra by Helicopter' => ['dehradun', 'kedarnath', 'badrinath', 'uttarakhand'],
+            'Vaishnodevi Yatra' => ['jammu'],
+        ],
+    ],
+
     // Website Catalog API index used for deterministic mapping during sync.
     'website_index' => [
         'limit_per_type' => (int) env('AI_KNOWLEDGE_WEBSITE_INDEX_LIMIT_PER_TYPE', 50),

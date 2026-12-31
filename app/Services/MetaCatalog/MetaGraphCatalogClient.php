@@ -46,7 +46,25 @@ class MetaGraphCatalogClient
         return ['data' => $data, 'after' => is_string($next) && $next !== '' ? $next : null];
     }
 
-    private function get(string $path, array $query): array
+    /**
+     * Meta's own JPEG copies of one product's catalog image (signed links,
+     * valid for some days). WhatsApp does not accept the WebP originals.
+     * One short attempt: a customer is waiting for the reply.
+     *
+     * @return string[]
+     */
+    public function productImageUrls(string $metaProductId, string $retailerId): array
+    {
+        $product = $this->get($this->path($metaProductId), ['fields' => 'id,retailer_id,image_cdn_urls'], 1, 8);
+
+        if ((string) ($product['retailer_id'] ?? '') !== $retailerId) {
+            return [];
+        }
+
+        return array_values(array_filter(array_column((array) ($product['image_cdn_urls'] ?? []), 'value'), 'is_string'));
+    }
+
+    private function get(string $path, array $query, ?int $attempts = null, ?int $timeout = null): array
     {
         $token = trim((string) config('meta_catalog.access_token'));
 
@@ -57,8 +75,8 @@ class MetaGraphCatalogClient
         $url = rtrim((string) config('meta_catalog.graph_base_url', 'https://graph.facebook.com'), '/')
             .'/'.trim((string) config('meta_catalog.graph_api_version', 'v27.0'), '/')
             .'/'.ltrim($path, '/');
-        $attempts = max(1, (int) config('meta_catalog.retries', 3));
-        $timeout = max(5, (int) config('meta_catalog.timeout_seconds', 20));
+        $attempts = $attempts ?? max(1, (int) config('meta_catalog.retries', 3));
+        $timeout = $timeout ?? max(5, (int) config('meta_catalog.timeout_seconds', 20));
 
         for ($attempt = 1; ; $attempt++) {
             try {

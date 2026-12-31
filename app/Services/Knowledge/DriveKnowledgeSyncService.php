@@ -5,6 +5,7 @@ namespace App\Services\Knowledge;
 use App\Models\AiKnowledgeItem;
 use App\Models\AiKnowledgeRevision;
 use App\Models\AiKnowledgeSource;
+use App\Models\Product;
 use App\Services\AiKnowledgeValidationService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -355,7 +356,16 @@ class DriveKnowledgeSyncService
             $status = ['status' => AiKnowledgeItem::STATUS_PENDING_REVIEW, 'reason' => (string) data_get($existing->metadata, 'status_reason', 'review_required')];
         }
 
-        $cityStated = is_string($item['city'] ?? null) && trim($item['city']) !== '';
+        // A person approved this exact text for this product: a corrected place
+        // label does not send it back to review.
+        $approvedByReviewer = $sameText && $existing->reviewed_by && $existing->approval_status === AiKnowledgeItem::STATUS_APPROVED
+            && $mapping['mapping_status'] === AiKnowledgeItem::MAPPING_MAPPED && (string) $existing->product_id === (string) $mapping['product_id'];
+
+        if ($approvedByReviewer) {
+            $status = ['status' => AiKnowledgeItem::STATUS_APPROVED, 'reason' => 'reviewer_decision_kept'];
+        }
+
+        $cityStated = is_string($item['city'] ?? null) && trim($item['city']) !== '' && !($mapping['replaces_city'] ?? false);
         $metadata = [
             'service_name' => is_string(data_get($item, 'metadata.service_name')) ? data_get($item, 'metadata.service_name') : null,
             'product_name' => is_string(data_get($item, 'metadata.product_name')) ? data_get($item, 'metadata.product_name') : null,
@@ -442,7 +452,7 @@ class DriveKnowledgeSyncService
             // Only the mapping changed: a later verification of this same page
             // version stays valid.
             'verified_at' => $sameEvidence ? $this->later($existing->verified_at, $document['fetched_at']) : $document['fetched_at'],
-        ], $reviewerDecision ? [] : [
+        ], $reviewerDecision || $approvedByReviewer ? [] : [
             'reviewed_by' => null,
             'reviewed_at' => null,
             'review_note' => null,
@@ -519,6 +529,7 @@ class DriveKnowledgeSyncService
             }
 
             $after = $published();
+            $summary = $this->mappingSummary();
         } finally {
             $dryRun && DB::rollBack();
         }
@@ -531,6 +542,26 @@ class DriveKnowledgeSyncService
             'needs_drive_document' => $needsDocument,
             'published_product_items_before' => $before,
             'published_product_items_after' => $after,
+        ] + $summary;
+    }
+
+    /** Published facts per CRM product, and why service/product facts are still pending. */
+    private function mappingSummary(): array
+    {
+        $items = fn () => AiKnowledgeItem::query()->whereIn('knowledge_type', ['service', 'product'])
+            ->whereHas('source', fn ($query) => $query->where('provider', AiKnowledgeSource::PROVIDER_GOOGLE_DRIVE));
+        $names = Product::query()->pluck('product', 'id');
+
+        return [
+            'published_by_product' => $items()->published()->where('mapping_status', AiKnowledgeItem::MAPPING_MAPPED)
+                ->selectRaw('product_id, count(*) as total')->groupBy('product_id')->pluck('total', 'product_id')
+                ->mapWithKeys(fn ($total, $id) => [(string) ($names[$id] ?? $id) => (int) $total])->sortDesc()->all(),
+            'pending_by_reason' => $items()->whereIn('approval_status', [AiKnowledgeItem::STATUS_PENDING_MAPPING, AiKnowledgeItem::STATUS_PENDING_REVIEW])
+                ->get(['mapping_status', 'metadata'])
+                ->countBy(fn ($item) => $item->mapping_status === AiKnowledgeItem::MAPPING_MAPPED
+                    ? (string) data_get($item->metadata, 'status_reason', 'review_required')
+                    : (string) (((array) data_get($item->metadata, 'mapping_notes', []))[0] ?? 'mapping_'.$item->mapping_status))
+                ->sortDesc()->all(),
         ];
     }
 
