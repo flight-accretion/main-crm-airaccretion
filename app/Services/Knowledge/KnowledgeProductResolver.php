@@ -24,6 +24,9 @@ use Illuminate\Support\Facades\Schema;
  * A page mapping a reviewer confirmed (KnowledgePageMappingService) does the
  * same. Service and city are used only to reject such a link.
  *
+ * Only when none of these knows the page, an owner-approved address rule
+ * (KnowledgePageRules) decides, unless a reviewer withdrew that page's mapping.
+ *
  * Scope levels: company (global), service (website service type), location
  * (service type in one website location), product (one website service product).
  */
@@ -46,14 +49,27 @@ class KnowledgeProductResolver
         'private_aircraft_charter' => 'plane',
     ];
 
+    /** One spelling per place; the website, the staging documents and customers use both. */
+    private const PLACE_NAMES = [
+        'bengaluru' => 'bangalore', 'allahabad' => 'prayagraj', 'cochin' => 'kochi', 'calicut' => 'kozhikode', 'bhatinda' => 'bathinda',
+        'nasik' => 'nashik', 'mysore' => 'mysuru', 'trivandrum' => 'thiruvananthapuram', 'mangaluru' => 'mangalore', 'hubballi' => 'hubli',
+        'trichy' => 'tiruchirappalli', 'thoothukudi' => 'tuticorin', 'pondicherry' => 'puducherry', 'vizag' => 'visakhapatnam', 'baroda' => 'vadodara',
+        'belgaum' => 'belagavi', 'gulbarga' => 'kalaburagi', 'kalaburgi' => 'kalaburagi', 'kadapa' => 'cuddapah', 'ayodhya' => 'faizabad',
+        'bombay' => 'mumbai', 'calcutta' => 'kolkata', 'madras' => 'chennai', 'gurgaon' => 'gurugram', 'banaras' => 'varanasi', 'benares' => 'varanasi',
+        'simla' => 'shimla', 'guwhati' => 'guwahati',
+    ];
+
     private WebsiteCatalogIndex $index;
+
+    private KnowledgePageRules $rules;
 
     /** @var array<string, array<int, MetaCatalogProduct>>|null catalog items by canonical URL */
     private ?array $catalogByUrl = null;
 
-    public function __construct(WebsiteCatalogIndex $index)
+    public function __construct(WebsiteCatalogIndex $index, KnowledgePageRules $rules)
     {
         $this->index = $index;
+        $this->rules = $rules;
     }
 
     /**
@@ -134,10 +150,10 @@ class KnowledgeProductResolver
         ];
     }
 
-    /** Whether a mapping came from the catalog URL or an owner-confirmed page. */
+    /** Whether a mapping came from the page itself: catalog URL, reviewed page or approved rule. */
     public static function isLinkedByPage(array $mapping): bool
     {
-        return array_intersect([self::NOTE_CATALOG_URL, self::NOTE_SOURCE_PAGE], (array) ($mapping['notes'] ?? [])) !== [];
+        return array_intersect([self::NOTE_CATALOG_URL, self::NOTE_SOURCE_PAGE, KnowledgePageRules::NOTE], (array) ($mapping['notes'] ?? [])) !== [];
     }
 
     /**
@@ -181,8 +197,19 @@ class KnowledgeProductResolver
             $notes[] = self::NOTE_SOURCE_PAGE;
         }
 
+        $nearby = [];
+
         if ($productIds->isEmpty()) {
-            return null;
+            $rule = $this->pageMappingWithdrawn($url) ? null : $this->rules->forPage($url, $item);
+
+            if ($rule === null || isset($rule['mapping_status'])) {
+                return $rule;
+            }
+
+            $productIds = collect([$rule['product_id']]);
+            $cities = collect($rule['cities']);
+            $nearby = $rule['nearby'];
+            $notes[] = KnowledgePageRules::NOTE;
         }
 
         if ($productIds->count() !== 1) {
@@ -214,7 +241,29 @@ class KnowledgeProductResolver
         $cities = $cities->map(fn ($city) => self::place($city))->filter()->unique()->values();
         $itemCity = self::place($item['city'] ?? null);
 
-        if ($itemCity !== '' && $cities->isNotEmpty() && !$cities->contains(fn ($city) => self::samePlace($city, $itemCity))) {
+        // A service with one page per city: the page's own city keeps the fact in
+        // place. It never decides whether the service is offered elsewhere.
+        if ($this->rules->isPageServiceProduct($product)) {
+            $page = $this->rules->pagePlaces($url);
+            $cities = collect(KnowledgePageRules::withoutCountry($cities->all()));
+            $places = $cities->merge($page['places'])->unique()->values();
+            $placeNotes = KnowledgePageRules::placeNotes($page['places'], $page['route']);
+            // The address is verified; the city label was read from the page text.
+            $foreignCity = $itemCity !== '' && $places->isNotEmpty() && !$places->contains(fn ($place) => self::samePlace($place, $itemCity));
+            $pageCity = $places->count() === 1 ? mb_convert_case($places[0], MB_CASE_TITLE, 'UTF-8') : null;
+
+            return $this->differentService($item, $product) ? $conflict('catalog_service_conflict') : array_merge($websiteIds, [
+                'mapping_status' => AiKnowledgeItem::MAPPING_MAPPED,
+                'scope_level' => 'product',
+                'product_id' => (string) $product->id,
+                'website_product_slug' => null,
+                'city' => $pageCity,
+                'replaces_city' => $foreignCity,
+                'notes' => array_merge($notes, $placeNotes, $cities->map(fn ($city) => 'city:'.$city)->all()),
+            ]);
+        }
+
+        if ($itemCity !== '' && $cities->isNotEmpty() && !$cities->concat($nearby)->contains(fn ($city) => self::samePlace($city, $itemCity))) {
             return $conflict('catalog_location_conflict');
         }
 
@@ -297,6 +346,15 @@ class KnowledgeProductResolver
         ];
     }
 
+    /** A reviewer said this page is not that product: no rule may map it again. */
+    private function pageMappingWithdrawn(string $url): bool
+    {
+        return AiKnowledgeItem::query()
+            ->where('item_key', KnowledgePageMappingService::key($url))
+            ->where('approval_status', AiKnowledgeItem::STATUS_RETIRED)
+            ->exists();
+    }
+
     private function differentService(array $item, Product $product): bool
     {
         $label = data_get($item, 'metadata.service_name') ?: data_get($item, 'metadata.product_name');
@@ -320,12 +378,16 @@ class KnowledgeProductResolver
         return $left !== null && $right !== null && $left !== $right;
     }
 
-    /** Comparable form of a city: lower case, Hindi names in Latin, one spelling of Bangalore. */
+    /** Comparable form of a city: lower case, Hindi names in Latin, one spelling per place. */
     public static function place($value): string
     {
         $value = is_string($value) ? WhatsAppHindiTerms::withLatin($value, true) : '';
 
-        return str_replace('bengaluru', 'bangalore', mb_strtolower(trim(preg_replace('/\s+/u', ' ', $value) ?? '')));
+        return preg_replace_callback(
+            '/(?<![\p{L}\p{N}])(?:'.implode('|', array_keys(self::PLACE_NAMES)).')(?![\p{L}\p{N}])/u',
+            fn ($match) => self::PLACE_NAMES[$match[0]],
+            mb_strtolower(trim(preg_replace('/\s+/u', ' ', $value) ?? ''))
+        ) ?? '';
     }
 
     /** "goa" and "panjim, goa" are the same place; "goa" and "goalpara" are not. */

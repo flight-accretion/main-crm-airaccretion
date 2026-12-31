@@ -1114,10 +1114,20 @@
                         @endif
 
                         @if ($userType === UserType::SUPER_ADMIN || $canAccess($userType, $adminRoles))
-                            <li class="slide {{ Route::is('admin.ai-knowledge.*') ? 'active' : '' }}">
+                            <li class="slide {{ Route::is('admin.ai-knowledge.*') && !Route::is('admin.ai-knowledge.pages') ? 'active' : '' }}">
                                 <a href="{{ route('admin.ai-knowledge.index') }}" class="side-menu__item">
                                     <i class="ri-book-open-line side-menu__icon"></i>
                                     <span class="side-menu__label">AI Knowledge Review</span>
+                                </a>
+                            </li>
+                        @endif
+
+                        {{-- $userType is Super Admin for a real Super Admin and for the Owner. --}}
+                        @if ($userType === UserType::SUPER_ADMIN)
+                            <li class="slide {{ Route::is('admin.ai-knowledge.pages') ? 'active' : '' }}">
+                                <a href="{{ route('admin.ai-knowledge.pages') }}" class="side-menu__item">
+                                    <i class="ri-links-line side-menu__icon"></i>
+                                    <span class="side-menu__label">AI Knowledge Mapping</span>
                                 </a>
                             </li>
                         @endif

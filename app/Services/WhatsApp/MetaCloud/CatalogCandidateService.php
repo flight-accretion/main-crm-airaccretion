@@ -90,6 +90,15 @@ class CatalogCandidateService
             $items = $items->sortBy(fn (MetaCatalogProduct $item) => (int) $item->website_service_product_id === $websiteProductId ? 0 : 1)->values();
         }
 
+        // The lowest price among everything that fits, not only the options shown.
+        $priced = $items->filter(fn (MetaCatalogProduct $item) => (int) $this->priceMinor($item) > 0)->sortBy(fn (MetaCatalogProduct $item) => $this->priceMinor($item))->values();
+        $lowest = $priced->filter(fn (MetaCatalogProduct $item) => $this->priceMinor($item) === $this->priceMinor($priced->first()))->take(3)
+            ->map(fn (MetaCatalogProduct $item) => ['name' => (string) $item->name, 'price_minor' => $this->priceMinor($item)])->values()->all();
+
+        if ($priced->isNotEmpty() && self::meansCheapest((string) $customerText)) {
+            $items = $priced->concat($items->diff($priced))->values();
+        }
+
         $items = $items->take(max(1, (int) config('meta_whatsapp.catalog.max_candidates', 8)))->values();
 
         if ($items->isEmpty()) {
@@ -117,6 +126,8 @@ class CatalogCandidateService
                 // How far above the stated budget (paise); rendered only from
                 // {{catalog_budget_gap:K1}}, never typed by the AI.
                 'budget_gap_minor' => $comparable && $price !== null && $price > $budget ? $price - $budget : null,
+                // The catalog itself says the price is for the whole boat or aircraft.
+                'whole_price' => preg_match('/\bprice\b[^.\n]{0,40}\b(?:whole|entire|full)\s+(?:boat|yacht|vessel|aircraft|helicopter|group)\b/iu', (string) $item->description) === 1,
             ];
             $capacity = $this->capacity($item);
             $details = $this->text((string) $item->description, 140);
@@ -145,7 +156,14 @@ class CatalogCandidateService
             'locations' => $locations,
             'excluded' => $excluded,
             'refs' => $refs,
+            'lowest' => $lowest,
         ]];
+    }
+
+    /** "Which one is cheapest?", "sabse sasta", "सबसे सस्ती". */
+    public static function meansCheapest(string $text): bool
+    {
+        return preg_match('/\b(?:cheapest|lowest[ -](?:price|priced|cost|rate)|least expensive|most affordable|sab\s?se\s+(?:sasta|sasti|saste|kam))\b|सबसे\s+(?:सस्त|कम)/iu', $text) === 1;
     }
 
     /**

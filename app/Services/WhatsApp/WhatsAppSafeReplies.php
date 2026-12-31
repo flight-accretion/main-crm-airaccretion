@@ -16,12 +16,6 @@ class WhatsAppSafeReplies
 
     public const LANG_HINGLISH = 'hinglish';
 
-    private const HINGLISH_WORDS = [
-        'hai', 'hain', 'chahiye', 'kya', 'aap', 'aapka', 'mujhe', 'humein', 'hume', 'ke liye', 'bhejo', 'bhej',
-        'kitna', 'kitne', 'karna', 'karni', 'nahi', 'nahin', 'kab', 'kaise', 'log', 'logon', 'mein', 'acha', 'accha',
-        'theek', 'thik', 'batao', 'bataye', 'dena', 'chalega', 'lena', 'lenge', 'karo', 'kariye',
-    ];
-
     private const HANDOFF = [
         'urgent' => [
             self::LANG_EN => 'We have alerted our air ambulance team and a specialist will contact you as quickly as possible. In a medical emergency, please also contact local emergency services.',
@@ -135,29 +129,75 @@ class WhatsAppSafeReplies
      */
     public static function language(?string $customerText, array $state = []): string
     {
-        $text = mb_strtolower(trim((string) $customerText));
+        return self::supported(CustomerLanguage::effective([$customerText], (string) ($state['language'] ?? '')));
+    }
 
-        if (preg_match('/\p{Devanagari}/u', $text) === 1) {
-            return self::LANG_HI;
+    /** The fixed texts exist in three languages; any other customer gets English. */
+    public static function supported(string $language): string
+    {
+        return in_array($language, [self::LANG_HI, self::LANG_HINGLISH], true) ? $language : self::LANG_EN;
+    }
+
+    /**
+     * Verified prices given by the CRM when the AI's own draft could not be
+     * used. The basis is not claimed: the catalog does not state it.
+     *
+     * @param array<int, array{name: string, price: string}> $options
+     */
+    public static function verifiedPrices(string $language, array $options, bool $lowest = false): string
+    {
+        $list = implode("\n", array_map(fn ($option) => '• *'.$option['name'].'*: '.$option['price'], $options));
+
+        return match ($language) {
+            self::LANG_HI => ($lowest ? 'सबसे कम कीमत यह है:' : 'कीमत यह है:')."\n".$list."\nकीमत में क्या शामिल है और उपलब्धता, बुकिंग से पहले हमारी टीम कन्फर्म करती है। आपको कौन सा विकल्प पसंद है?",
+            self::LANG_HINGLISH => ($lowest ? 'Sabse kam price ye hai:' : 'Price ye hai:')."\n".$list."\nPrice mein kya included hai aur availability, booking se pehle hamari team confirm karti hai. Aapko kaunsa option pasand hai?",
+            default => ($lowest ? 'The lowest price is:' : 'Here is the current price:')."\n".$list."\nOur team confirms what is included and the availability before booking. Which option do you prefer?",
+        };
+    }
+
+    /** An attachment without words: received, not seen, and what is needed instead. */
+    public static function mediaReceived(string $language): string
+    {
+        return match ($language) {
+            self::LANG_HI => 'आपकी फ़ाइल मिल गई, धन्यवाद। मैं इसे यहाँ देख या सुन नहीं सकता। कृपया ज़रूरी जानकारी लिखकर भेज दीजिए।',
+            self::LANG_HINGLISH => 'Aapki file mil gayi, thank you. Main ise yahan dekh ya sun nahi sakta. Please zaroori details type karke bhej dijiye.',
+            default => 'Thank you, I received your file. I cannot open or listen to it here, so please type the key details for me.',
+        };
+    }
+
+    private const QUOTE_FIELDS = [
+        'service_family' => ['the service and the city', 'सेवा और शहर', 'kaunsi service aur city'],
+        'origin' => ['the starting city', 'कहाँ से', 'starting city'],
+        'destination' => ['the destination', 'कहाँ तक', 'destination'],
+        'city' => ['the city', 'शहर', 'city'],
+        'date' => ['the date', 'तारीख', 'date'],
+        'passengers' => ['the number of people', 'लोगों की संख्या', 'kitne log'],
+        'patient_location' => ['where the patient is now', 'मरीज़ अभी कहाँ हैं', 'patient abhi kahan hai'],
+        'date_or_urgency' => ['when it is needed', 'कब चाहिए', 'kab chahiye'],
+        'product_name' => ['which yatra or package', 'कौन सी यात्रा या पैकेज', 'kaunsi yatra ya package'],
+    ];
+
+    /**
+     * No verified price exists: says so and asks for what a quotation needs.
+     *
+     * @param string[] $missing required fields the customer has not given
+     */
+    public static function quotationDetails(string $language, array $missing): ?string
+    {
+        $column = $language === self::LANG_HI ? 1 : ($language === self::LANG_HINGLISH ? 2 : 0);
+        $fields = array_slice(array_values(array_filter(array_map(fn ($field) => self::QUOTE_FIELDS[$field][$column] ?? null, $missing))), 0, 3);
+
+        if ($fields === []) {
+            return null;
         }
 
-        foreach (self::HINGLISH_WORDS as $word) {
-            if (preg_match('/(?<![\p{L}])'.preg_quote($word, '/').'(?![\p{L}])/u', $text) === 1) {
-                return self::LANG_HINGLISH;
-            }
-        }
+        $list = implode(', ', $fields);
 
-        $stated = mb_strtolower(trim((string) ($state['language'] ?? '')));
-
-        if ($text === '' && in_array($stated, ['hi', 'hindi'], true)) {
-            return self::LANG_HI;
-        }
-
-        if ($text === '' && in_array($stated, ['hinglish', 'roman hindi', 'hi-latn'], true)) {
-            return self::LANG_HINGLISH;
-        }
-
-        return self::LANG_EN;
+        return match ($language) {
+            self::LANG_HI => 'इसकी सही कीमत आपकी ज़रूरत के अनुसार हमारी टीम बताती है। कृपया बताइए: '.$list.'।',
+            self::LANG_HINGLISH => 'Iska exact price aapki requirement ke hisaab se hamari team batati hai. Please ye bataiye: '.$list.'.',
+            default => 'The exact price for this is prepared by our team for your requirement. Please share: '.$list.'.',
+        };
     }
 
     /**

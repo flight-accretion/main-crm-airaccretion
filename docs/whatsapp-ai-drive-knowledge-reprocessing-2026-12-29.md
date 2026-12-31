@@ -2,6 +2,8 @@
 
 For the person deploying the CRM and the Owner or Admin who reviews pages. The container is `main-crm-app`, as in the deploy workflow. No new migration is needed. Nothing here writes to Google Drive, n8n, Meta or the website, or sends a WhatsApp message.
 
+> **Update 2026-12-30: pages now map automatically.** Approved address rules map every service page, so section 5 is only for genuine exceptions. The report in section 1 does not know these rules: use the dry run in section 3 for the real numbers.
+
 ## 1. Before deployment: read-only report
 
 Runs against the CRM version already in production. It uses a READ ONLY transaction and prints to your terminal; nothing is copied into the container. The script is in this repository, not in the image: run the command from a folder on the server that holds a copy of it.
@@ -39,7 +41,9 @@ docker exec main-crm-app php artisan ai:sync-drive-knowledge --remap
 ```
 
 * Check that the catalog still has 137 mapped items before the remap.
-* The dry run rolls everything back. Continue only if `published_product_items_after` is plausible (at most 343).
+* The dry run rolls everything back. Read `published_by_product` (facts per CRM product) and `pending_by_reason` (why the others wait). Continue only if every service you expect is listed and `published_product_items_after` is not below `published_product_items_before`.
+* A service missing from `published_by_product` usually means its CRM product has another name in production. Compare `products.product` with `ai_knowledge.page_rules` and `meta_catalog.url_folder_map`.
+* Running the remap again changes nothing. Later Drive imports use the same rules by themselves.
 * The remap reads the stored text, not Google Drive. Normal validation, city, service and review rules apply. Rejected, retired, company-wide and policy items are not published by it.
 * If it prints "already running", the scheduled sync holds the lock; repeat it later.
 * If `needs_drive_document` is above 0, process those pages with `ai:sync-drive-knowledge --file=<external_file_name> --force`.
@@ -68,7 +72,9 @@ SELECT count(*) FROM ai_knowledge_items WHERE is_active AND verified_at < now() 
 2. From an internal number, ask about one published product, for example where to report for a Goa yacht.
 3. The log must show `crm.ai_knowledge.retrieval` with `selected` above 0, and the reply must state a fact from that page. Only then is product knowledge live.
 
-## 5. Map the remaining pages (Owner or Admin, no deployment)
+## 5. Exceptions only: map a page by hand (Owner or Admin, no deployment)
+
+City pages of air ambulance, charters and the other services do not belong here. Use this for a page the rules leave open: its address and its text disagree, it fits two products, or it describes a service without a CRM product. The Owner and Super Admin have a direct sidebar link, **AI Knowledge Mapping**.
 
 1. Open **WhatsApp AI knowledge review**, then **Map website pages to CRM products** (`/admin/ai-knowledge/pages`). Pages with the most items come first.
 2. Open the page. If it describes one CRM product, choose that product and enter every place it serves, for example `bagdogra, gangtok`. A suggestion is only a hint.

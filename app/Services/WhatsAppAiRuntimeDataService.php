@@ -114,7 +114,7 @@ class WhatsAppAiRuntimeDataService
             $this->websiteProductAiNotes(
                 $lead,
                 $products,
-                $knowledgeState
+                $knowledgeState + ['earlier_service_message' => $this->earlierServiceMessage($contextMessages, $messages)]
             );
 
         $websiteCatalogData =
@@ -637,10 +637,11 @@ class WhatsAppAiRuntimeDataService
         $retrieval = app(\App\Services\Knowledge\KnowledgeRetrievalService::class)
             ->retrieve($knowledgeProducts, $retrievalState);
 
-        // No product knowledge fits this enquiry: say where the service is on record.
+        // Where the service operates: Pan India, or the places on record when no
+        // product knowledge fits this enquiry.
         $productKnowledge = collect($retrieval['items'])->contains('mapping_status', \App\Models\AiKnowledgeItem::MAPPING_MAPPED);
 
-        if ($selectedProducts->isEmpty() && !$productKnowledge && ($note = $selector->locationNote($products, $state)) !== null) {
+        if ($selectedProducts->isEmpty() && ($note = $selector->locationNote($products, $state, $productKnowledge, collect($retrieval['items'])->contains(fn ($item) => $item['places'] !== []))) !== null) {
             $retrieval['text'] = trim(($retrieval['text'] ?? '').PHP_EOL.PHP_EOL.$note);
         }
     }
@@ -926,6 +927,18 @@ class WhatsAppAiRuntimeDataService
                 );
             })
             ->implode(PHP_EOL);
+    }
+
+    /** The customer's latest earlier message that names a service, for follow-up questions. */
+    private function earlierServiceMessage(?Collection $contextMessages, Collection $messages): ?string
+    {
+        $rules = app(\App\Services\Knowledge\KnowledgePageRules::class);
+        $current = $messages->pluck('id')->filter()->all();
+        $earlier = ($contextMessages ?: collect())->last(fn ($message) => (string) $message->direction === 'incoming'
+            && !in_array($message->id, $current, true)
+            && $rules->servicesIn((string) $message->body) !== []);
+
+        return $earlier ? trim((string) $earlier->body) : null;
     }
 
     private function currentCustomerMessage(Collection $messages): string

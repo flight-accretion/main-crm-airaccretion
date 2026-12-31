@@ -6,6 +6,7 @@ use App\Models\MetaCatalogProduct;
 use App\Models\WhatsAppAiAgentSetting;
 use App\Models\WhatsAppAiReplyBatch;
 use App\Models\WhatsAppConversation;
+use App\Models\WhatsAppMessage;
 use App\Services\GoogleChat\GoogleChatClient;
 use App\Services\Knowledge\DriveKnowledgeSyncService;
 use App\Services\Knowledge\KnowledgeDriveClient;
@@ -229,7 +230,20 @@ class WhatsAppAiSandbox extends Command
             {
                 $this->log[] = ['channel' => 'whatcrm_text', 'body' => (string) ($data['message'] ?? ''), 'at' => now()->toIso8601String()];
 
-                return ['success' => true, 'provider_message_id' => 'wamid.SANDBOX-'.Str::random(12)];
+                return $this->recorded($data, 'text', (string) ($data['message'] ?? ''));
+            }
+
+            /** Stored like a real reply, so later turns see it; rolled back with the run. */
+            private function recorded(array $data, string $type, string $body): array
+            {
+                $id = 'wamid.SANDBOX-'.Str::random(12);
+
+                WhatsAppMessage::query()->create([
+                    'conversation_id' => $data['conversation_id'] ?? null, 'provider_message_id' => $id, 'direction' => 'outgoing',
+                    'sender_type' => 'ai', 'message_type' => $type, 'body' => $body, 'provider_status' => 'sandbox', 'message_at' => now(),
+                ]);
+
+                return ['success' => true, 'provider_message_id' => $id];
             }
 
             public function sendTemplate(array $data): array
@@ -239,7 +253,14 @@ class WhatsAppAiSandbox extends Command
 
             public function sendMessage(...$arguments): array
             {
-                throw new RuntimeException('Sandbox: media messages are never sent.');
+                if (($arguments[0]['message_type'] ?? null) !== 'image') {
+                    throw new RuntimeException('Sandbox: media messages are never sent.');
+                }
+
+                // Recorded only, like every other sandbox message.
+                $this->log[] = ['channel' => 'whatcrm_image', 'body' => (string) ($arguments[0]['caption'] ?? ''), 'image' => (string) ($arguments[0]['media_url'] ?? ''), 'at' => now()->toIso8601String()];
+
+                return $this->recorded($arguments[0], 'image', (string) ($arguments[0]['caption'] ?? ''));
             }
         });
 

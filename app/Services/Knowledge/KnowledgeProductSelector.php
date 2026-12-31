@@ -24,6 +24,9 @@ use Throwable;
  * all verified for one product, the service family in a verified location, or
  * a place that only one product serves. No website_service_type_id is needed.
  *
+ * Air ambulance and charters (KnowledgePageRules page services) are chosen by
+ * the service alone: they have a page per city but no list of served places.
+ *
  * Verified places are the `city:` notes of mapped Meta Catalog items and the
  * cities of reviewed source pages. A product with several verified places is
  * a route: another place the message names is accepted only as where the
@@ -49,18 +52,21 @@ class KnowledgeProductSelector
 
     private WhatsAppDeterministicRouterService $router;
 
+    private KnowledgePageRules $rules;
+
     /** @var array<string, array<int, string>> verified places by CRM product ID */
     private array $places = [];
 
     /** @var array<string, string> catalog page addresses by CRM product ID */
     private array $addresses = [];
 
-    public function __construct(CatalogCandidateService $candidates, CatalogEligibilityService $eligibility, ProductServiceFamilyService $families, WhatsAppDeterministicRouterService $router)
+    public function __construct(CatalogCandidateService $candidates, CatalogEligibilityService $eligibility, ProductServiceFamilyService $families, WhatsAppDeterministicRouterService $router, KnowledgePageRules $rules)
     {
         $this->candidates = $candidates;
         $this->eligibility = $eligibility;
         $this->families = $families;
         $this->router = $router;
+        $this->rules = $rules;
     }
 
     /**
@@ -87,9 +93,25 @@ class KnowledgeProductSelector
      * knowledge was found for. Without it the model only sees the product name
      * ("Hot Air Balloon") and may offer it in any city the customer names.
      */
-    public function locationNote(Collection $products, array $state): ?string
+    public function locationNote(Collection $products, array $state, bool $productKnowledge, bool $cityFacts): ?string
     {
         try {
+            $requested = $this->pageService($products, $state);
+
+            if ($requested->isNotEmpty()) {
+                $nationwide = $requested->filter(fn (Product $product) => $this->rules->isNationwide($product))->pluck('product');
+
+                return $nationwide->isEmpty() ? null : 'Service area on record: '.$nationwide->implode(', ').' operates across India (Pan India). '
+                    .'Any Indian city or route can be requested, also one without its own facts above. Never say it is not offered in an Indian city, and never use another city\'s facts for it. '
+                    // Without a fact of the customer's own city the AI would guess where to meet.
+                    .($cityFacts ? '' : 'No meeting or reporting point is on record for this city. If asked, the complete answer is "Our team will confirm the meeting point with you", in the customer\'s language, with no description of where it could be. ')
+                    .'Availability, timing and price are confirmed by our team.';
+            }
+
+            if ($productKnowledge) {
+                return null;
+            }
+
             $family = $this->router->serviceFamilyOf((string) ($state['current_customer_message'] ?? ''))
                 ?? ($state['service_family'] ?? null);
 
@@ -113,7 +135,7 @@ class KnowledgeProductSelector
 
             return 'Service locations on record for '.str_replace('_', ' ', $family).':'.PHP_EOL
                 .$lines->implode(PHP_EOL).PHP_EOL
-                .'If the customer asks for this service in any other place, do not say or imply that it is offered there. Say our team will check that location, and mention a location on record as an alternative.';
+                .'If the customer asks for this service in any other place, do not say or imply that it is offered there, and do not offer to check, confirm or arrange it there. Say where it is offered and ask whether a location on record suits the customer.';
         } catch (Throwable $exception) {
             Log::warning('crm.ai_knowledge.location_note_failed', ['exception' => get_class($exception)]);
 
@@ -121,8 +143,35 @@ class KnowledgeProductSelector
         }
     }
 
+    /** The one-page-per-city service of this enquiry; empty for every other service. */
+    private function pageService(Collection $products, array $state): Collection
+    {
+        $raw = (string) ($state['current_customer_message'] ?? '');
+
+        return $this->rules->requested($products, $raw, $state, $this->router->serviceFamilyOf($raw) !== null || $this->namedIn($products, $raw)->isNotEmpty());
+    }
+
+    /** The enquiry's places for a page service: cities its pages name, else the recorded ones. */
+    private function withPagePlaces(Collection $requested, array $state): array
+    {
+        $known = AiKnowledgeItem::query()->published()->whereIn('product_id', $requested->pluck('id')->map(fn ($id) => (string) $id)->all())
+            ->toBase()->distinct()->get(['city', 'metadata->mapping_notes as place_notes'])
+            ->flatMap(fn ($row) => KnowledgePageRules::placesOf((array) json_decode((string) $row->place_notes, true), $row->city))
+            ->unique()->values()->all();
+
+        $mentioned = KnowledgePageRules::placesIn((string) ($state['current_customer_message'] ?? ''), $known);
+
+        return $this->sameJourney($state, $mentioned) ? $state : $this->withPlaces($state, $mentioned);
+    }
+
     private function resolve(Collection $products, array $state, array $leadProductIds): array
     {
+        $requested = $this->pageService($products, $state);
+
+        if ($requested->isNotEmpty()) {
+            return [$requested, $this->withPagePlaces($requested, $state)];
+        }
+
         $this->loadPlaces($products);
 
         $raw = (string) ($state['current_customer_message'] ?? '');
@@ -131,9 +180,7 @@ class KnowledgeProductSelector
         $mentioned = $this->mentionedPlaces($message);
         $known = array_values(array_unique(array_map(fn ($place) => KnowledgeProductResolver::place($place), $this->eligibility->locations($state))));
 
-        // "Where do we report in Mumbai?" during a Mumbai to Shirdi enquiry is
-        // about that journey, not a new one.
-        if (!empty($state['origin']) && !empty($state['destination']) && $mentioned !== [] && array_diff($mentioned, $known) === []) {
+        if ($this->sameJourney($state, $mentioned)) {
             $mentioned = [];
         }
 
@@ -206,9 +253,28 @@ class KnowledgeProductSelector
             }
         }
 
+        // "Where do we report?" after "plane joyride in Ahmedabad": a service the
+        // conversation state has no family for is still in the customer's own words.
+        $earlier = (string) ($state['earlier_service_message'] ?? '');
+
+        if ($discovered->isEmpty() && $earlier !== '' && $family === null && $mentioned === [] && empty($state['service_family']) && empty($state['product_id'])) {
+            [$found, $foundState] = $this->resolve($products, array_merge($state, ['current_customer_message' => $earlier, 'earlier_service_message' => null]), []);
+
+            if ($found->isNotEmpty()) {
+                return [$found, array_merge($foundState, ['current_customer_message' => $raw])];
+            }
+        }
+
         // The lead's products only when the message names no service or place itself.
         if ($discovered->isEmpty() && $family === null && $mentioned === []) {
             $discovered = $serving($selectable->filter(fn (Product $product) => in_array((string) $product->id, $leadProductIds, true)));
+        }
+
+        // "Private plane from Delhi to Goa": no joyride or route fits, so it is a charter.
+        if ($discovered->isEmpty() && $family === null && preg_match('/\bprivate (?:plane|aeroplane|airplane|flight)\b(?! (?:joy ?)?ride| tour)/u', $message) === 1) {
+            $charter = $this->rules->requested($products, 'aircraft charter', [], false);
+
+            return [$charter, $charter->isEmpty() ? $this->withPlaces($state, $mentioned) : $this->withPagePlaces($charter, $state)];
         }
 
         return [$discovered, $this->withPlaces($state, $mentioned)];
@@ -216,8 +282,10 @@ class KnowledgeProductSelector
 
     private function loadPlaces(Collection $products): void
     {
-        $this->places = [];
         $this->addresses = [];
+        // Cities of ambulance and charter pages are not places only they serve.
+        $products = $products->diffKeys($products->filter(fn (Product $product) => $this->rules->isPageServiceProduct($product)));
+        $this->places = array_map(fn ($places) => array_values(array_unique($places)), $this->rules->approvedPlaces($products));
         $ids = $products->pluck('id')->map(fn ($id) => (string) $id)->all();
 
         foreach (MetaCatalogProduct::query()->whereIn('product_id', $ids)
@@ -346,6 +414,17 @@ class KnowledgeProductSelector
 
             return count($name) >= 2 && array_diff($name, $said) === [];
         })->values();
+    }
+
+    /**
+     * "Where do we report in Mumbai?" during a Mumbai to Shirdi enquiry is
+     * about that journey, not a new one.
+     */
+    private function sameJourney(array $state, array $mentioned): bool
+    {
+        $known = array_map(fn ($place) => KnowledgeProductResolver::place($place), $this->eligibility->locations($state));
+
+        return !empty($state['origin']) && !empty($state['destination']) && $mentioned !== [] && array_diff($mentioned, $known) === [];
     }
 
     private function withPlaces(array $state, array $mentioned): array

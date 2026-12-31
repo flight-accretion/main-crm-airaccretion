@@ -117,6 +117,12 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
         return $method->invoke($runtime, null, Product::query()->where('status', 1)->orderBy('product')->get(), $state);
     }
 
+    /** Tests of the exact catalog link alone; approved address rules have their own tests below. */
+    private function withoutPageRules(): void
+    {
+        config()->set('ai_knowledge.page_rules.host', null);
+    }
+
     // ---- Mapping ----------------------------------------------------------
 
     public function test_exact_catalog_url_maps_and_publishes_with_a_null_website_service_type(): void
@@ -149,6 +155,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
     /** @dataProvider rejectedCatalogRelations */
     public function test_unverified_conflicting_or_ambiguous_relations_are_not_mapped(callable $change, string $expected): void
     {
+        $this->withoutPageRules();
         $change($this);
         $this->putBayStar([$this->boarding(['city' => 'Goa', 'metadata' => ['service_name' => 'Yacht rental']])]);
         $this->sync();
@@ -283,6 +290,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
 
     public function test_forced_reprocessing_maps_existing_items_and_keeps_newer_verification(): void
     {
+        $this->withoutPageRules();
         MetaCatalogProduct::query()->update(['mapping_status' => 'unmapped']);
         $this->putBayStar();
         $this->sync();
@@ -322,6 +330,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
 
     public function test_reviewer_decisions_survive_remapping(): void
     {
+        $this->withoutPageRules();
         MetaCatalogProduct::query()->update(['mapping_status' => 'unmapped']);
         $this->putBayStar();
         $this->sync();
@@ -559,6 +568,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
 
     public function test_remap_applies_new_catalog_links_to_stored_items_without_drive(): void
     {
+        $this->withoutPageRules();
         MetaCatalogProduct::query()->update(['mapping_status' => 'unmapped']);
         $this->putBayStar(array_merge($this->documentItems(), [
             $this->knowledgeItem('supplied', 'service', 'Bay Star deck', 'The Bay Star deck hosts up to 20 guests.', ['The deck hosts up to 20 guests.'], ['website_service_product_id' => 999]),
@@ -591,6 +601,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
 
     public function test_the_predeployment_script_reports_without_writing(): void
     {
+        $this->withoutPageRules();
         MetaCatalogProduct::query()->update(['mapping_status' => 'unmapped']);
         $this->putBayStar();
         $this->putDocument($this->knowledgeDocument('https://www.accretionaviation.com/motor-yacht-goa/sea-breeze.php', 'Sea Breeze boards at Panjim.', [
@@ -615,6 +626,7 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
 
     public function test_pending_pages_are_grouped_with_suggestions_and_nothing_is_written(): void
     {
+        $this->withoutPageRules();
         $page = 'https://www.accretionaviation.com/motor-yacht-goa/sea-breeze.php';
         $this->putBayStar([
             $this->boarding(),
@@ -650,5 +662,315 @@ class CatalogUrlKnowledgeMappingTest extends KnowledgeSqliteTestCase
         $this->assertStringContainsString('Suggestions only', $markdown);
         $this->assertSame(0, AiKnowledgeItem::query()->published()->count());
         $this->assertSame(2, AiKnowledgeSource::query()->count());
+    }
+
+    // ---- Approved page rules (no exact catalog URL, no manual mapping) -----
+
+    private const SITE = 'https://www.accretionaviation.com/';
+
+    /** Every CRM product a rule can name, and no Meta Catalog item at all. */
+    private function wholeCrm(): void
+    {
+        MetaCatalogProduct::query()->delete();
+        Product::query()->delete();
+
+        foreach (array_unique(array_merge(
+            array_column(config('meta_catalog.url_folder_map'), 'product'),
+            array_column(config('ai_knowledge.page_rules.services'), 'product'),
+            ['Do Dham Yatra by Helicopter', 'Private Plane Joyride Ahmedabad', 'Helicopter Ride in Ahmedabad', 'Plane Ride in Aligarh', 'Daman Plane Ride', 'Flower Shower', 'Cab service', 'Hotel', 'Incoming Lead', 'No Requirement']
+        )) as $name) {
+            $this->unmappedProduct($name);
+        }
+    }
+
+    private function id(string $name): string
+    {
+        return (string) Product::query()->where('product', $name)->value('id');
+    }
+
+    /** One page with one fact; the fact text is unique per page. */
+    private function putPage(string $path, ?string $city = null, array $metadata = [], ?string $fact = null): string
+    {
+        $fact = $fact ?? 'Reporting desk '.strtoupper(substr(md5($path), 0, 8)).'.';
+        $this->putDocument($this->knowledgeDocument(self::SITE.$path, $fact, [
+            $this->knowledgeItem($path, 'service', 'Reporting desk', $fact, [$fact], ['city' => $city, 'metadata' => $metadata]),
+        ]));
+
+        return $fact;
+    }
+
+    private function mapped(string $path): array
+    {
+        $item = $this->item($path);
+
+        return [$item->approval_status, $item->product_id === null ? null : Product::query()->whereKey($item->product_id)->value('product')];
+    }
+
+    public function test_city_pages_of_every_service_map_by_their_address_alone(): void
+    {
+        $this->wholeCrm();
+
+        $expected = [
+            'air-ambulance/air-ambulance-in-coimbatore.php' => 'Air Ambulance',
+            'air-ambulance/air-ambulance-in-dehradun.php' => 'Air Ambulance',
+            'air-ambulance/air-ambulance-in-gondia.php' => 'Air Ambulance',
+            'air-ambulance/air-ambulance-in-mumbai.php' => 'Air Ambulance',
+            'air-ambulance/air-ambulance-in-a-new-city.php' => 'Air Ambulance',
+            'air-ambulance.php' => 'Air Ambulance',
+            'medical-air-transport/air-ambulance-commercial-plane-in-delhi.php' => 'Commercial Plane Ambulance',
+            'train-ambulance-services-india/train-ambulance-services-delhi.php' => 'Train Ambulance',
+            'private-jets-in-india/privatejet-charter-in-delhi.php' => 'Private Plane Charters',
+            'private-jet-charter-india/private-jet-from-mumbai-to-delhi.php' => 'Private Plane Charters',
+            'private-plane-india/air-charter-service-bangalore.php' => 'Private Plane Charters',
+            'private-helicopter-service-india/private-chopper-in-mumbai.php' => 'Helicopter Charters',
+            'private-helicopter-charter-india/helicopter-for-rent-in-chennai.php' => 'Helicopter Charters',
+            // A folder nobody configured yet.
+            'new-section/air-ambulance-in-kathua.php' => 'Air Ambulance',
+            'new-section/helicopter-on-rent-in-nagpur.php' => 'Helicopter Charters',
+            'motor-yacht-goa/a-new-yacht-in-goa.php' => 'Yacht in Goa',
+            'sail-yacht-mumbai/grand-soliel-private-yacht-in-mumnai.php' => 'Yacht in Mumbai',
+            'yacht-in-chennai.php' => 'Yacht in Chennai',
+            'speed-boat-from-mumbai/speed-boat-from-mumbai-to-alibaug.php' => 'Speed Boat Mumbai',
+            'private-plane-ride-in-mumbai/plane-ride-in-mumbai.php' => 'Plane Ride in Mumbai',
+            'sightseeing-plane-ahmedabad/private-plane-ride-in-ahmedabad.php' => 'Private Plane Joyride Ahmedabad',
+            'plane-ride-in-aligarh.php' => 'Plane Ride in Aligarh',
+            'helicopter-joyride-pune/helicopter-ride-in-pune.php' => 'Helicopter Joyride in Pune',
+            'hotairballoontour/hot-air-balloon-rides-in-jaipur.php' => 'Hot Air Balloon',
+            'chardham-yatra-by-helicopter-package/char-dham-yatra-by-helicopter.php' => 'Chardham Yatra by Helicopter',
+            'chardham-yatra-by-helicopter-package/dodham-yatra-in-helicopter.php' => 'Do Dham Yatra by Helicopter',
+            'chardham-yatra-by-helicopter-package/do-dham-yatra.php' => 'Do Dham Yatra by Helicopter',
+            'vaishno-devi-helicopter-booking/vaishnodevi-yatra-by-helicopter.php' => 'Vaishnodevi Yatra',
+            'shirdi-darshan-by-plane/mumbai-to-shirdi-by-private-plane.php' => 'Mumbai Shirdi Mumbai',
+            'helicopter-ride-in-gangtok/bagdogra-to-gangtok-helicopter.php' => 'Gangtok to Bagdogra / Bagdogra to Gangtok helicopter',
+            'bagdogra-to-gangtok-helicopter.php' => 'Gangtok to Bagdogra / Bagdogra to Gangtok helicopter',
+            'private-helicopter-from-indore-to-ujjain/helicopter-ride-ujjain-to-indore.php' => 'Ujjain/Indore/Omkareshwar',
+        ];
+
+        foreach (array_keys($expected) as $path) {
+            $this->putPage($path);
+        }
+
+        $this->sync();
+
+        foreach ($expected as $path => $product) {
+            $this->assertSame(['approved', $product], $this->mapped($path), $path);
+        }
+
+        $this->assertContains('approved_page_rule', $this->item('air-ambulance.php')->metadata['mapping_notes']);
+        $this->assertSame(0, AiKnowledgeItem::query()->whereNotNull('website_service_type_id')->count(), 'Website IDs are never invented.');
+    }
+
+    public function test_conflicting_ambiguous_and_general_pages_stay_unpublished(): void
+    {
+        $this->wholeCrm();
+        $this->unmappedProduct('Yacht in Chennai');
+
+        $expected = [
+            'motor-yacht-goa/speed-boat-in-goa.php' => 'conflict',
+            'motor-yacht-goa/yacht-in-dubai.php' => 'conflict',
+            'shirdi-darshan-by-plane/mumbai-to-shirdi-helicopter.php' => 'conflict',
+            'air-ambulance/train-ambulance-in-delhi.php' => 'mapped',
+            'sail-yacht-chennai/j80-yacht-in-chennai.php' => 'ambiguous',
+            'plane-ride-rajkot-to-jaipur.php' => 'unmapped',
+            'helicopter-ride-in-indore.php' => 'unmapped',
+            'contact.php' => 'unmapped',
+            'jet-enquiry-submit.php' => 'unmapped',
+            'private-charter-plane-backup-5march.php' => 'unmapped',
+            'blog/air-ambulance-in-delhi.php' => 'unmapped',
+        ];
+
+        foreach (array_keys($expected) as $path) {
+            $this->putPage($path);
+        }
+
+        $this->putPage('air-ambulance/air-ambulance-in-pune.php', 'Pune', ['service_name' => 'Ground ambulance']);
+        $this->putPage('private-jet-mumbai/private-jet-in-indore.php', 'Indore', ['service_name' => 'Plane joyride']);
+        $this->putPage('private-helicopter-charter-india/helicopter-charter-in-pune.php', 'Pune', ['service_name' => 'Helicopter joyride']);
+        $this->sync();
+
+        foreach ($expected as $path => $status) {
+            $item = $this->item($path);
+            $this->assertSame([$status, $status === 'mapped'], [$item->mapping_status, $item->is_active], $path);
+        }
+
+        // The page names its own service, whatever folder it was put in.
+        $this->assertSame('Train Ambulance', $this->mapped('air-ambulance/train-ambulance-in-delhi.php')[1]);
+
+        foreach (['air-ambulance/air-ambulance-in-pune.php', 'private-jet-mumbai/private-jet-in-indore.php', 'private-helicopter-charter-india/helicopter-charter-in-pune.php'] as $path) {
+            $this->assertSame(['conflict', false], [$this->item($path)->mapping_status, $this->item($path)->is_active], $path);
+        }
+    }
+
+    public function test_nationwide_services_are_selected_in_any_city_with_only_that_citys_facts(): void
+    {
+        $this->wholeCrm();
+        $facts = [];
+
+        foreach (['air-ambulance.php', 'air-ambulance/air-ambulance-in-coimbatore.php', 'air-ambulance/air-ambulance-in-gondia.php', 'air-ambulance/air-ambulance-in-gaya.php', 'air-ambulance/air-ambulance-in-allahabad.php',
+            'medical-air-transport/air-ambulance-commercial-plane-in-delhi.php', 'private-jet-charter-india/private-jet-from-mumbai-to-delhi.php', 'private-jet-mumbai/private-jet-in-delhi.php',
+            'private-helicopter-charter-india/helicopter-charter-in-pune.php', 'helicopter-joyride-pune/helicopter-ride-in-pune.php', 'private-plane-ride-in-mumbai/plane-ride-in-mumbai.php', 'shirdi-darshan-by-plane/mumbai-to-shirdi-by-private-plane.php'] as $path) {
+            $facts[basename($path, '.php')] = $this->putPage($path, $path === 'air-ambulance.php' ? 'India' : null);
+        }
+
+        $this->sync();
+        $hub = 'air-ambulance';
+
+        foreach ([
+            ['Air ambulance in Coimbatore', [], [$hub, 'air-ambulance-in-coimbatore']],
+            ['Need air ambulance from Gondia to Coimbatore', [], [$hub, 'air-ambulance-in-coimbatore', 'air-ambulance-in-gondia']],
+            ['air ambulance in Kathua', [], [$hub]],
+            ['air ambulance chahiye, accident ho gaya', [], [$hub]],
+            ['air ambulance from Gaya to Delhi', [], [$hub, 'air-ambulance-in-gaya']],
+            ['air ambulance in Prayagraj', [], [$hub, 'air-ambulance-in-allahabad']],
+            ['air ambulance', [], [$hub]],
+            ['where do we report?', ['service_family' => 'air_ambulance', 'city' => 'Gondia'], [$hub, 'air-ambulance-in-gondia']],
+            ['commercial plane ambulance in Delhi', [], ['air-ambulance-commercial-plane-in-delhi']],
+            ['private jet from Mumbai to Delhi', [], ['private-jet-from-mumbai-to-delhi', 'private-jet-in-delhi']],
+            ['Where do we report in Mumbai?', ['service_family' => 'private_aircraft_charter', 'city' => 'Mumbai', 'origin' => 'Mumbai', 'destination' => 'Delhi'], ['private-jet-from-mumbai-to-delhi', 'private-jet-in-delhi']],
+            ['Where do we report in Mumbai?', ['service_family' => 'private_aircraft_charter', 'city' => 'Delhi', 'origin' => 'Mumbai', 'destination' => 'Delhi'], ['private-jet-from-mumbai-to-delhi', 'private-jet-in-delhi']],
+            ['where do we report?', ['city' => 'Pune', 'earlier_service_message' => 'helicopter joyride in Pune'], ['helicopter-ride-in-pune']],
+            ['yacht in Goa', ['city' => 'Pune', 'earlier_service_message' => 'helicopter joyride in Pune'], []],
+            ['private jet from Mumbai to Goa', [], []],
+            ['private plane from Pune to Delhi', [], ['private-jet-in-delhi']],
+            ['helicopter charter in Pune', [], ['helicopter-charter-in-pune']],
+            ['helicopter on rent in Nagpur', [], []],
+            // Joyrides and routes are not charters.
+            ['helicopter joyride in Pune', [], ['helicopter-ride-in-pune']],
+            ['plane ride in Mumbai', [], ['plane-ride-in-mumbai']],
+            ['Mumbai to Shirdi by plane', [], ['mumbai-to-shirdi-by-private-plane']],
+            ['yacht in Goa', ['service_family' => 'air_ambulance', 'city' => 'Gondia'], []],
+        ] as [$message, $state, $expected]) {
+            $notes = $this->notes($state + ['current_customer_message' => $message]);
+            $found = array_keys(array_filter($facts, fn ($fact) => str_contains($notes, $fact)));
+            sort($found);
+            sort($expected);
+            $this->assertSame($expected, $found, $message);
+        }
+
+        foreach (['air ambulance in Kathua', 'private jet from Mumbai to Goa', 'helicopter on rent in Nagpur'] as $message) {
+            $this->assertStringContainsString('operates across India (Pan India)', $this->notes(['current_customer_message' => $message]), $message);
+            $this->assertStringContainsString('No meeting or reporting point is on record for this city', $this->notes(['current_customer_message' => $message]), $message);
+        }
+
+        foreach (['air ambulance in Coimbatore', 'private jet from Mumbai to Delhi', 'helicopter charter in Pune'] as $message) {
+            $this->assertStringNotContainsString('No meeting or reporting point is on record', $this->notes(['current_customer_message' => $message]), $message);
+        }
+
+        foreach (['commercial plane ambulance in Delhi', 'train ambulance in Delhi', 'yacht in Goa', 'helicopter joyride in Pune'] as $message) {
+            $this->assertStringNotContainsString('Pan India', $this->notes(['current_customer_message' => $message]), $message);
+        }
+    }
+
+    public function test_the_latest_earlier_customer_message_naming_a_service_is_used_for_follow_ups(): void
+    {
+        $message = fn (string $id, string $direction, string $body) => (new \App\Models\WhatsAppMessage())->forceFill(['id' => $id, 'direction' => $direction, 'body' => $body]);
+        $current = $message('5', 'incoming', 'Where do we report for the yacht?');
+        $context = collect([
+            $message('1', 'incoming', 'yacht in Goa'),
+            $message('2', 'incoming', 'Private plane joyride in Ahmedabad'),
+            $message('3', 'outgoing', 'We also have a hot air balloon.'),
+            $message('4', 'incoming', 'for 2 people'),
+            $current,
+        ]);
+        $method = new \ReflectionMethod(WhatsAppAiRuntimeDataService::class, 'earlierServiceMessage');
+        $method->setAccessible(true);
+        $runtime = app(WhatsAppAiRuntimeDataService::class);
+
+        $this->assertSame('Private plane joyride in Ahmedabad', $method->invoke($runtime, $context, collect([$current])));
+        $this->assertNull($method->invoke($runtime, null, collect([$current])));
+    }
+
+    public function test_a_city_confirmed_by_hand_does_not_limit_a_nationwide_service(): void
+    {
+        $this->wholeCrm();
+        $page = self::SITE.'air-ambulance/air-ambulance-in-coimbatore.php';
+        $fact = $this->putPage('air-ambulance/air-ambulance-in-coimbatore.php');
+        $this->sync();
+        $reviewer = $this->createSalesUser('Reviewer');
+        app(KnowledgePageMappingService::class)->confirm($page, $this->id('Air Ambulance'), ['Coimbatore', 'India'], $reviewer, null, 0);
+
+        $this->assertSame(['approved', 'Air Ambulance'], $this->mapped('air-ambulance/air-ambulance-in-coimbatore.php'));
+        $this->assertContains('reviewed_page_mapping', $this->item('air-ambulance/air-ambulance-in-coimbatore.php')->metadata['mapping_notes']);
+        $this->assertStringContainsString($fact, $this->notes(['current_customer_message' => 'air ambulance in Coimbatore']));
+
+        $elsewhere = $this->notes(['current_customer_message' => 'air ambulance in Dehradun']);
+        $this->assertStringNotContainsString($fact, $elsewhere);
+        $this->assertStringNotContainsString('do not say or imply', $elsewhere);
+        $this->assertStringContainsString('Pan India', $elsewhere);
+    }
+
+    public function test_a_reviewed_decision_wins_over_a_page_rule_and_a_withdrawn_one_blocks_it(): void
+    {
+        $this->wholeCrm();
+        $path = 'motor-yacht-goa/speed-boat-in-goa.php';
+        $this->putPage($path);
+        $this->putPage('air-ambulance/air-ambulance-in-agra.php');
+        $this->sync();
+        $service = app(KnowledgePageMappingService::class);
+        $reviewer = $this->createSalesUser('Reviewer');
+        $service->confirm(self::SITE.$path, $this->id('Yacht in Goa'), ['Goa'], $reviewer, null, 0);
+        $this->assertSame(['approved', 'Yacht in Goa'], $this->mapped($path));
+
+        $ambulance = self::SITE.'air-ambulance/air-ambulance-in-agra.php';
+        $service->confirm($ambulance, $this->id('Commercial Plane Ambulance'), ['Agra'], $reviewer, null, 0);
+        $this->assertSame('Commercial Plane Ambulance', $this->mapped('air-ambulance/air-ambulance-in-agra.php')[1]);
+
+        foreach ([[self::SITE.$path, $path], [$ambulance, 'air-ambulance/air-ambulance-in-agra.php']] as [$url, $label]) {
+            $service->withdraw($url, $reviewer, 'Wrong page.', 1);
+            $this->sync(true);
+            $this->assertSame(['pending_mapping', null], $this->mapped($label), $label);
+        }
+    }
+
+    public function test_remap_applies_page_rules_once_and_keeps_every_human_decision(): void
+    {
+        $this->wholeCrm();
+        $this->withoutPageRules();
+        $host = 'accretionaviation.com';
+        $text = 'Two attendants can travel. Bed to bed transfer. Full refund within 48 hours. Carry the reports.';
+        $this->putDocument($this->knowledgeDocument(self::SITE.'air-ambulance/air-ambulance-in-surat.php', $text, [
+            $this->knowledgeItem('attendants', 'service', 'Attendants', 'Two attendants can travel.', ['Two attendants can travel.'], ['city' => 'Delhi']),
+            $this->knowledgeItem('rejected', 'service', 'Transfer', 'Bed to bed transfer.', ['Bed to bed transfer.']),
+            $this->knowledgeItem('refund', 'faq_policy', 'Refund', 'Full refund within 48 hours.', ['Full refund within 48 hours.'], ['metadata' => ['requires_policy_review' => true]]),
+            $this->knowledgeItem('reports', 'sales_guidance', 'Reports', 'Carry the reports.', ['Carry the reports.']),
+        ]));
+        $this->sync();
+        $this->assertSame(0, AiKnowledgeItem::query()->published()->count());
+        $reviewer = $this->createSalesUser('Reviewer');
+        app(KnowledgeReviewService::class)->decide($this->item('rejected'), 'reject', $reviewer, 'No.', 1);
+        app(KnowledgeReviewService::class)->decide($this->item('reports'), 'approve', $reviewer, null, 1);
+        $verified = (string) $this->item('attendants')->verified_at;
+
+        config()->set('ai_knowledge.page_rules.host', $host);
+        $snapshot = fn () => json_encode([DB::table('ai_knowledge_items')->orderBy('id')->get(), DB::table('ai_knowledge_revisions')->orderBy('id')->get()]);
+        $before = $snapshot();
+        Artisan::call('ai:sync-drive-knowledge', ['--remap' => true, '--dry-run' => true]);
+        $this->assertStringContainsString('"published_by_product":{"Air Ambulance":1}', Artisan::output());
+        $this->assertSame($before, $snapshot(), 'A dry run stores nothing.');
+
+        Artisan::call('ai:sync-drive-knowledge', ['--remap' => true]);
+        $item = $this->item('attendants');
+        $this->assertSame(['approved', 'Surat', $verified], [$item->approval_status, $item->city, (string) $item->verified_at], 'The page address decides the city, and freshness does not move.');
+        $this->assertSame('rejected', $this->item('rejected')->approval_status);
+        $this->assertSame(['pending_review', false], [$this->item('refund')->approval_status, $this->item('refund')->is_active]);
+        $this->assertSame(['approved', 'global', (string) $reviewer->id], [$this->item('reports')->approval_status, $this->item('reports')->mapping_status, (string) $this->item('reports')->reviewed_by]);
+
+        // Repeating a remap or a forced import adds nothing.
+        $revisions = fn () => AiKnowledgeRevision::query()->count();
+        $count = $revisions();
+        Artisan::call('ai:sync-drive-knowledge', ['--remap' => true]);
+        $this->assertSame($count, $revisions());
+        $this->sync(true);
+        $count = $revisions();
+        $this->sync(true);
+        Artisan::call('ai:sync-drive-knowledge', ['--remap' => true]);
+        $this->assertSame($count, $revisions());
+        $this->assertSame('rejected', $this->item('rejected')->approval_status);
+        $this->assertSame([true, 'Surat'], [$this->item('attendants')->is_active, $this->item('attendants')->city]);
+
+        app(KnowledgeReviewService::class)->decide($this->item('attendants'), 'retire', $reviewer, 'Outdated.', $this->item('attendants')->version);
+        Artisan::call('ai:sync-drive-knowledge', ['--remap' => true]);
+        $this->sync(true);
+        $this->assertSame(['retired', false], [$this->item('attendants')->approval_status, $this->item('attendants')->is_active]);
     }
 }

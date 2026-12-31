@@ -7,6 +7,7 @@ use App\Models\WhatsAppAiAgentSetting;
 use App\Models\WhatsAppAiReplyBatch;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
+use App\Services\WhatsApp\InboundMessageContent;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -30,10 +31,35 @@ class WhatCrmMessageIngestionService
     ) {
     }
 
+    /**
+     * Sales only (Operations shares the normalizer and is unchanged):
+     * variables the WhatCRM automation did not fill in ("{{{senderMessage}}}")
+     * are neither text, nor a name, nor an ID two different messages would
+     * share; "img:<link>|<caption>" is an image.
+     */
+    private function withoutProviderArtefacts(array $data, array $payload): array
+    {
+        if ($data['direction'] !== 'incoming') {
+            return $data;
+        }
+
+        $content = InboundMessageContent::parse($data['body'], $data['message_type'], $payload);
+        $data['body'] = $content['body'];
+        $data['message_type'] = $content['type'];
+        // Shown in chat lists when the message has no text of its own.
+        $data['preview'] = $content['body'] === null ? InboundMessageContent::label($content) : null;
+
+        foreach (['provider_message_id', 'whatcrm_chat_id', 'customer_name'] as $field) {
+            $data[$field] = InboundMessageContent::resolved($data[$field]);
+        }
+
+        return $data;
+    }
+
     public function process(array $payload): array
     {
         $this->aiBufferService->clearStatus();
-        $data = $this->normalizer->normalize($payload);
+        $data = $this->withoutProviderArtefacts($this->normalizer->normalize($payload), $payload);
 
         if (empty($data['normalized_phone'])) {
             throw new InvalidArgumentException(
@@ -275,7 +301,7 @@ class WhatCrmMessageIngestionService
                 }
             }
 
-            $conversation->last_message = $data['body'];
+            $conversation->last_message = $data['body'] ?? ($data['preview'] ?? null);
             $conversation->last_message_at = $data['message_at'];
             $conversation->save();
 

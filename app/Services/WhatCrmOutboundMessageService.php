@@ -14,6 +14,9 @@ use App\Services\WhatsApp\CustomerServiceWindow;
 
 class WhatCrmOutboundMessageService
 {
+    /** The provider answered without confirming or refusing the message. */
+    public const UNCONFIRMED = 'PROVIDER_ACCEPTANCE_UNCONFIRMED';
+
     public function __construct(
         private WhatCrmMessageIngestionService $ingestionService
     ) {
@@ -291,6 +294,12 @@ class WhatCrmOutboundMessageService
             $body,
             $data
         );
+
+        if ($channel === 'sales' && $messageType === 'audio') {
+            // The provider documents a link only, no caption, for audio.
+            unset($payload['messageObject']['audio']['caption']);
+        }
+
         $storedBody = $this->storedBody(
             $messageType,
             $body,
@@ -315,16 +324,21 @@ class WhatCrmOutboundMessageService
             ];
         }
 
-        $accepted =
-            $response->successful()
-            && ($result['success'] ?? true) !== false;
-
         $providerMessageId = $this->providerMessageId($result);
+        $notRefused = $response->successful() && ($result['success'] ?? true) !== false;
+
+        // WhatCRM documents {"success": true}. A 2xx answer with neither that
+        // nor a message ID proves nothing: the message may have been sent. It
+        // is recorded as unconfirmed, reported as such and never resent.
+        // Operations keeps its own reply-attempt handling.
+        $unconfirmed = $channel === 'sales'
+            && $notRefused
+            && ($result['success'] ?? null) !== true
+            && $providerMessageId === null;
+        $accepted = $notRefused && !$unconfirmed;
         $crmResult = null;
 
-       
- 
-        if ($accepted) {
+        if ($notRefused) {
             if ($channel === 'operations') {
                 $crmResult = app(
                     \App\Services\WhatsApp\OperationsMessageIngestionService::class
@@ -368,7 +382,7 @@ class WhatCrmOutboundMessageService
                     'status' => data_get(
                         $result,
                         'metaResponse.messages.0.message_status'
-                    ) ?? data_get($result, 'status') ?? 'sent',
+                    ) ?? ($unconfirmed ? 'unconfirmed' : (data_get($result, 'status') ?? 'sent')),
                     'agent_user_id' =>
                         $data['agent_user_id']
                         ?? $data['crm_user_id']
@@ -400,7 +414,10 @@ class WhatCrmOutboundMessageService
                 false
             ),
             'whatcrm_response' => SecretRedactor::array($result, [$apiToken]),
-        ];
+        ] + ($unconfirmed ? [
+            'code' => self::UNCONFIRMED,
+            'message' => 'WhatCRM did not confirm this message. It may have been delivered: check WhatsApp before sending it again.',
+        ] : []);
     }
 
 

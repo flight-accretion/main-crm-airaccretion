@@ -7,6 +7,7 @@ use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
 use App\Services\WhatCrmOutboundMessageService;
 use App\Services\WhatsAppConversationVisibilityService;
+use App\Services\WhatsApp\InboundMessageContent;
 use App\Services\WhatsAppHistoryRetentionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -237,6 +238,8 @@ class WhatsAppInboxController extends Controller
                     ->map(function ($message) use (
                         $conversationModel
                     ) {
+                        $content = $this->inboundContent($message);
+
                         return [
                             'id' => $message->id,
                             'sort_key' => ($message->message_at ?: $message->created_at)->copy()->utc()->format('Y-m-d H:i:s.u')
@@ -261,10 +264,14 @@ class WhatsAppInboxController extends Controller
                                         )->name
                                         ?: 'Agent'
                                     ),
-                            'body' => $message->body,
-                            'message_type' => $message->message_type,
+                            'body' => $content ? InboundMessageContent::display($message) : $message->body,
+                            'message_type' => $content['type'] ?? $message->message_type,
+                            'media_file_name' => $content['file_name'] ?? $message->media_file_name,
+                            // Loaded from WhatCRM through media(); Sales only.
+                            'inline_media' => $content !== null && InboundMessageContent::fetchableUrl($content['url']) !== null,
                             'media_url' =>
                             $message->google_drive_file_id
+                            || ($content && InboundMessageContent::fetchableUrl($content['url']) !== null)
                                 ? route(
                                     $this->inboxChannel() === 'operations'
                                         ? 'admin.operations-whatsapp.media.show'
@@ -497,9 +504,23 @@ class WhatsAppInboxController extends Controller
                 403
             );
 
-        abort_unless($messageModel->google_drive_file_id, 404);
+        $content = $this->inboundContent($messageModel);
+        abort_unless($messageModel->google_drive_file_id || $content, 404);
         abort_unless(app(WhatsAppHistoryRetentionService::class)
             ->retained(WhatsAppMessage::query())->whereKey($messageModel->id)->exists(), 404);
+
+        if (!$messageModel->google_drive_file_id) {
+            $file = app(\App\Services\WhatsApp\InboundMediaFetcher::class)->fetch($content['url'], $content['type']);
+            abort_if($file === null, 404);
+
+            return response($file['body'], 200, [
+                'Content-Type' => $file['mime_type'],
+                'Content-Disposition' => $file['mime_type'] === 'application/pdf' ? 'attachment; filename="document.pdf"' : 'inline',
+                'X-Content-Type-Options' => 'nosniff',
+                'Content-Security-Policy' => "default-src 'none'; sandbox",
+                'Cache-Control' => 'private, max-age=300',
+            ]);
+        }
 
         try {
             $file = app(\App\Services\Review\GoogleDriveReviewMediaService::class)
@@ -521,6 +542,14 @@ class WhatsAppInboxController extends Controller
                     ?: 'application/octet-stream'
             )
             ->header('Cache-Control', 'private, max-age=300');
+    }
+
+    /** Parsed content of an incoming Sales message; null for all other messages. */
+    private function inboundContent(WhatsAppMessage $message): ?array
+    {
+        return $message->direction === 'incoming' && $this->inboxChannel() === 'sales'
+            ? InboundMessageContent::of($message)
+            : null;
     }
 
     private function conversationPayload(

@@ -272,6 +272,70 @@ class WhatsAppInboxSendTest extends TestCase
             );
     }
 
+    private function incoming(string $conversationId, array $values): string
+    {
+        DB::table('whatsapp_messages')->insert($values + [
+            'id' => $id = (string) Str::uuid(), 'conversation_id' => $conversationId, 'provider_message_id' => 'wamid.'.$id,
+            'direction' => 'incoming', 'sender_type' => 'customer', 'message_type' => 'text', 'provider_status' => 'received',
+            'message_at' => now()->subMinutes(5), 'created_at' => now()->subMinutes(5), 'updated_at' => now()->subMinutes(5),
+        ]);
+
+        return $id;
+    }
+
+    public function test_the_inbox_shows_media_and_never_raw_provider_artefacts(): void
+    {
+        $agent = $this->createUser(UserType::SUPER_ADMIN, 'Media Viewer');
+        $conversationId = $this->createConversation($agent, '9876543281', 'Media Customer');
+        $image = $this->incoming($conversationId, ['body' => 'img:https://web.airaccretion.com/meta-media/example.jpeg|undefined']);
+        $this->incoming($conversationId, ['body' => '{{{senderMessage}}}']);
+        $elsewhere = $this->incoming($conversationId, ['body' => 'img:https://169.254.169.254/meta-media/x.jpeg|Look']);
+
+        $response = $this->actingAs($agent)->getJson(route('admin.whatsapp.messages', $conversationId))->assertOk();
+        $messages = collect($response->json('messages'))->keyBy('id');
+
+        $this->assertSame(['[image]', 'image', route('admin.whatsapp.media.show', $image)], [$messages[$image]['body'], $messages[$image]['message_type'], $messages[$image]['media_url']]);
+        $this->assertSame(['Look', null], [$messages[$elsewhere]['body'], $messages[$elsewhere]['media_url']], 'No link to a foreign address.');
+        $this->assertStringNotContainsString('undefined', $response->getContent());
+        $this->assertStringNotContainsString('senderMessage', $response->getContent());
+    }
+
+    public function test_media_is_fetched_only_from_whatcrm_and_only_for_known_types(): void
+    {
+        $agent = $this->createUser(UserType::SUPER_ADMIN, 'Media Viewer');
+        $conversationId = $this->createConversation($agent, '9876543282', 'Media Customer');
+        $good = $this->incoming($conversationId, ['body' => 'img:https://web.airaccretion.com/meta-media/good.jpeg|undefined']);
+        $html = $this->incoming($conversationId, ['body' => 'img:https://web.airaccretion.com/meta-media/page.jpeg|undefined']);
+        $moved = $this->incoming($conversationId, ['body' => 'img:https://web.airaccretion.com/meta-media/moved.jpeg|undefined']);
+        $huge = $this->incoming($conversationId, ['body' => 'img:https://web.airaccretion.com/meta-media/huge.jpeg|undefined']);
+        $refused = array_map(fn ($url) => $this->incoming($conversationId, ['body' => 'img:'.$url.'|undefined']), [
+            'http://web.airaccretion.com/meta-media/a.jpeg', 'https://web.airaccretion.com.evil.test/meta-media/a.jpeg',
+            'https://user@web.airaccretion.com/meta-media/a.jpeg', 'https://web.airaccretion.com/meta-media/../api/v1/x',
+            'https://web.airaccretion.com:8443/meta-media/a.jpeg', 'https://127.0.0.1/meta-media/a.jpeg',
+        ]);
+
+        Http::fake([
+            '*good.jpeg' => Http::response('JPEG-BYTES', 200, ['Content-Type' => 'image/jpeg']),
+            '*page.jpeg' => Http::response('<script>1</script>', 200, ['Content-Type' => 'text/html']),
+            '*moved.jpeg' => Http::response('', 302, ['Location' => 'http://127.0.0.1/']),
+            '*huge.jpeg' => Http::response('x', 200, ['Content-Type' => 'image/jpeg', 'Content-Length' => (string) (17 * 1024 * 1024)]),
+        ]);
+
+        $response = $this->actingAs($agent)->get(route('admin.whatsapp.media.show', $good))->assertOk()
+            ->assertHeader('Content-Type', 'image/jpeg')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertSame('JPEG-BYTES', $response->getContent());
+
+        foreach (array_merge([$html, $moved, $huge], $refused) as $id) {
+            $this->actingAs($agent)->get(route('admin.whatsapp.media.show', $id))->assertNotFound();
+        }
+
+        Http::assertSentCount(4);
+
+        $outsider = $this->createUser(UserType::SALES_EXECUTIVE, 'Other Seller');
+        $this->assertContains($this->actingAs($outsider)->get(route('admin.whatsapp.media.show', $good))->status(), [403, 404]);
+        Http::assertSentCount(4);
+    }
+
     private function createUser(
         string $role,
         string $name

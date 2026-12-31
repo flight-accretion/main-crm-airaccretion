@@ -487,6 +487,12 @@ class WhatsAppAiReplyGuardService
             return $this->reject('unverified_policy');
         }
 
+        // Catalog tokens are filled in after this check; any other placeholder
+        // was never going to be, and must not reach the customer.
+        if (self::hasUnresolvedPlaceholder((string) preg_replace('/\{\{\s*catalog_(?:price|budget_gap)\s*:\s*K[1-9][0-9]?\s*\}\}/iu', '', $reply))) {
+            return $this->reject('unresolved_placeholder');
+        }
+
         $unverifiedUrl = $this->firstUnverifiedUrl($reply, $grounding);
 
         if ($unverifiedUrl !== null) {
@@ -498,6 +504,22 @@ class WhatsAppAiReplyGuardService
         }
 
         return ['valid' => true, 'reason' => null];
+    }
+
+    /**
+     * Internal markers that must never be in a sent text: template tokens
+     * (complete or broken), withheld-price markers, CRM identifiers and empty
+     * template values. Links are excluded: their address may hold an ID.
+     */
+    public static function hasUnresolvedPlaceholder(string $text): bool
+    {
+        $text = (string) preg_replace('~https?://[^\s<>"{}]+~iu', ' ', $text);
+
+        return preg_match(
+            '/\{\{|\}\}|\$\{|\{\$|<%|\[amount withheld|\b(?:catalog_price|catalog_budget_gap|website_service_product_id|price_references)\b|\{\s*(?:price|link)\s*:|\[(?:price|link)\s*:|%7B%7B'
+            .'|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?<![\p{L}])undefined(?![\p{L}])|\[object Object\]/iu',
+            $text
+        ) === 1;
     }
 
     private function reject(string $reason): array
