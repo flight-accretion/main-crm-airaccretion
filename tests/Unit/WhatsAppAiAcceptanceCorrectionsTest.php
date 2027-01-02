@@ -282,7 +282,7 @@ class WhatsAppAiAcceptanceCorrectionsTest extends WhatsAppAiSqliteTestCase
         $this->process();
 
         $this->assertSame(1, $this->openAiCount());
-        $this->assertSame([WhatsAppSafeReplies::handoffAcknowledgement('ai_reply_rejected_unverified_price', 'en')], $this->sentBodies());
+        $this->assertSame([WhatsAppSafeReplies::quotationDetails('en', ['service_family'])], $this->sentBodies());
     }
 
     public function test_availability_correction_can_be_disabled(): void

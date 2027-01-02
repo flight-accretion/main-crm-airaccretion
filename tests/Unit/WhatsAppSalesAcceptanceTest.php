@@ -222,6 +222,65 @@ class WhatsAppSalesAcceptanceTest extends KnowledgeSqliteTestCase
         $this->assertStringNotContainsString('price:', json_encode($this->sentPayloads()));
     }
 
+    /** @dataProvider priceDraftsThatUsedToHandOver */
+    public function test_a_rejected_price_draft_is_replaced_by_verified_prices(string $text, array $reply): void
+    {
+        $this->talk($text, $reply);
+
+        $this->assertStillWithAi();
+        $this->assertStringContainsString('₹12,000', $this->lastText());
+        $this->assertDoesNotMatchRegularExpression('/15,000|per person|GST|special/i', $this->lastText());
+    }
+
+    public function priceDraftsThatUsedToHandOver(): array
+    {
+        $asks = fn (string $reason) => ['reply' => 'Our team will share the price with you.', 'needs_human' => true, 'needs_human_reason' => $reason];
+
+        return [
+            'invented amount' => ['Goa yacht price?', ['reply' => 'The yacht is ₹15,000.']],
+            'invented amount, other words' => ['Tell me about the yacht', ['reply' => 'The yacht is ₹15,000.']],
+            'per person' => ['Goa yacht price?', ['reply' => 'Bay Star Yacht is {{catalog_price:K1}} per person.']],
+            'gst' => ['Goa yacht price?', ['reply' => 'Bay Star Yacht is {{catalog_price:K1}} plus GST.']],
+            'special price' => ['Goa yacht price?', ['reply' => 'A special price of {{catalog_price:K1}}.']],
+            'how much' => ['How much for the Goa yacht?', $asks('price enquiry')],
+            'free-text reason' => ['Goa yacht price?', $asks('Customer is asking for price')],
+            'code reason' => ['Goa yacht price?', $asks('price_confirmation_required')],
+            'quotation' => ['Goa yacht price?', $asks('customer asked for quotation')],
+            'no reason' => ['Goa yacht kitne ka hai?', $asks('')],
+            'broken token and person requested' => ['Goa yacht price?', ['reply' => 'It is {{price:99999}}.', 'needs_human' => true, 'needs_human_reason' => 'price not verified']],
+        ];
+    }
+
+    public function test_a_broken_price_without_any_verified_price_asks_for_details(): void
+    {
+        MetaCatalogProduct::query()->delete();
+        $this->talk('Tell me about the yacht', ['reply' => 'It is {{price:99999}}.'], ['service_family' => 'yacht']);
+
+        $this->assertStillWithAi();
+        $this->assertClean($this->lastText());
+    }
+
+    /** @dataProvider mandatoryHandovers */
+    public function test_real_handovers_still_reach_a_person(string $text, string $reason): void
+    {
+        $this->talk($text, ['reply' => 'Our team will help you.', 'needs_human' => true, 'needs_human_reason' => $reason]);
+
+        $this->assertSame('HUMAN', strtoupper((string) $this->conversation()->conversation_owner));
+    }
+
+    public function mandatoryHandovers(): array
+    {
+        return [
+            'custom quote' => ['Price for a custom package?', 'customized quotation required'],
+            'corporate' => ['Price for a corporate event?', 'corporate group pricing'],
+            'discount' => ['Can I get a discount?', 'discount request on price'],
+            'booking' => ['Price is fine, book it', 'customer wants to book at this price'],
+            'refund' => ['I want a refund', 'refund of price paid'],
+            'conflict' => ['Price?', 'price conflict in data'],
+            'no reason, not about price' => ['Hmm okay', ''],
+        ];
+    }
+
     public function test_a_conflicting_or_stale_price_is_not_presented(): void
     {
         MetaCatalogProduct::query()->where('retailer_id', 'bay-star-goa-yacht')->update(['price_conflict' => true]);

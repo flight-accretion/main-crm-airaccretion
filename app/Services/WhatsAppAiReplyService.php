@@ -1394,7 +1394,6 @@ class WhatsAppAiReplyService
 
         if (
             !($aiResult['needs_human'] ?? false)
-            || $raw === ''
             || ($state['customer_ready_to_book'] ?? false)
             || ($state['customer_ready_to_pay'] ?? false)
             || ($aiResult['customer_ready_to_book'] ?? false)
@@ -1413,8 +1412,10 @@ class WhatsAppAiReplyService
 
         // Keep genuine customized quotes and verified conflicts on the human path.
         // Only narrow informational price reasons are eligible for this correction.
-        $plainReason = trim(preg_replace('/[_-]+/u', ' ', $raw) ?? $raw);
-        $priceOnly = preg_match('/^(?:(?:standard|ordinary|general)\\s+)?(?:price|pricing|cost|rate|charges?|quotation|quote)(?:\\s+(?:enquir(?:y|ies)|inquir(?:y|ies)|question|request|confirmation|check|information|unavailable|not available))?$/u', $plainReason) === 1;
+        // No reason at all counts as a price reason only for a price question.
+        $priceOnly = $raw === ''
+            ? \App\Services\WhatsApp\WhatsAppSafeReplies::asksPrice($customerText)
+            : \App\Services\WhatsApp\WhatsAppSafeReplies::isOrdinaryPriceReason($raw);
 
         if (preg_match('/conflict|charter|\\bcustom(?!er)|corporate|group_?booking|bulk/u', $raw) === 1
             || (!$priceOnly && preg_match('/quot/u', $raw) === 1)) {
@@ -1425,7 +1426,7 @@ class WhatsAppAiReplyService
         if ($priceOnly) {
             $routing = app(WhatsAppDeterministicRouterService::class)->route($customerText, $state);
             if (
-                preg_match('/\b(?:price|pricing|cost|rates?|charges?|quote|quotation|kitna|kitne|kitni|daam|paisa)\b|कीमत|कितना|कितने|कितनी|रेट|चार्ज|दाम|खर्च/iu', $customerText) !== 1
+                !\App\Services\WhatsApp\WhatsAppSafeReplies::asksPrice($customerText)
                 || $routing['handoff']
                 || !empty($routing['updates']['initial_booking_intent'])
                 || !empty($routing['updates']['initial_payment_intent'])
@@ -1448,7 +1449,16 @@ class WhatsAppAiReplyService
 
         $reply = trim((string) ($aiResult['reply'] ?? ''));
 
-        if ($reply === '' || \App\Services\WhatsApp\WhatsAppSafeReplies::announcesHandoff($reply)) {
+        $priced = array_filter((array) data_get($aiResult, '_catalog_meta.refs', []), fn ($ref) => is_numeric($ref['price_minor'] ?? null) && (int) $ref['price_minor'] > 0);
+
+        if ($topic === 'price' && $priced !== [] && !str_contains($reply, '₹') && data_get($aiResult, '_catalog_meta.excluded.budget_strict') !== true) {
+            // "Our team will share the price" while verified prices exist.
+            $aiResult['reply'] = \App\Services\WhatsApp\WhatsAppSafeReplies::verifiedPrices(
+                $this->customerLanguage($conversationId, $customerText, $state),
+                WhatsAppOpenAiClient::priceList($priced)
+            );
+            $aiResult['catalog_products'] = [];
+        } elseif ($reply === '' || \App\Services\WhatsApp\WhatsAppSafeReplies::announcesHandoff($reply)) {
             // The draft was written as a handoff closing: a fixed reply that
             // keeps helping goes instead.
             $language = $this->customerLanguage($conversationId, $customerText, $state);

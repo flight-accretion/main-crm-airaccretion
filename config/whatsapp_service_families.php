@@ -68,7 +68,7 @@ return [
         'helicopter_joyride' => [
             'enabled' => true, 'type' => 'standalone', 'medical_urgent' => false, 'custom_quote' => false,
             'requirements' => ['city', 'date', 'guests', 'occasion'],
-            'phrases' => ['heli joyride'],
+            'phrases' => ['heli joyride', 'helicopter joy ride', 'chopper ride'],
         ],
 
         // ---- Registered, awaiting owner confirmation (disabled) ----

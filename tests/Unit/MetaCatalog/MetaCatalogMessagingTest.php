@@ -932,9 +932,11 @@ class MetaCatalogMessagingTest extends KnowledgeSqliteTestCase
         $this->process();
 
         $conversation = WhatsAppConversation::findOrFail($in['conversation_id']);
-        $this->assertSame('HUMAN', $conversation->conversation_owner);
-        $this->assertSame('ai_reply_rejected_'.$reason, $conversation->handoff_reason);
-        $this->assertCount(0, Http::recorded(fn ($r) => str_contains($r->url(), 'send-message')), 'The rejected price is never sent.');
+        $this->assertSame('AI', $conversation->conversation_owner, $reason);
+        $this->assertStringStartsWith("Here is the current price:\n", $this->lastWhatCrmText(), 'The CRM sends its own verified prices.');
+        $this->assertStringNotContainsString('It is', $this->lastWhatCrmText());
+        $this->assertStringNotContainsString('per person', $this->lastWhatCrmText());
+        $this->assertStringNotContainsString('It costs', $this->lastWhatCrmText(), 'The rejected draft is never sent.');
     }
 
     public function badPriceReplies(): array

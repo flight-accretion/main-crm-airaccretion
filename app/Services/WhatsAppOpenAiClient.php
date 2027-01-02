@@ -1180,7 +1180,7 @@ $lines[] =
             if ($first !== null && (int) ($first['price_minor'] ?? 0) !== (int) $lowest[0]['price_minor']) {
                 $result['reply'] = \App\Services\WhatsApp\WhatsAppSafeReplies::verifiedPrices(
                     \App\Services\WhatsApp\WhatsAppSafeReplies::supported($language),
-                    $this->priceList($lowest),
+                    self::priceList($lowest),
                     true
                 );
                 $result['catalog_products'] = [];
@@ -1194,7 +1194,7 @@ $lines[] =
     }
 
     /** @return array<int, array{name: string, price: string}> */
-    private function priceList(array $refs): array
+    public static function priceList(array $refs): array
     {
         return array_values(array_map(fn ($ref) => [
             'name' => trim((string) preg_replace('/\s*\([^)]*\)\s*$/u', '', (string) $ref['name'])),
@@ -1243,14 +1243,17 @@ $lines[] =
      * A price question whose draft only had a broken price reference is still
      * answered: with the verified prices of the matched options or, without
      * any, by asking for the details a quotation needs. A person takes over
-     * when those details are complete. A forged price, gap or price basis is
-     * not a broken reference: that draft is still handed to a person.
+     * when those details are complete. A draft with an invented price, basis,
+     * tax or offer is discarded whole and answered the same way; a forged
+     * budget gap is still handed to a person.
      */
     private function recoverPriceReply(array $result, string $draft, array $catalog, string $customerText, array $state, string $language): array
     {
         $reasons = [
             'unresolved_placeholder', 'unknown_price_reference', 'price_missing', 'price_unavailable', 'price_without_reference',
             'price_product_mismatch', 'catalog_price_basis_unstated',
+            // The draft itself is never sent: the CRM's own verified text replaces it.
+            'unverified_price', 'unverified_catalog_price', 'catalog_price_basis_unverified', 'unverified_tax', 'unsupported_discount',
         ];
         $rejected = data_get($result, 'reply_guard.reason');
 
@@ -1258,20 +1261,23 @@ $lines[] =
             data_get($result, 'reply_guard.valid', true)
             || !($result['output_valid'] ?? false)
             || !in_array($rejected, $reasons, true)
-            || !empty($result['needs_human'])
+            || (!empty($result['needs_human']) && !\App\Services\WhatsApp\WhatsAppSafeReplies::isOrdinaryPriceReason((string) ($result['needs_human_reason'] ?? '')))
+            || !empty($result['customer_ready_to_book'])
+            || !empty($result['customer_ready_to_pay'])
             || data_get($catalog, 'meta.excluded.budget_strict') === true
         ) {
             return $result;
         }
 
-        $asksPrice = preg_match('/\b(?:price|pricing|prices|cost|costs|rate|rates|charges?|fare|quote|quotation|kitna|kitne|kitni|ketla|daam|paisa|budget|how much)\b|कीमत|कितना|कितने|कितनी|रेट|दाम|खर्च|किराया/iu', $customerText) === 1;
+        $asksPrice = \App\Services\WhatsApp\WhatsAppSafeReplies::asksPrice($customerText);
         $priced = array_filter((array) data_get($catalog, 'meta.refs', []), fn ($ref) => is_numeric($ref['price_minor'] ?? null) && (int) $ref['price_minor'] > 0);
         preg_match_all('/catalog_price\s*:\s*(K[1-9][0-9]?)/iu', $draft, $quoted);
         $chosen = array_intersect_key($priced, array_flip(array_map('strtoupper', $quoted[1])));
 
-        // Every reason above means the draft was stating a price: verified
-        // ones answer it even when the customer asked in other words.
-        if (!$asksPrice && $priced === []) {
+        // A rejected draft was stating a price: verified ones answer it even
+        // when the customer asked in other words. Without any, only a tax or
+        // offer remark to an unrelated question is left to a person.
+        if (!$asksPrice && $priced === [] && in_array($rejected, ['unverified_tax', 'unsupported_discount'], true)) {
             return $result;
         }
 
@@ -1279,7 +1285,7 @@ $lines[] =
         $reply = null;
 
         if ($priced !== []) {
-            $reply = \App\Services\WhatsApp\WhatsAppSafeReplies::verifiedPrices($safe, $this->priceList($chosen !== [] ? $chosen : $priced));
+            $reply = \App\Services\WhatsApp\WhatsAppSafeReplies::verifiedPrices($safe, self::priceList($chosen !== [] ? $chosen : $priced));
         } else {
             $known = array_merge($state, array_filter((array) ($result['extracted_fields'] ?? [])), array_filter(['service_family' => $result['service_family'] ?? null]));
             $reply = \App\Services\WhatsApp\WhatsAppSafeReplies::quotationDetails($safe, empty($known['service_family']) ? ['service_family'] : app(WhatsAppRequiredFieldsService::class)->missing($known));
@@ -1292,6 +1298,8 @@ $lines[] =
         $result['reply'] = $reply;
         $result['reply_guard'] = ['valid' => true, 'reason' => null];
         $result['catalog_products'] = [];
+        $result['needs_human'] = false;
+        $result['needs_human_reason'] = null;
         $result['_guard_correction'] = ['rejected' => $rejected, 'outcome' => $priced !== [] ? 'verified_prices' : 'quotation_details'];
 
         return $result;

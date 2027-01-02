@@ -314,7 +314,7 @@ class WhatsAppAiCoreBehaviourTest extends WhatsAppAiSqliteTestCase
         $this->assertSame('ai_output_invalid', $conversation->handoff_reason);
     }
 
-    public function test_invented_price_is_blocked_by_the_guard_and_handed_off(): void
+    public function test_invented_price_is_never_sent_and_the_ai_asks_for_details_instead(): void
     {
         $result = $this->inbound('What is the price?', 'wamid.G-1');
         $this->aiQueue[] = ['reply' => 'The ride costs just ₹4,999 per person today!'];
@@ -322,11 +322,9 @@ class WhatsAppAiCoreBehaviourTest extends WhatsAppAiSqliteTestCase
         Carbon::setTestNow(now()->addSeconds(5));
         app(WhatsAppAiReplyService::class)->processDue();
 
-        $this->assertSame(0, $this->sendCount());
-        $this->assertSame(
-            'ai_reply_rejected_unverified_price',
-            WhatsAppConversation::findOrFail($result['conversation_id'])->handoff_reason
-        );
+        $this->assertSame(1, $this->sendCount());
+        $this->assertCount(0, Http::recorded(fn ($request) => str_contains($request->url(), 'send-message') && str_contains(json_encode($request->data()), '4,999')));
+        $this->assertSame('AI', WhatsAppConversation::findOrFail($result['conversation_id'])->conversation_owner);
     }
 
     public function test_prompt_injection_leak_is_blocked(): void

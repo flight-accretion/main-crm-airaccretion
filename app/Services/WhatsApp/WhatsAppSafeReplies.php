@@ -119,6 +119,25 @@ class WhatsAppSafeReplies
         };
     }
 
+    /** The customer's own words ask about a price (English, Hindi, Hinglish). */
+    public static function asksPrice(string $text): bool
+    {
+        return preg_match('/\b(?:price|pricing|prices|cost|costs|rate|rates|charges?|fare|quote|quotation|kitna|kitne|kitni|ketla|daam|paisa|budget|how\s+much)\b|कीमत|कितना|कितने|कितनी|रेट|चार्ज|दाम|खर्च|किराया/iu', $text) === 1;
+    }
+
+    /**
+     * The AI's free-text reason for wanting a person is only about an
+     * ordinary price. Custom, bulk, charter, discount, conflict and every
+     * mandatory category (booking, payment, complaint, ...) stay with people.
+     */
+    public static function isOrdinaryPriceReason(string $reason): bool
+    {
+        $plain = trim((string) preg_replace('/[_-]+/u', ' ', mb_strtolower($reason)));
+
+        return preg_match('/\b(?:price|prices|pricing|cost|costs|rates?|charges?|fare|quote|quotation)\b/u', $plain) === 1
+            && preg_match('/conflict|budget|charter|\bcustom(?!er)|corporate|group|bulk|b2b|agent|commission|net rate|discount|offer|negotiat|cheaper|best price|book|reserv|pay|invoice|advance|refund|cancel|complain|unhappy|angry|human|(?<!per )person\b|executive|\bcall|urgent|emergency|medical|ambulance/u', $plain) !== 1;
+    }
+
     public static function announcesHandoff(string $text): bool
     {
         return preg_match(self::HANDOFF_ANNOUNCEMENT, $text) === 1;
